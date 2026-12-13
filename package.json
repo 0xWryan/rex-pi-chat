@@ -1,0 +1,45 @@
+{
+  "name": "rex-pi-chat",
+  "version": "0.2.0",
+  "description": "A lightweight terminal chat client for Pi RPC and Rex workspaces",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xWryan/rex-pi-chat.git"
+  },
+  "bin": {
+    "pi-chat": "scripts/start.sh"
+  },
+  "files": [
+    "dist",
+    "npm-shrinkwrap.json",
+    "scripts/install.sh",
+    "scripts/start.sh",
+    "scripts/pi"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "start": "npm run --silent build && sh ./scripts/start.sh",
+    "test": "npm run --silent build && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "ink": "8.0.0",
+    "marked": "18.4.1",
+    "react": "19.3.1",
+    "string-width": "9.0.0",
+    "strip-ansi": "7.1.2",
+    "wrap-ansi": "10.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "@types/react": "19.3.3",
+    "typescript": "7.0.2"
+  }
+}

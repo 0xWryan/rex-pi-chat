@@ -1,0 +1,938 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {EventEmitter} from 'node:events';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+
+import {Box, renderToString} from 'ink';
+import {createElement} from 'react';
+
+import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
+import {Chat} from '../dist/chat.js';
+import {draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
+import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
+import {checkoutBranch, gitHead, gitReview, gitStatus, localBranches} from '../dist/git.js';
+import {renderMarkdown} from '../dist/markdown.js';
+import {Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines} from '../dist/panels.js';
+import {matchPaths, projectFiles, targetAt} from '../dist/references.js';
+import {IconLayer} from '../dist/icons.js';
+import {Pointer} from '../dist/pointer.js';
+import {PiProcess} from '../dist/rpc.js';
+import {activeMessages, archiveSession, listSessions, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
+import {TerminalInput} from '../dist/terminal.js';
+import {applyScheme, ansi, color} from '../dist/theme.js';
+import {cellWindow, cleanText, clip, parseError, promptTitle, widthOf, wrap} from '../dist/text.js';
+import {Transcript} from '../dist/transcript.js';
+import {chatRows, contextDetails, contextGauge, layoutFor, TranscriptRow, usageSummary} from '../dist/views.js';
+import {openInRex, openWorkspace, rexContext, splitWorkspace} from '../dist/workspace.js';
+
+test('recover pre-compaction history on the active branch', () => {
+  const entries = [
+    {type: 'message', id: 'root', parentId: null, message: {role: 'user', content: '原始问题'}},
+    {type: 'message', id: 'abandoned', parentId: 'root', message: {role: 'assistant', content: '旁支'}},
+    {type: 'compaction', id: 'compact', parentId: 'root'},
+    {type: 'message', id: 'answer', parentId: 'compact', message: {role: 'assistant', content: '保留的回答'}},
+  ];
+  assert.deepEqual(activeMessages({entries, leafId: 'answer'}).map(item => item.content), ['原始问题', '保留的回答']);
+});
+
+test('replace streaming deltas with authoritative messages and keep tools in request order', () => {
+  const transcript = new Transcript();
+  transcript.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 1, delta: '暂时内容'}});
+  assert.equal(transcript.snapshot()[0].text, '暂时内容');
+  transcript.message({role: 'assistant', content: [
+    {type: 'text', text: '最终文字'},
+    {type: 'toolCall', id: 'one', name: 'bash'},
+    {type: 'toolCall', id: 'two', name: 'read'},
+  ]});
+  transcript.tool('two', {status: 'done', output: '第二份结果'});
+  transcript.message({role: 'toolResult', toolCallId: 'one', toolName: 'bash', content: [{type: 'text', text: '失败'}], isError: true});
+  assert.deepEqual(transcript.snapshot().map(item => item.text ?? item.output), ['最终文字', '失败', '第二份结果']);
+  assert.equal(cleanText('\x1b]52;c;payload\x07汉字\x1b[31m。'), '汉字。');
+});
+
+test('edit Chinese and joined emoji across a narrow composer', () => {
+  let value = draft('中文👩‍💻\n第二行');
+  value = edit(value, '', {home: true}, 20);
+  value = edit(value, '', {leftArrow: true}, 20);
+  value = edit(value, '', {backspace: true}, 20);
+  assert.equal(value.text, '中文\n第二行');
+  value = insert(value, '补充');
+  assert.equal(value.text, '中文补充\n第二行');
+  const view = editorView(value, 4, 2);
+  assert.deepEqual(view.rows, ['中文', '补充']);
+  assert.equal(view.clicked(0, 1).cursor, 2);
+});
+
+test('pass keyboard and bracketed paste to Ink and decode Rex mouse and F1', () => {
+  const raw = new EventEmitter();
+  raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
+  const input = new TerminalInput(raw);
+  const reports = [];
+  const bytes = [];
+  input.listen(event => reports.push(event));
+  input.on('data', chunk => bytes.push(chunk.toString()));
+  input.setRawMode(true);
+  raw.emit('data', Buffer.from('\x1b[P\x1b[<0;'));
+  raw.emit('data', Buffer.from('4;5M中文\x1b[200~\x1b[<0;1;1M\x1b[201~'));
+  raw.emit('data', Buffer.from('\x1b[<32;8;'));
+  raw.emit('data', Buffer.from('5M\x1b[<0;8;5m'));
+  assert.deepEqual(reports, [
+    {kind: 'help'}, {kind: 'click', x: 3, y: 4},
+    {kind: 'drag', x: 7, y: 4}, {kind: 'release', x: 7, y: 4},
+  ]);
+  assert.equal(bytes.join(''), '中文\x1b[200~\x1b[<0;1;1M\x1b[201~');
+  input.setRawMode(false);
+});
+
+test('consume Rex theme reports across chunks without treating paste or keystrokes as reports', () => {
+  const raw = new EventEmitter();
+  raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
+  const input = new TerminalInput(raw);
+  const events = [], keys = [];
+  input.listen(event => events.push(event));
+  input.on('data', chunk=>keys.push(chunk.toString()));
+  input.setRawMode(true);
+  for (const part of ['前\x1b[?','99','7;2','n后','\x1b[?997;1n','\x1b[200~\x1b[?997;2n\x1b[201~']) {
+    raw.emit('data', Buffer.from(part));
+  }
+  input.setRawMode(false);
+  assert.deepEqual(events,[{kind:'scheme',scheme:'light'},{kind:'scheme',scheme:'dark'}]);
+  assert.equal(keys.join(''),'前后\x1b[200~\x1b[?997;2n\x1b[201~');
+});
+
+test('switch cached Markdown, inline code and bubble colors without changing text or layout', t => {
+  t.after(()=>applyScheme('dark'));
+  const items = [{kind:'user',id:'u',text:'你好'}, {kind:'assistant',id:'a',text:'**入口** 在 `src/app.tsx`。\n\n~~~ts\nconst n = 42;\n~~~'}];
+  const expanded = new Set();
+  const draw = () => chatRows(items,62,expanded);
+  const darkRows = draw();
+  const darkBubble = color.bubble;
+  const darkCode = ansi.bgInlineCode;
+  applyScheme('light');
+  const lightRows = draw();
+  assert.notEqual(color.bubble,darkBubble);
+  assert.notEqual(ansi.bgInlineCode,darkCode);
+  assert.ok(lightRows.some(r=>r.text.includes(ansi.bgInlineCode)));
+  assert.ok(lightRows.some(r=>r.text.includes(ansi.fgKeyword)));
+  assert.ok(lightRows.every(r=>!r.text.includes(darkCode)));
+  assert.deepEqual(lightRows.map(r=>cleanText(r.text)),darkRows.map(r=>cleanText(r.text)));
+  applyScheme('dark');
+  assert.deepEqual(draw(),darkRows);
+});
+
+test('coalesce bursts across reads, keep direction and ignore horizontal trackpad motion', async t => {
+  const raw = new EventEmitter();
+  raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
+  const input = new TerminalInput(raw);
+  input.setRawMode(true);
+  t.after(() => input.setRawMode(false));
+  const reports = [];
+  const send = data => raw.emit('data',Buffer.from(data));
+  const up = '\x1b[<64;70;16M';
+  const down = '\x1b[<65;70;16M';
+  const delivered = new Promise(resolve => input.listen(event => {reports.push(event); resolve();}));
+  send(up.repeat(12) + '\x1b[<6');
+  send('4;70;16M' + up.repeat(27));
+  send('\x1b[<66;70;16M\x1b[<67;70;16M\x1b[<65;70;16m');
+  await delivered;
+  assert.deepEqual(reports, [{kind:'wheel',x:69,y:15,delta:-40}]);
+  send(down.repeat(3) + up.repeat(2) + '\x1b[<64;4;8M' + '\x1b[<0;4;8M');
+  assert.deepEqual(reports.slice(1), [
+    {kind:'wheel',x:69,y:15,delta:3},
+    {kind:'wheel',x:69,y:15,delta:-2},
+    {kind:'wheel',x:3,y:7,delta:-1},
+    {kind:'click',x:3,y:7},
+  ]);
+  input.on('data', chunk => reports.push(chunk.toString()));
+  send(up + '\x1b[1;5F');
+  assert.deepEqual(reports.slice(-2), [{kind:'wheel',x:69,y:15,delta:-1}, '\x1b[1;5F']);
+  send(down);
+  input.setRawMode(false);
+  await new Promise(resolve => setTimeout(resolve,35));
+  assert.equal(reports.at(-1),'\x1b[1;5F');
+});
+
+const node = (left, top, width, height, parentNode) => ({parentNode, yogaNode: {
+    getComputedLeft: () => left, getComputedTop: () => top,
+    getComputedWidth: () => width, getComputedHeight: () => height, getComputedBorder: () => 0,
+  }});
+
+test('place Rex icons once per frame, clip them behind menus and release only their images', async () => {
+  const output = {columns: 96, rows: 24, write(data) { this.data += data; }};
+  const layer = new IconLayer(output);
+  const render = async () => {
+    output.data = '';
+    layer.onRender();
+    await Promise.resolve();
+    return output.data;
+  };
+  const remove = layer.add(node(9, 7, 2, 1), 'copy');
+  layer.add(node(13, 7, 2, 1), 'fork');
+  const first = await render();
+  const icons = [...first.matchAll(/a=t,[^;]+;([A-Za-z0-9+/=]+)/g)].map(m => m[1]);
+  assert.equal(icons.length, 2);
+  assert.notEqual(icons[0], icons[1]);
+  for (const data of icons) assert.equal(Buffer.from(data, 'base64').length, 24 * 24 * 4);
+  assert.match(first, /\x1b\[8;10H.*\x1b\[8;14H/);
+  assert.equal(await render(), '');
+  remove();
+  layer.add(node(9, 7, 2, 1), 'copy', {x: 10, y: 7, width: 20, height: 10});
+  const clipped = await render();
+  assert.doesNotMatch(clipped, /a=t|\x1b\[8;10H/);
+  assert.match(clipped, /\x1b\[8;14H/);
+  output.rows++;
+  assert.match(await render(), /a=t/);
+  output.data = '';
+  layer.close();
+  assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 2);
+  assert.equal(await render(), '');
+});
+
+test('route clicks through measured parent offsets and isolate open dialogs', () => {
+  const pointer = new Pointer();
+  const events = [];
+  const pressed = name => point => events.push([name, point]);
+  const lane = node(20, 0, 50, 24);
+  const panel = node(3, 6, 40, 8, lane);
+  const button = node(30, 1, 8, 1, panel);
+  pointer.add(lane, {scope: 'main', press: pressed('transcript')});
+  pointer.add(panel, {scope: 'dialog', press: pressed('panel')});
+  const remove = pointer.add(button, {scope: 'dialog', press: pressed('close')});
+  assert.equal(pointer.press({x: 54, y: 7}, 'dialog'), true);
+  assert.equal(pointer.press({x: 22, y: 7}, 'dialog'), false);
+  remove();
+  pointer.press({x: 54, y: 7}, 'dialog');
+  pointer.press({x: 54, y: 7}, 'main');
+  assert.deepEqual(events, [
+    ['close', {x: 1, y: 0}], ['panel', {x: 31, y: 1}], ['transcript', {x: 34, y: 7}],
+  ]);
+});
+
+test('open the native workspace selector on the Rex client that owns the pane', async () => {
+  assert.equal(rexContext({REX_CLIENT: 'client:orphan'}), undefined);
+  const calls = [];
+  await openWorkspace(rexContext({REX_BLOCK: 'block:chat', REX_SESSION: 'session:work'}), async args => {
+    calls.push(args);
+    return JSON.stringify({owner: 'client:desktop'});
+  });
+  assert.deepEqual(calls, [
+    ['block', 'call', 'size', '-b', 'block:chat'],
+    ['-C', 'client:desktop', 'do', 'session.switch', '-b', 'block:chat'],
+  ]);
+});
+
+test('keep the full Pi cost visible when a splitter narrows the usage summary', () => {
+  const state = {
+    items: [{}],
+    stats: {tokens: {total: 4100}, cost: 0.002254, contextUsage: {percent: 6}},
+  };
+  assert.match(usageSummary(state, 24), /\$0\.002254$/);
+  assert.match(usageSummary(state, 95), /Context 6% .*4\.1k tok .*\$0\.002254$/);
+});
+
+test('leave the composer at the bottom and render only available reply statistics', () => {
+  assert.equal(layoutFor(132, 36).formY + layoutFor(132, 36).formHeight, 35);
+  assert.equal(layoutFor(38, 13, 4).formY + layoutFor(38, 13, 4).formHeight, 13);
+  const transcript = new Transcript();
+  transcript.message({role: 'assistant', content: [{type: 'text', text: '入口在 `src/app.tsx`。'}],
+    model: 'local', provider: 'fixture', durationMs: 1500, usage: {output: 60}, stopReason: 'stop'});
+  transcript.message({role: 'assistant', content: '旧会话也能复制。', model: 'older', stopReason: 'stop'});
+  const rows = chatRows(transcript.snapshot(), 70, new Set(), undefined, {id: 'local', name: '本地模型', provider: 'fixture'});
+  assert.match(rows[0].text, /\x1b\[48;2;.*src\/app\.tsx.*\x1b\[49m/);
+  assert.deepEqual(rows.filter(row => row.copy).map(row => row.text), ['本地模型 · 1.5s', 'older']);
+  assert.equal(rows.find(row => row.copy).reply.output, 60);
+});
+
+test('align right-hand user bubbles and composer frames across wrapped Chinese and emoji', () => {
+  function assertFrame(screen, expectedWidth) {
+    const [top, ...body] = cleanText(screen).trimEnd().split('\n');
+    const left = top.indexOf('╭');
+    assert.ok(left >= 0);
+    const padding = ' '.repeat(left);
+    const rule = '─'.repeat(expectedWidth - 2);
+    assert.equal(top, padding + '╭' + rule + '╮');
+    assert.equal(body.pop(), padding + '╰' + rule + '╯');
+    for (const line of body) {
+      assert.ok(line.startsWith(padding + '│') && line.endsWith('│'));
+      assert.equal(widthOf(line), left + expectedWidth);
+    }
+  }
+
+  const value = draft('中文和 👩‍💻 会占用不同数量的字符格，窗口变窄时需要正确换行。\n第二行');
+  for (const columns of [36, 132]) {
+    const layout = layoutFor(columns, 25, 4);
+    const width = layout.lane - 4;
+    const rows = chatRows([{kind: 'user', id: 'user', text: value.text}], width, new Set()).filter(row => row.bubble);
+    assert.ok(rows.length >= 4);
+    const bubbles = rows.map((row, index) => createElement(TranscriptRow, {key: index, width, row}));
+    const bubble = cleanText(renderToString(createElement(Box, {flexDirection: 'column'}, bubbles), {columns}));
+    assert.doesNotMatch(bubble, /[│╭╰]/);
+    const lines = bubble.split('\n');
+    const size = rows[0].bubble.width;
+    assert.equal(lines.shift(), ' '.repeat(width-size) + '▄'.repeat(size));
+    assert.equal(lines.pop(), ' '.repeat(width-size) + '▀'.repeat(size));
+    for (const line of lines.filter(s => s.trim())) {
+      assert.equal(line.search(/\S/), width - rows[0].bubble.width + 2);
+      assert.ok(widthOf(line) <= width);
+    }
+
+    const composer = createElement(Composer, {
+      layout, value: value.text, view: editorView(value, layout.lane - 6, layout.inputRows),
+      model: '预览模型', thinking: '中', busy: false, ready: true,
+    });
+    assertFrame(renderToString(composer, {columns}), layout.lane);
+  }
+});
+
+test('render aligned model picker without Pi header and spacious English thinking popover', () => {
+  const layout = layoutFor(100, 30, 1);
+  const modelPanel = {
+    title: '选择模型',
+    search: draft(''),
+    placeholder: '搜索模型…',
+    placement: 'composer',
+    options: [
+      {label: 'Gemini 4 Neon', detail: 'google/gemini-4-neon'},
+      {label: 'DeepSeek V4.1 Flash', detail: 'cc-switch/deepseek', active: true},
+    ],
+  };
+  const modelMetrics = measurePanel(layout, modelPanel, 1);
+  const modelText = cleanText(renderToString(createElement(Box, {width: 100, height: 28},
+    createElement(DialogPanel, {
+      panel: modelPanel, selected: 1, metrics: modelMetrics,
+      onClose: () => {}, onChoose: () => {}, onSearch: () => {}, onField: () => {},
+    }),
+  ), {columns: 100}));
+  assert.match(modelText, /⌕ 搜索模型…/);
+  assert.match(modelText, /DeepSeek V4\.1 Flash.*✓/);
+  assert.ok(!modelText.includes('× 关闭'));
+  const lines = modelText.split('\n');
+  const neonIdx = lines.find(l => l.includes('Gemini 4 Neon')).indexOf('google/');
+  const deepIdx = lines.find(l => l.includes('DeepSeek V4.1 Flash')).indexOf('cc-switch/');
+  assert.equal(neonIdx, deepIdx);
+
+  const levelPanel = {
+    title: '推理级别',
+    placement: 'composer',
+    compact: true,
+    anchorOffset: 24,
+    options: [
+      {label: 'Off'},
+      {label: 'High', active: true},
+      {label: 'Max'},
+    ],
+  };
+  const levelMetrics = measurePanel(layout, levelPanel, 1);
+  assert.equal(levelMetrics.width, 24);
+  assert.equal(levelMetrics.spaced, true);
+  const levelText = cleanText(renderToString(createElement(Box, {width: 100, height: 28},
+    createElement(DialogPanel, {
+      panel: levelPanel, selected: 1, metrics: levelMetrics,
+      onClose: () => {}, onChoose: () => {}, onSearch: () => {}, onField: () => {},
+    }),
+  ), {columns: 100}));
+  assert.match(levelText, /Off/);
+  assert.match(levelText, /High\s+✓/);
+  assert.match(levelText, /Max/);
+  assert.ok(!levelText.includes('推理级别'));
+});
+
+test('attach copy and fork turn index to every assistant reply footer', () => {
+  const transcript = new Transcript();
+  transcript.message({role: 'user', content: '第一个问题'});
+  transcript.message({role: 'assistant', content: '第一条回复', model: 'deepseek', durationMs: 2100, usage: {output: 210}, stopReason: 'stop'});
+  transcript.message({role: 'user', content: '第二个问题'});
+  transcript.message({role: 'assistant', content: '第二条回复', model: 'deepseek', durationMs: 1000, usage: {output: 100}, stopReason: 'stop'});
+  const rows = chatRows(transcript.snapshot(), 80, new Set());
+  const footers = rows.filter(r => r.copy);
+  assert.deepEqual(footers.map(r => [r.forkTurn, r.text]), [
+    [0, 'deepseek · 2.1s'],
+    [1, 'deepseek · 1.0s'],
+  ]);
+  const footer = (row, done) => cleanText(renderToString(createElement(TranscriptRow, {width: 80, row, done}), {columns: 80})).trim();
+  for (const row of footers) {
+    assert.equal(footer(row), '⧉   ⤨   ···');
+    assert.equal(footer(row, 'copy'), '✓   ⤨   ···');
+    assert.equal(footer(row, 'fork'), '⧉   ✓   ···');
+  }
+});
+
+test('Retry belongs to the failed prompt, including after reload and automatic recovery', () => {
+  const transcript = new Transcript();
+  const messages = [
+    {role: 'user', content: '失败的问题'},
+    {role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Unauthorized'},
+  ];
+  const retries = () => chatRows(transcript.snapshot(), 48, new Set()).filter(row => row.retryTurn !== undefined);
+  transcript.reset(messages);
+  const failed = transcript.snapshot();
+  assert.deepEqual(retries().map(row => [row.text, row.retryTurn, row.anchor]), [['Retry', 0, 0]]);
+  transcript.message({role: 'assistant', content: '恢复了', stopReason: 'stop'});
+  assert.equal(failed[0].failed, true);
+  assert.equal(retries().length, 0);
+  transcript.reset([...messages, {role: 'user', content: '第二个问题'}, {role: 'assistant', content: [], stopReason: 'aborted'}]);
+  transcript.add('error', 'unrelated failure');
+  assert.deepEqual(retries().map(row => row.retryTurn), [0]);
+});
+
+test('reply menu keeps usage below the actions and within the viewport', () => {
+  for (const y of [1, 13, 23]) {
+    const layout = layoutFor(80, 24, 1, 0);
+    const panel = {options: [{icon: 'copy', label: 'Copy'}, {icon: 'fork', label: 'Fork'}],
+      reply: {y, lines: ['model · 1.0s', '99 tok/s', '2 in · 99 out']}};
+    const metrics = measurePanel(layout, panel, 0);
+    assert.ok(metrics.y >= 0 && metrics.y + metrics.height <= layout.rows);
+    assert.equal(metrics.count, 2);
+    assert.equal(metrics.height, 8);
+    assert.deepEqual(metrics.details, panel.reply.lines);
+  }
+});
+
+test('layout and render collapsible left session sidebar', () => {
+  const split = layoutFor(110, 30, 1, 26);
+  assert.equal(split.sidebarWidth, 26);
+  assert.equal(split.mainLeft, 27);
+  assert.ok(split.laneLeft >= split.mainLeft);
+
+  const narrow = layoutFor(50, 30, 1, 26);
+  assert.equal(narrow.sidebarWidth, 0);
+  assert.equal(narrow.mainLeft, 0);
+
+  const now = Date.now();
+  const sidebarText = cleanText(renderToString(createElement(Sidebar, {
+    width: 26,
+    height: 16,
+    topPad: 1,
+    project: 'rex-pi-chat',
+    activeId: 's1',
+    offset: 0,
+    ready: true,
+    lines: sidebarLines([
+      {id: 's1', path: '/a', title: '当前对话标题', modified: now - 3600_000},
+      {id: 's2', path: '/b', title: '历史问候', modified: now - 5 * 86400_000},
+    ]),
+    onNew: () => {},
+    onSelect: () => {},
+    onCollapse: () => {},
+  }), {columns: 26}));
+  assert.match(sidebarText, /\+ 新建会话/);
+  assert.match(sidebarText, /最近/);
+  assert.match(sidebarText, /当前对话标题/);
+  assert.doesNotMatch(sidebarText, /rex-pi-chat|小时/);
+  assert.match(sidebarText, /历史问候/);
+  assert.match(sidebarText, /已归档/);
+});
+
+test('parse nested API JSON errors into readable structured error cards', () => {
+  const raw = JSON.stringify({
+    error: {
+      message: '{\n "error": {\n "code": 400,\n "message": "API key not valid. Please pass a valid API key.",\n "status": "INVALID_ARGUMENT",\n "details": [{"reason": "API_KEY_INVALID"}]\n }\n}\n',
+      code: 400,
+      status: 'Bad Request',
+    },
+  });
+  const parsed = parseError(raw);
+  assert.equal(parsed.title, '请求失败 · 400 API_KEY_INVALID');
+  assert.equal(parsed.message, 'API key not valid. Please pass a valid API key.');
+  assert.match(parsed.hint, /\/model/);
+
+  const rows = chatRows([{kind: 'error', id: 'e1', text: raw}], 72, new Set());
+  assert.ok(rows.some(r => r.text.includes('模型认证失败')));
+  const details = chatRows([{kind: 'error', id: 'e1', text: raw}], 72, new Set(['e1']));
+  assert.ok(details.some(r => r.text.includes('API_KEY_INVALID')));
+  assert.ok(details.some(r => r.text.includes('API key not valid')));
+  assert.ok(!rows.some(r => r.text.includes('{"error"')));
+});
+
+test('capture streaming and persisted thinking blocks and diff-highlight edit tools', () => {
+  const transcript = new Transcript();
+  transcript.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '先检查布局'}});
+  transcript.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '和颜色'}});
+  assert.equal(transcript.snapshot()[0].kind, 'thinking');
+  assert.equal(transcript.snapshot()[0].text, '先检查布局和颜色');
+  assert.equal(transcript.snapshot()[0].streaming, true);
+
+  transcript.message({role: 'assistant', content: [
+    {type: 'thinking', thinking: '最终思考过程'},
+    {type: 'toolCall', id: 'edit-1', name: 'edit', arguments: {path: 'src/a.ts', oldText: 'old()', newText: 'new()'}},
+    {type: 'text', text: '已完成修改'},
+  ], stopReason: 'stop'});
+  const snap = transcript.snapshot();
+  assert.deepEqual(snap.map(i => i.kind), ['thinking', 'tool', 'assistant']);
+
+  const summary = chatRows(snap, 70, new Set())[0];
+  assert.match(summary.text, /正在编辑/);
+  const expandedRows = chatRows(snap, 70, new Set([summary.tool, 'edit-1']));
+  assert.ok(expandedRows.some(r => r.text === '- old()'));
+  assert.ok(expandedRows.some(r => r.text === '+ new()'));
+});
+
+test('render rich markdown tables, aligned code frames, checklists, and ANSI-safe clip', () => {
+  const md = [
+    '- [x] 完成重构',
+    '',
+    '| 列A | 列B |',
+    '| --- | --- |',
+    '| 值1 | 值2 |',
+    '',
+    '```ts',
+    'const x = 1;',
+    '```',
+  ].join('\n');
+  const rows = renderMarkdown(md, 60);
+  const plain = rows.map(r => cleanText(r.text));
+  assert.ok(plain.some(line => line.includes('☑ 完成重构') && !line.includes('[x]')));
+  assert.ok(plain.some(line => /列A +列B/.test(line)));
+  assert.ok(rows.some(row => row.code?.language === 'ts'));
+  assert.ok(rows.some(row => row.codeLine === 'const x = 1;'));
+  assert.ok(plain.every(line => !/[┌┐╭╰]/.test(line)));
+  assert.equal(cleanText(clip('\x1b[31m你好世界\x1b[0m', 5)), '你好…');
+  assert.ok(clip('\x1b[31m你好世界\x1b[0m', 5).endsWith('\x1b[0m…'));
+});
+
+test('report git working tree status, context gauge thresholds, and Rex split/open commands', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-git-status-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  execFileSync('git', ['init', '-b', 'main'], {cwd: dir, stdio: 'pipe'});
+  assert.deepEqual(await gitStatus(dir), {dirty: false, staged: 0, modified: 0, untracked: 0, files: []});
+  await writeFile(join(dir, 'a.txt'), 'hello');
+  const status = await gitStatus(dir);
+  assert.equal(status.dirty, true);
+  assert.equal(status.untracked, 1);
+
+  assert.equal(contextGauge({stats: {contextUsage: {percent: 24}}}).label, '24%');
+  assert.equal(contextGauge({stats: {contextUsage: {percent: 90}}}).label, '90%');
+
+  const calls = [];
+  const ctx = rexContext({REX_BLOCK: 'block:1', REX_CLIENT: 'client:1'});
+  await splitWorkspace(ctx, '/tmp/demo', 'right', async args => { calls.push(args); return ''; });
+  await openInRex(ctx, '/tmp/export.html', async args => { calls.push(args); return ''; });
+  assert.deepEqual(calls, [
+    ['split', '--split=right', '-c', '/tmp/demo', '-b', 'block:1'],
+    ['-C', 'client:1', 'open', '/tmp/export.html'],
+  ]);
+});
+
+test('list local branches, preserve conflicting edits, and report detached HEAD', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-git-test-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const run = (...args) => execFileSync('git', ['-c', 'user.name=Pi Test', '-c', 'user.email=pi@test.invalid',
+    '-c', 'core.hooksPath=/dev/null', ...args], {cwd: dir, encoding: 'utf8', stdio: 'pipe'}).trim();
+  const file = join(dir, 'note.txt');
+  assert.equal(await gitHead(dir), undefined);
+  run('init', '-b', 'main');
+  assert.deepEqual(await gitHead(dir), {name: 'main', detached: false});
+  await writeFile(file, 'main');
+  run('add', 'note.txt');
+  run('commit', '--no-gpg-sign', '-m', 'Main');
+  run('switch', '-c', 'feature/chat');
+  await writeFile(file, 'feature');
+  run('commit', '--no-gpg-sign', '-am', 'Feature');
+  await checkoutBranch(dir, 'main');
+  assert.deepEqual(new Set(await localBranches(dir)), new Set(['main', 'feature/chat']));
+  await writeFile(file, 'my edits');
+  await assert.rejects(checkoutBranch(dir, 'feature/chat'));
+  assert.equal(await readFile(file, 'utf8'), 'my edits');
+  assert.deepEqual(await gitHead(dir), {name: 'main', detached: false});
+  run('restore', 'note.txt');
+  run('switch', '--detach', 'HEAD');
+  assert.deepEqual(await gitHead(dir), {name: run('rev-parse', '--short', 'HEAD'), detached: true});
+});
+
+test('read existing session metadata even when Pi is appending', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-session-test-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const path = join(dir, 'session.jsonl');
+  const header = JSON.stringify({type: 'session', id: 'one', cwd: dir});
+  const named = JSON.stringify({type: 'session_info', name: '原有会话'});
+  await writeFile(path, header + '\n' + named + '\n{"partial":');
+  await writeFile(join(dir, 'unrelated.jsonl'), JSON.stringify({type: 'session', id: 'two', cwd: '/unrelated'}));
+  const sessions = await listSessions(dir, path);
+  assert.deepEqual(sessions.map(item => [item.id, item.title]), [['one', '原有会话']]);
+});
+
+test('run an executable in RPC mode and correlate out-of-order JSONL replies', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-rpc-test-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const path = join(dir, 'pi-fixture');
+  await writeFile(path, [
+    '#!' + process.execPath,
+    'const send = record => process.stdout.write(JSON.stringify(record) + "\\n");',
+    'let buffer = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", chunk => {',
+    '  const lines = (buffer + chunk).split("\\n"); buffer = lines.pop();',
+    '  for (const line of lines) {',
+    '    const {type, id} = JSON.parse(line);',
+    '    const data = { argv: process.argv.slice(2), note: "分隔符\\u2028双宽文本" };',
+    '    setTimeout(() => send({type:"response", command:type, id, success:true, data}), type === "get_state" ? 20 : 0);',
+    '  }',
+    '});',
+  ].join('\n') + '\n', {mode: 0o700});
+  const exits = [];
+  const rpc = new PiProcess({cwd: dir, executable: path, session: 'old-session'}, () => {}, error => exits.push(error));
+  t.after(() => rpc.close());
+  rpc.start();
+  const [state, stats] = await Promise.all([rpc.call({type: 'get_state'}), rpc.call({type: 'get_session_stats'})]);
+  assert.deepEqual(state.argv, ['--mode', 'rpc', '--session', 'old-session']);
+  assert.equal(stats.note, '分隔符\u2028双宽文本');
+  await rpc.close();
+  assert.deepEqual(exits, []);
+});
+
+test('group adjacent steps, preserve turn boundaries and keep failures visible', () => {
+  const tool = {kind:'tool', id:'read', name:'read', status:'done', output:'file contents'};
+  const items = [
+    {kind:'thinking', id:'think', text:'preview text'},
+    tool, {...tool, id:'ls', name:'ls'},
+    {kind:'assistant', id:'a', text:'结果'},
+    {...tool, id:'fail', status:'failed', output:'denied api_key=private'},
+  ];
+  const rows = chatRows(items, 70, new Set());
+  const visible = rows.filter(row => row.text);
+  assert.deepEqual(visible.map(row => row.text), ['读取 1 个文件，检索 1 次', '结果', '1 项操作失败 · denied api_key=***']);
+  assert.deepEqual(visible[0].children, ['think', 'read', 'ls']);
+  const expanded = chatRows(items, 70, new Set([visible[0].tool,'read']));
+  assert.ok(expanded.some(row => row.text === tool.output));
+  assert.ok(expanded.every(row => !row.text.includes('preview text')));
+  assert.equal(parseError('Bearer abc123').message, 'Bearer ***');
+});
+
+test('archive is reversible without changing Pi history or showing hidden sessions', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-archive-'));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = root;
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root, {recursive:true, force:true});
+  });
+  const path = join(root, 'history.jsonl');
+  const original = JSON.stringify({type:'session', cwd:root, id:'abc'}) + '\n';
+  await writeFile(path, original);
+  await archiveSession('abc', true);
+  const sessions = await listSessions(root, path);
+  assert.equal(sessions[0].archived, true);
+  assert.equal(sidebarLines(sessions).length, 0);
+  assert.deepEqual(sidebarLines(sessions,'abc'), []);
+  await archiveSession('abc', false);
+  assert.equal((await listSessions(root, path))[0].archived, false);
+  assert.equal(await readFile(path,'utf8'), original);
+  await pinSession('abc', true);
+  assert.equal(sidebarLines(await listSessions(root,path))[0].group,'置顶');
+  await pinSession('abc', false);
+  assert.equal((await listSessions(root,path))[0].pinned,false);
+  assert.equal(await readFile(path,'utf8'), original);
+  assert.ok(writeLocal('draft:one','未发送'));
+  assert.equal(readLocal('draft:one'),'未发送');
+  assert.equal(readLocal('draft:two'),'');
+  assert.ok(writeLocal('draft:one',''));
+  assert.equal(readLocal('draft:one'),'');
+});
+
+test('archive the open pinned session immediately, even during a concurrent refresh', async t => {
+  const root = await mkdtemp(join(tmpdir(),'pi-chat-archive-list-'));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = root;
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root,{recursive:true,force:true});
+  });
+  const cwd = await realpath(root);
+  const folder = join(root,'sessions','--' + cwd.slice(1).replaceAll('/','-') + '--');
+  await mkdir(folder,{recursive:true});
+  for (const id of ['abc','other']) {
+    await writeFile(join(folder,id+'.jsonl'), JSON.stringify({type:'session',id,cwd}) + '\n');
+  }
+  await pinSession('abc', true);
+  const chat = new Chat({cwd,executable:'pi'});
+  await chat.refreshSessions();
+  const lines = () => sidebarLines(chat.snapshot().sessions, 'abc');
+  assert.equal(lines()[0].group,'置顶');
+  const pending = chat.refreshSessions();
+  await chat.setArchived('abc',true);
+  const ids = () => lines().flatMap(line=>line.session ? [line.session.id] : []);
+  assert.deepEqual(ids(),['other']);
+  await pending;
+  assert.deepEqual(ids(),['other']);
+  await chat.refreshSessions();
+  assert.deepEqual(ids(),['other']);
+  await chat.setArchived('abc',false);
+  assert.deepEqual(ids(),['abc','other']);
+  assert.equal(lines()[0].group,'置顶');
+});
+
+test('group by calendar day, keep named sessions and distinguish duplicates', () => {
+  const now = new Date(2026, 11, 13, 0, 5);
+  assert.equal(sessionGroup(now.getTime() - 600000, now), '昨天');
+  assert.equal(sessionGroup(now.getTime() - 7 * 86400000, now), '更早');
+  const rows = sidebarLines([
+    {id:'a',title:'hello',modified:+now,preview:'修复点击'},
+    {id:'b',title:'hello',modified:+now-60000},
+    {id:'c',title:'later',modified:+now-600000},
+  ], undefined, now);
+  assert.equal(rows[0].group, '今天');
+  assert.deepEqual(rows[1], {});
+  assert.equal(rows[2].suffix, '00:05');
+  assert.deepEqual(rows[3], {});
+  assert.equal(rows[4].suffix, '00:04');
+  assert.deepEqual(rows[5], {});
+  assert.equal(rows[6].group, '昨天');
+  assert.equal(rows[8].suffix, '');
+  assert.equal(promptTitle('请帮我调整侧栏布局。'), '调整侧栏布局');
+  assert.deepEqual(wrap('中文排版。',8), ['中文排','版。']);
+  assert.deepEqual(wrap('中文排版。',8,true), ['中文排版','。']);
+});
+
+test('copy full code even while folded, keep headers and long lines aligned', () => {
+  assert.equal(cellWindow('abc中文👩‍💻!', 4, 5), ' 文👩‍💻');
+  assert.equal(cellWindow('hello👩‍💻', 0, 6), 'hello');
+  const source = Array.from({length: 22}, (_,i) => 'const value' + i + ' = "中文";').join('\n');
+  const item = {kind:'assistant', id:'example', text:'~~~ts\n' + source + '\n~~~'};
+  const rows = chatRows([item], 36, new Set());
+  const header = rows.find(r => r.code);
+  assert.equal(header.code.source, source);
+  assert.match(rows.find(r => r.tool).text, /展开其余 16 行/);
+  assert.equal(rows.some(r => r.text.includes('value21')), false);
+  const open = chatRows([item], 36, new Set([header.code.id]));
+  assert.ok(open.some(r => r.text.includes('value21')));
+  const rendered = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:header}),{columns:36}));
+  assert.equal(widthOf(rendered.trimEnd()),32);
+  assert.match(rendered, /^  ts +view  ⧉/);
+});
+
+test('composer fits the narrowest window and retains send and stop targets', () => {
+  for (const columns of [32,36,45,48,64,80,120,166]) {
+    for (const busy of [false,true]) {
+      const layout = layoutFor(columns,24);
+      const props = {layout, value:'内容', view:editorView(draft('内容'), layout.lane - 6,1),
+        model:'DeepSeek very long name', thinking:'Medium', branch:{name:'feature/very-long-branch-name'},
+        ready:!busy, busy, context:{icon:'●',label:'100%',tone:'#eee'}, onStop:()=>{}};
+      const screen = cleanText(renderToString(createElement(Composer,props),{columns}));
+      const toolbar = screen.split('\n').find(l => /[\uf4fb📎]/u.test(l));
+      assert.equal(widthOf(toolbar),layout.lane);
+      assert.doesNotMatch(toolbar, /[+⌄]|上下文|附件/);
+      if (!busy && layout.lane >= 58) assert.match(toolbar, /● 100% {4,}↑/);
+      assert.ok(toolbar.includes(busy ? '■' : '↑'),toolbar);
+      assert.ok(toolbar.endsWith('│'));
+    }
+  }
+});
+
+test('paperclip, branch and picker anchors share the same cell geometry', () => {
+  for (const branch of [undefined, {name: 'main', detached: false}]) {
+    const layout = layoutFor(136, 34);
+    const model = 'Gemini 4 Argon';
+    const props = {layout, value:'', view:editorView(draft(), layout.lane - 6, 1),
+      model, thinking:'High', branch, ready:true, busy:false};
+    const line = cleanText(renderToString(createElement(Composer, props), {columns:136}))
+      .split('\n').find(row => /[\uf4fb📎]/u.test(row));
+    assert.match(line, /Gemini 4 Argon ▾ +High ▾/);
+    const anchors = composerTriggerLayout(layout.lane, model, 'High', branch);
+    const column = label => widthOf(line.slice(0, line.indexOf(label)));
+    assert.equal(column(model), anchors.modelOffset);
+    assert.equal(column('High'), anchors.levelOffset);
+    if (branch) assert.equal(column('main ▾'), anchors.branchOffset);
+  }
+});
+
+test('context gauge represents used window tokens independently of session totals', () => {
+  const state = percent => ({stats: {tokens:{total:99999}, contextUsage: {percent,tokens:8000,contextWindow:32000}}});
+  assert.deepEqual([0,25,50,75,100].map(n => contextGauge(state(n)).icon), ['○','◔','◑','◕','●']);
+  assert.equal(contextDetails(state(25)), '25% used · 8,000 / 32,000 tokens');
+  assert.equal(contextGauge(state(null)), undefined);
+  assert.match(contextDetails(state(null)), /unavailable/);
+  for (const columns of [38,136]) {
+    const layout = layoutFor(columns, 32);
+    const menu = measurePanel(layout, {placement:'composerRight',title:'Context window',
+      description:contextDetails(state(25)),options:[{label:'Compact context'}]}, 0);
+    assert.equal(menu.x + menu.width, layout.laneLeft + layout.lane);
+    assert.equal(menu.y + menu.height, layout.formY);
+  }
+});
+
+test('select whole graphemes across terminal cells in either direction without copying UI', () => {
+  const rows = [
+    {text:'\x1b[1m前文👩‍💻e\u0301\x1b[0m'},
+    {text:''},
+    {text:'╭─ ts ───╮', code:{id:'block',source:'内容'}},
+    {text:'  内容',codeLine:'内容'},
+    {text:'╰────────╯',skipSelection:true},
+    {text:'copy fork',copy:'original answer'},
+  ];
+  const a = {x:3,y:0}, b = {x:12,y:5};
+  assert.equal(selectedText(rows, 20, range(b,a)), '文👩‍💻e\u0301\n\n内容');
+  assert.equal(selectedText(rows, 20, range(a,b)), selectedText(rows, 20, range(b,a)));
+  assert.deepEqual(lineSelection(rows[0], 0, 20, range({x:5,y:0},{x:5,y:0})),
+    {before:'前文',selected:'👩‍💻',after:'e\u0301'});
+  assert.equal(selectedText(rows, 20, range({x:3,y:3},{x:4,y:3})), '内容');
+  const code = 'if (true) {\n\n  const name = "这是一个很长的测试";\n}';
+  const rendered = renderMarkdown('~~~ts\n' + code + '\n~~~', 22);
+  assert.equal(selectedText(rendered,22,range({x:0,y:0},{x:21,y:rendered.length-1})),code);
+});
+
+test('send file contents through Pi and show only compact attachment names in chat', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-chat-files-'));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const paths = [join(root,'说明 文本.md'),join(root,'截图.png')];
+  await writeFile(paths[0], '第一行\n第二行');
+  await writeFile(paths[1], png);
+  const files = await readAttachments(paths);
+  const {message,images} = attachmentPayload('分析截图',files);
+  assert.ok(message.includes('第一行\\n第二行'));
+  assert.ok(!message.includes(root));
+  assert.deepEqual(images,[{type:'image', mimeType:'image/png',data:png.toString('base64')}]);
+  const recovered = recoverPrompt([{type:'text', text:message}, ...images]);
+  assert.equal(recovered.text,'分析截图');
+  assert.deepEqual(attachmentPayload(recovered.text,recovered.files),{message,images});
+  assert.deepEqual(attachmentPayload('',[files[1]]),{message:'',images});
+  assert.deepEqual(attachmentPayload('hello',[]),{message:'hello'});
+  const transcript = new Transcript();
+  transcript.message({role:'user',content:[{type:'text',text:message}, ...images,
+    {type:'text',text:'[Image: original 2000x1000, displayed at 1000x500. Multiply coordinates by 2.0 to map to original image.]'}]});
+  assert.equal(transcript.snapshot()[0].text,'分析截图\n[附件 · 说明 文本.md]\n[图片]');
+  await assert.rejects(readAttachments([root]),/常规文件/);
+  assert.throws(() => attachment('blank',Buffer.alloc(0)), /空文件/);
+  assert.throws(() => attachment('file',Buffer.from('%PDF-1.7')), /仅支持/);
+  assert.throws(() => attachment('bad.bin',Buffer.from([0xff,0xfd])), /UTF-8/);
+  assert.throws(() => attachment('big.txt',Buffer.alloc(128 * 1024 + 1,65)), /128 KiB/);
+  assert.throws(() => attachment('big.png',Buffer.alloc(16 * 1024 * 1024 + 1)), /16 MiB/);
+});
+
+test('show pending attachments and a working send target even without a caption', () => {
+  for (const columns of [32,48,80,144]) {
+    const layout = layoutFor(columns,24,1,0,true);
+    const screen = cleanText(renderToString(createElement(Composer, {
+      layout, value:'', view:editorView(draft(),layout.lane-6,1), model:'Local', thinking:'High',
+      filenames:['剪贴板.png','note.txt'],ready:true,busy:false,
+    }),{columns}));
+    assert.match(screen,/2 个附件.*管理/);
+    assert.match(screen,/[\uf4fb📎].*↑/u);
+    assert.equal(screen.split('\n').length,layout.formHeight);
+  }
+});
+
+test('quiet transcript groups real tools, deduplicates files and marks model transitions', () => {
+  const tool = (id,name,path) => ({id,kind:'tool',name,args:{path},status:'done',output:''});
+  const first = {kind:'user',id:'one',text:'你好'};
+  const answer = {kind:'assistant',id:'two',text:'完成',reply:{model:'one',provider:'local'}};
+  const items = [first, tool('a','read','a.ts'),tool('b','read','a.ts'),tool('c','write','b.ts'),
+    tool('d','bash',''),answer, {...first,id:'other'}, {...answer,id:'three',reply:{model:'two',provider:'local'}}];
+  const rows = chatRows(items,72,new Set());
+  assert.equal(rows.filter(r=>r.bubble && !r.bubble.edge).length,2);
+  assert.ok(rows.some(r=>r.text === '读取 1 个文件，修改 1 个文件，执行 1 条命令'));
+  const separator = rows.findIndex(r=>r.text.includes('one  →  two'));
+  assert.ok(separator>0);
+  assert.equal(rows[separator+2].bubble.turn,1);
+  assert.equal(rows[separator+2].anchor,6);
+  const x = 72 - rows[0].bubble.width + 2;
+  assert.equal(selectedText(rows,72,range({x,y:1},{x:x+1,y:1})),'你');
+});
+
+test('short prompts have half-cell padding without including decoration in selection or search', () => {
+  for (const text of ['你好哇','A','👩‍💻']) {
+    const rows = chatRows([{kind:'user',id:'one',text}],48,new Set()).filter(r=>r.bubble);
+    assert.deepEqual(rows.map(r=>r.bubble.edge),['top',undefined,'bottom']);
+    assert.ok(rows.every(r=>r.bubble.width === rows[1].bubble.width && r.bubble.turn===0 && r.anchor===0));
+    assert.equal(selectedText(rows,48,range({x:0,y:0},{x:47,y:2})), text);
+    assert.equal(findMatches(rows,48,text)[0].start.y,1);
+    assert.deepEqual(findMatches(rows,48,'▀'),[]);
+    const native = rows.map(row=>renderToString(createElement(TranscriptRow,{row,width:48,nativeSelect:true}),{columns:48}));
+    assert.doesNotMatch(native.join(''),/[▀▄]/);
+  }
+  const text = '第一段\n\n第二段';
+  const rows = chatRows([{kind:'user',id:'two',text}],48,new Set());
+  assert.equal(selectedText(rows,48,range({x:0,y:0},{x:47,y:rows.length-1})),text);
+});
+
+test('search spans wrapped Chinese, matches code case-insensitively and skips action rows', () => {
+  const rows = [{text:'中文测',anchor:0},{text:'试内容',anchor:0},
+    {text:'copy',copy:'foo',anchor:0},{text:'  TEST',codeLine:'TEST',anchor:1}];
+  const [hit] = findMatches(rows,30,'测试');
+  assert.equal(hit.start.x,4);
+  assert.equal(hit.end.y,1);
+  assert.equal(findMatches(rows,30,'copy').length,0);
+  const [code] = findMatches(rows,30,'test');
+  assert.equal(selectedText(rows,30,code),'TEST');
+  const source = '~~~js\n' + 'hello\n'.repeat(20) + 'needle\n~~~';
+  assert.equal(findMatches(renderMarkdown(source,30,'a',new Set(['search:code'])),30,'needle').length,1);
+  assert.equal(findMatches(renderMarkdown(source,30),30,'needle').length,0);
+});
+
+test('soft-wrap mixed Chinese, paths and ANSI styles without breaking file names', () => {
+  const lines = renderMarkdown('项目入口在 ' + String.fromCharCode(96) + 'src/app.tsx' + String.fromCharCode(96) + '。建议先看。',18);
+  assert.ok(lines.some(l=>cleanText(l.text).includes('src/app.tsx。')));
+  assert.ok(lines.every(l=>widthOf(l.text)<=18));
+  assert.deepEqual(wrap('/Users/dev/workspace/repo/rex-pi-chat/src/app.tsx',18),
+    ['/Users/dev/','workspace/repo/','rex-pi-chat/src/','app.tsx']);
+});
+
+test('selection and search preserve spaces at soft breaks and respect explicit newlines', () => {
+  const text = '检查 hello world 和 src/path/to/the/app.tsx 的换行';
+  for (const width of [12, 16, 23, 40]) {
+    for (const prefix of ['', '1. ']) {
+      const rows = renderMarkdown(prefix + text, width);
+      assert.equal(selectedText(rows,width,range({x:0,y:0},{x:width,y:rows.length-1})),prefix + text);
+      const hits = findMatches(rows,width,'hello world 和 src/path');
+      assert.equal(hits.length,1);
+      assert.equal(selectedText(rows,width,hits[0]),'hello world 和 src/path');
+    }
+    const rows = chatRows([{kind:'user',id:'a',text:'hello world\n中文'}],width,new Set());
+    assert.equal(findMatches(rows,width,'world中文').length,0);
+    assert.equal(selectedText(rows,width,findMatches(rows,width,'hello world')[0]),'hello world');
+  }
+});
+
+test('collapsed pasted text stays editable and is never sent as a placeholder', () => {
+  const raw = '中文\n'.repeat(18);
+  const next = pasteDraft(draft('prefix'),raw);
+  const view = editorView(next,50,3);
+  assert.match(view.rows[0],/Pasted/);
+  assert.equal(view.clicked(10,0).fold,undefined);
+  assert.equal(insert(next,'suffix').text,'prefix'+raw+'suffix');
+  assert.equal(edit(next,'',{backspace:true},50).text,'prefix');
+  const before = edit(next,'',{leftArrow:true},50);
+  assert.equal(before.cursor,6);
+  assert.equal(edit(before,'',{delete:true},50).text,'prefix');
+});
+
+test('search history on demand, including replies but excluding thoughts and tool output',async t=>{
+  const root = await mkdtemp(join(tmpdir(),'chat-search-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const path=join(root,'a.jsonl');
+  const sessions=[{path,id:'a'}];
+  const messages = [
+    {role:'user',content:'请分析项目'},
+    {role:'assistant',content:[{type:'thinking',thinking:'私有思考'},{type:'text',text:'Needle 目标'}]},
+    {role:'toolResult',content:'工具日志'},
+  ];
+  await writeFile(path,messages.map(message=>JSON.stringify({type:'message',message})).join('\n'));
+  const controller=new AbortController();
+  for(const text of ['分析','needle','目标']) assert.ok((await searchHistory(sessions,text,controller.signal)).has('a'));
+  for(const text of ['私有思考','工具日志']) assert.equal((await searchHistory(sessions,text,controller.signal)).size,0);
+  controller.abort();
+  assert.equal((await searchHistory(sessions,'分析',controller.signal)).size,0);
+});
+
+test('match file paths with line ranges, locate clicked cells and review Git sections', async t => {
+  const root=await mkdtemp(join(tmpdir(),'chat-review-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const run=(...args)=>execFileSync('git',args,{cwd:root});
+  run('init','-q');
+  await writeFile(join(root,'panels.tsx'),'one\n');
+  run('add','panels.tsx');
+  await writeFile(join(root,'panels.tsx'),'two\n');
+  await writeFile(join(root,'notes.txt'),'not included');
+  const review=(await gitReview(root)).join('\n');
+  assert.match(review,/Unstaged[\s\S]*\+two[\s\S]*Staged[\s\S]*\+one[\s\S]*Untracked[\s\S]*notes\.txt/);
+  assert.ok(!review.includes('not included'));
+  const files=await projectFiles(root,'',new AbortController().signal);
+  assert.deepEqual(matchPaths(files,'pnls:14-19'),['panels.tsx:14-19']);
+  assert.equal(targetAt('入口 src/panels.tsx:31。',7),'src/panels.tsx:31');
+  assert.equal(targetAt('入口 src/panels.tsx:31。',2),undefined);
+});

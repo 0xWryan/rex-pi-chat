@@ -1,0 +1,49 @@
+import {Box, measureElement, type DOMElement} from 'ink';
+import {createContext, useCallback, useContext, useRef, type ComponentPropsWithoutRef} from 'react';
+
+export type Point = {x: number; y: number};
+type Press = (point: Point) => void;
+type Scope = 'main' | 'dialog';
+type Target = {scope: Scope; press: Press};
+
+export class Pointer {
+  private readonly targets = new Map<DOMElement, Target>();
+
+  add(node: DOMElement, target: Target): () => void {
+    this.targets.set(node, target);
+    return () => { this.targets.delete(node); };
+  }
+
+  press(point: Point, scope: Scope): boolean {
+    let hit: {target: Target; local: Point; area: number} | undefined;
+    for (const [node, target] of this.targets) {
+      if (target.scope !== scope || !node.yogaNode || node.isHidden) continue;
+      const {x, y, width, height} = measureElement(node);
+      const local = {x: point.x - x, y: point.y - y};
+      if (local.x < 0 || local.x >= width || local.y < 0 || local.y >= height) continue;
+      const area = width * height;
+      if (!hit || hit.area >= area) hit = {target, local, area};
+    }
+    if (!hit) return false;
+    hit.target.press(hit.local);
+    return true;
+  }
+}
+
+export const PointerContext = createContext<Pointer | undefined>(undefined);
+
+export function HitBox({onPress, scope = 'main', ...props}: ComponentPropsWithoutRef<typeof Box> & {
+  onPress?: Press;
+  scope?: Scope;
+}) {
+  const pointer = useContext(PointerContext);
+  const handler = useRef(onPress);
+  handler.current = onPress;
+  const enabled = Boolean(onPress);
+  const register = useCallback((node: DOMElement | null) => {
+    if (node && pointer && enabled) {
+      return pointer.add(node, {scope, press: point => handler.current?.(point)});
+    }
+  }, [pointer, scope, enabled]);
+  return <Box {...props} ref={register}/>;
+}

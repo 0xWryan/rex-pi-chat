@@ -1,0 +1,2 @@
+// Rex uses the foreground script's basename to choose its native Pi glyph.
+import '../dist/main.js';
