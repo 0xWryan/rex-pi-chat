@@ -20,6 +20,21 @@ export type RenderedRow = {
   tool?: string;
 };
 
+type InlineStyle = {
+  fg?: string;
+  bg?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+};
+
+type RenderContext = {
+  messageId: string;
+  expanded?: ReadonlySet<string>;
+  block: number;
+};
+
 const KEYWORDS = new Set([
   'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'defer',
   'def', 'del', 'do', 'elif', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'fn',
@@ -30,7 +45,41 @@ const KEYWORDS = new Set([
   'typeof', 'undefined', 'use', 'var', 'void', 'where', 'while', 'with', 'yield',
 ]);
 
-const CODE_TOKEN = /\/\/[^\n]*|#[^\n]*|--[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Z][A-Za-z0-9_]*\b|\b[a-zA-Z_][A-Za-z0-9_]*\b/g;
+const HASH_COMMENT_LANGS = new Set([
+  'py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'ruby', 'rb',
+  'dockerfile', 'perl', 'pl', 'r', 'makefile', 'make', 'ini', 'conf', 'env', 'fish',
+  'nix', 'elixir', 'ex', 'php',
+]);
+
+const DASH_COMMENT_LANGS = new Set(['sql', 'lua', 'haskell', 'hs', 'elm', 'ada', 'vhdl']);
+
+const SLASH_COMMENT_LANGS = new Set([
+  '', 'js', 'javascript', 'ts', 'typescript', 'tsx', 'jsx', 'mjs', 'cjs', 'java', 'c',
+  'cpp', 'cc', 'cxx', 'h', 'hpp', 'cs', 'csharp', 'go', 'rust', 'rs', 'swift', 'kotlin',
+  'kt', 'scala', 'dart', 'php', 'zig', 'css', 'scss', 'less', 'jsonc', 'proto', 'objc',
+]);
+
+const REGEX_LITERAL_LANGS = new Set(['', 'js', 'javascript', 'ts', 'typescript', 'tsx', 'jsx', 'mjs', 'cjs']);
+
+const tokenRegexCache = new Map<string, RegExp>();
+
+function tokenRegexFor(allowSlash: boolean, allowHash: boolean, allowDash: boolean, allowRegex: boolean): RegExp {
+  const key = `${Number(allowSlash)}${Number(allowHash)}${Number(allowDash)}${Number(allowRegex)}`;
+  const cached = tokenRegexCache.get(key);
+  if (cached) return cached;
+  const parts: string[] = [];
+  if (allowSlash) parts.push('\\/\\/[^\\n]*');
+  if (allowHash) parts.push('#[^\\n]*');
+  if (allowDash) parts.push('--[^\\n]*');
+  parts.push('"(?:\\\\.|[^"\\\\])*"', "'(?:\\\\.|[^'\\\\])*'", '`(?:\\\\.|[^`\\\\])*`');
+  if (allowRegex) {
+    parts.push('(?<=(?:^|[=,:(!&|?{};[\\]]|\\breturn|\\bcase)\\s*)\\/(?![/*])(?:\\\\.|\\[(?:\\\\.|[^\\]\\\\\\n])*\\]|[^/\\\\\\n])+\\/[dgimsuvy]*');
+  }
+  parts.push('\\b\\d+(?:\\.\\d+)?\\b', '\\b[A-Z][A-Za-z0-9_]*\\b', '\\b[a-zA-Z_][A-Za-z0-9_]*\\b');
+  const regex = new RegExp(parts.join('|'), 'g');
+  tokenRegexCache.set(key, regex);
+  return regex;
+}
 
 export function highlightCodeLine(line: string, lang = ''): string {
   const lower = lang.toLowerCase();
@@ -41,15 +90,19 @@ export function highlightCodeLine(line: string, lang = ''): string {
     return line;
   }
   if (lower === 'text' || lower === 'txt' || lower === 'plain') return line;
-  const allowHashComment = ['py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'ruby', 'rb', 'dockerfile'].includes(lower);
-  const allowDashComment = ['sql', 'lua', 'haskell', 'hs'].includes(lower);
-  return line.replace(CODE_TOKEN, token => {
-    if (token.startsWith('//')) return ansi.fgComment + token + ansi.fgReset;
-    if (token.startsWith('#')) return allowHashComment ? ansi.fgComment + token + ansi.fgReset : token;
-    if (token.startsWith('--')) return allowDashComment ? ansi.fgComment + token + ansi.fgReset : token;
+  const allowHash = HASH_COMMENT_LANGS.has(lower);
+  const allowDash = DASH_COMMENT_LANGS.has(lower);
+  const allowSlash = SLASH_COMMENT_LANGS.has(lower) || (!allowHash && !allowDash);
+  const allowRegex = REGEX_LITERAL_LANGS.has(lower);
+  const regex = tokenRegexFor(allowSlash, allowHash, allowDash, allowRegex);
+  return line.replace(regex, token => {
+    if (allowSlash && token.startsWith('//')) return ansi.fgComment + token + ansi.fgReset;
+    if (allowHash && token.startsWith('#')) return ansi.fgComment + token + ansi.fgReset;
+    if (allowDash && token.startsWith('--')) return ansi.fgComment + token + ansi.fgReset;
     if (token.startsWith('"') || token.startsWith("'") || token.startsWith('`')) {
       return ansi.fgString + token + ansi.fgReset;
     }
+    if (allowRegex && token.startsWith('/')) return ansi.fgString + token + ansi.fgReset;
     if (/^\d/.test(token)) return ansi.fgNumber + token + ansi.fgReset;
     if (KEYWORDS.has(token)) return ansi.fgKeyword + token + ansi.fgReset;
     if (/^[A-Z][A-Za-z0-9_]*$/.test(token) && token.length > 1) return ansi.fgType + token + ansi.fgReset;
@@ -57,35 +110,101 @@ export function highlightCodeLine(line: string, lang = ''): string {
   });
 }
 
-function inline(tokens?: Token[]): string {
+const HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  times: '×',
+  rarr: '→',
+  larr: '←',
+};
+
+function decodeEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (full, hex?: string, dec?: string, named?: string) => {
+    if (hex || dec) {
+      const code = parseInt((hex ?? dec)!, hex ? 16 : 10);
+      if (code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
+        return String.fromCodePoint(code);
+      }
+      return full;
+    }
+    if (named) {
+      const mapped = HTML_ENTITIES[named.toLowerCase()];
+      if (mapped !== undefined) return mapped;
+    }
+    return full;
+  });
+}
+
+function wrapStyle(outer: InlineStyle, delta: InlineStyle, renderBody: (inner: InlineStyle) => string): string {
+  const inner: InlineStyle = {...outer, ...delta};
+  let open = '';
+  if (!outer.bold && inner.bold) open += ansi.boldOn;
+  if (!outer.italic && inner.italic) open += ansi.italicOn;
+  if (!outer.underline && inner.underline) open += ansi.underlineOn;
+  if (!outer.strike && inner.strike) open += ansi.strikeOn;
+  if (inner.bg && inner.bg !== outer.bg) open += inner.bg;
+  if (inner.fg && inner.fg !== outer.fg) open += inner.fg;
+
+  const body = renderBody(inner);
+
+  let close = '';
+  if (inner.fg !== outer.fg) close += outer.fg ?? ansi.fgReset;
+  if (inner.bg !== outer.bg) close += outer.bg ?? ansi.bgReset;
+  if (!outer.strike && inner.strike) close += ansi.strikeOff;
+  if (!outer.underline && inner.underline) close += ansi.underlineOff;
+  if (!outer.italic && inner.italic) close += ansi.italicOff;
+  if (!outer.bold && inner.bold) close += ansi.boldOff;
+  return open + body + close;
+}
+
+function inline(tokens?: Token[], style: InlineStyle = {}): string {
   if (!tokens) return '';
   return tokens.map(token => {
     switch (token.type) {
       case 'br':
         return '\n';
+      case 'html': {
+        const raw = token.raw.trim();
+        if (/^<br\s*\/?>$/i.test(raw)) return '\n';
+        return cleanText(token.raw);
+      }
       case 'strong':
-        return ansi.boldOn + ansi.fgText + inline((token as Tokens.Strong).tokens) + ansi.fgReset + ansi.boldOff;
+        return wrapStyle(style, {bold: true, fg: ansi.fgText}, inner => inline((token as Tokens.Strong).tokens, inner));
       case 'em':
-        return ansi.italicOn + ansi.fgSecondary + inline((token as Tokens.Em).tokens) + ansi.fgReset + ansi.italicOff;
+        return wrapStyle(style, {italic: true, fg: ansi.fgSecondary}, inner => inline((token as Tokens.Em).tokens, inner));
       case 'del':
-        return ansi.strikeOn + ansi.fgMuted + inline((token as Tokens.Del).tokens) + ansi.fgReset + ansi.strikeOff;
+        return wrapStyle(style, {strike: true, fg: ansi.fgMuted}, inner => inline((token as Tokens.Del).tokens, inner));
       case 'codespan': {
         const code = cleanText((token as Tokens.Codespan).text).replace(/ /g, '\u00a0');
-        return ansi.bgInlineCode + ansi.fgText + code + ansi.fgReset + ansi.bgReset;
+        return wrapStyle(style, {bg: ansi.bgInlineCode, fg: ansi.fgText}, () => code);
       }
       case 'link': {
         const link = token as Tokens.Link;
-        const label = inline(link.tokens) || cleanText(link.text);
+        const label = wrapStyle(style, {underline: true, fg: ansi.fgText}, inner =>
+          inline(link.tokens, inner) || decodeEntities(cleanText(link.text)));
+        const plainLabel = cleanText(label);
         const target = cleanText(link.href);
-        if (!target || label === target) return ansi.underlineOn + ansi.fgText + label + ansi.fgReset + ansi.underlineOff;
-        return ansi.underlineOn + ansi.fgText + label + ansi.fgReset + ansi.underlineOff
-          + ansi.fgMuted + ' (' + target + ')' + ansi.fgReset;
+        if (!target || plainLabel === target) return label;
+        return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
       }
       case 'image':
-        return ansi.fgMuted + '[图片] ' + cleanText((token as Tokens.Image).text ?? '') + ansi.fgReset;
+        return wrapStyle(style, {fg: ansi.fgMuted}, () => '[图片] ' + decodeEntities(cleanText((token as Tokens.Image).text ?? '')));
+      case 'escape':
+        return cleanText((token as Tokens.Escape).text);
       default:
-        if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[]);
-        return cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw);
+        if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[], style);
+        return decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw));
     }
   }).join('');
 }
@@ -104,17 +223,24 @@ function padCell(text: string, width: number, align?: 'left' | 'center' | 'right
 function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   const cols = table.header.length;
   if (!cols) return [];
-  const headers = table.header.map(cell => inline(cell.tokens) || cleanText(cell.text));
-  const body = table.rows.map(row => row.map(cell => inline(cell.tokens) || cleanText(cell.text)));
+  const headerStyle: InlineStyle = {bold: true, fg: ansi.fgText};
+  const headers = table.header.map(cell => inline(cell.tokens, headerStyle) || decodeEntities(cleanText(cell.text)));
+  const plainHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
+  const body = table.rows.map(row => row.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text))));
   if (cols * 6 + 1 > maxWidth) {
-    return body.flatMap(row => [
-      ...row.flatMap((cell, c) => wrap(headers[c] + '  ' + cell, maxWidth).map(text => ({text}))),
-      {text: ''},
+    if (!body.length) return [
+      ...plainHeaders.flatMap(h => wrap(h, maxWidth).map(text => ({text, bold: true}))),
+    ];
+    return body.flatMap((row, rowIndex) => [
+      ...row.flatMap((cell, c) => wrap((plainHeaders[c] ?? '') + '  ' + cell, maxWidth).map(text => ({text}))),
+      ...(rowIndex < body.length - 1 ? [{text: ''}] : []),
     ]);
   }
   const natural = Array.from({length: cols}, (_, c) => {
-    let w = widthOf(headers[c] ?? '');
-    for (const row of body) w = Math.max(w, widthOf(row[c] ?? ''));
+    let w = Math.max(...(headers[c] ?? '').split('\n').map(line => widthOf(line)), 0);
+    for (const row of body) {
+      w = Math.max(w, ...(row[c] ?? '').split('\n').map(line => widthOf(line)));
+    }
     return Math.max(3, w);
   });
   // Shrink columns proportionally if table exceeds lane width.
@@ -133,14 +259,20 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   }
 
   const formatRow = (cells: string[], isHeader = false): RenderedRow[] => {
-    const wrapped = cells.map((cell, c) => wrap(cell, widths[c] ?? 3));
+    const wrapped = cells.map((cell, c) => {
+      const colWidth = widths[c] ?? 3;
+      if (!isHeader) return wrap(cell, colWidth);
+      return wrap(ansi.boldOn + ansi.fgText + cell + ansi.fgReset + ansi.boldOff, colWidth);
+    });
     const height = Math.max(1, ...wrapped.map(lines => lines.length));
     const out: RenderedRow[] = [];
     for (let r = 0; r < height; r++) {
       const parts = widths.map((w, c) => {
         const raw = wrapped[c]?.[r] ?? '';
         const padded = padCell(raw, w, table.align[c]);
-        return isHeader ? ansi.boldOn + ansi.fgText + padded + ansi.fgReset + ansi.boldOff : padded;
+        return isHeader && !raw.includes('\x1b')
+          ? ansi.boldOn + ansi.fgText + padded + ansi.fgReset + ansi.boldOff
+          : padded;
       });
       out.push({
         text: parts.join('   '),
@@ -155,132 +287,369 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   return rows;
 }
 
-function renderList(list: Tokens.List, width: number, depth = 0): RenderedRow[] {
+function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): RenderedRow[] {
   const output: RenderedRow[] = [];
-  const indent = '  '.repeat(depth);
+  const rawLang = oneLine(code.lang ?? '').split(' ')[0] || 'text';
+  const lang = clip(rawLang, Math.max(2, width - 12));
+  const id = 'code:' + ctx.messageId + ':' + ctx.block++;
+  const lines = code.text.split('\n');
+  const innerWidth = Math.max(2, width - 4);
+  output.push({
+    text: lang, skipSelection: true,
+    code: {source: code.text, language: lang, id, lines: lines.length}, surface: color.surface,
+  });
+  const long = lines.length > 14;
+  const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
+  for (const rawLine of long && !open ? lines.slice(0, 6) : lines) {
+    const highlighted = highlightCodeLine(rawLine, rawLang);
+    for (const [index, wrapped] of wrap(highlighted, innerWidth, true).entries()) {
+      output.push({
+        text: '  ' + wrapped,
+        surface: color.surface, codeLine: cleanText(wrapped), continued: index > 0,
+      });
+    }
+  }
+  if (long && !ctx.expanded?.has('search:code')) output.push({
+    text: open ? '收起代码' : '展开其余 ' + (lines.length - 6) + ' 行',
+    tool: id, marker: open ? '▾' : '▸', markerTone: color.muted, tone: color.secondary, surface: color.surface, skipSelection: true,
+  });
+  output.push({text: '', surface: color.surface, skipSelection: true});
+  return output;
+}
+
+function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth = 0, baseStyle: InlineStyle = {}): RenderedRow[] {
+  const output: RenderedRow[] = [];
+  const startNum = list.ordered ? (list.start === '' || list.start == null ? 1 : Number(list.start)) : 1;
   let previousLong = false;
   list.items.forEach((item, index) => {
     let bullet: string;
     if (item.task) {
-      bullet = item.checked ? ansi.fgSuccess + '☑ ' + ansi.fgReset : ansi.fgMuted + '☐ ' + ansi.fgReset;
+      bullet = item.checked
+        ? wrapStyle(baseStyle, {fg: ansi.fgSuccess}, () => '☑ ')
+        : wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => '☐ ');
     } else if (list.ordered) {
-      bullet = ansi.fgMuted + String(Number(list.start || 1) + index) + '. ' + ansi.fgReset;
+      bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => String(startNum + index) + '. ');
     } else {
-      bullet = ansi.fgMuted + (depth === 0 ? '• ' : '◦ ') + ansi.fgReset;
+      bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => (depth === 0 ? '• ' : '◦ '));
     }
-    const prefixWidth = widthOf(indent) + widthOf(bullet);
-    const nestedLists: Tokens.List[] = [];
-    const inlineParts: Token[] = [];
-    for (const child of item.tokens ?? []) {
-      if (child.type === 'list') nestedLists.push(child as Tokens.List);
-      else if (child.type !== 'checkbox') inlineParts.push(child);
+    const bulletWidth = widthOf(bullet);
+    const maxIndent = Math.max(0, width - bulletWidth - 4);
+    const indent = ' '.repeat(Math.min(depth * 2, maxIndent));
+    const prefixWidth = indent.length + bulletWidth;
+    const bodyWidth = Math.max(2, width - prefixWidth);
+    const pad = ' '.repeat(prefixWidth);
+
+    const children = (item.tokens ?? []).filter(child => child.type !== 'checkbox');
+    const itemRows: RenderedRow[] = [];
+    let usedBullet = false;
+
+    const pushParagraphText = (rawText: string) => {
+      const cleaned = item.task && !usedBullet ? rawText.replace(/^\[[ xX]\]\s*/, '') : rawText;
+      const wrapped = wrapRows(cleaned, bodyWidth);
+      if (usedBullet && itemRows.length > 0 && itemRows.at(-1)?.text !== '') itemRows.push({text: ''});
+      wrapped.forEach((line, lineIndex) => {
+        const isFirst = !usedBullet && lineIndex === 0;
+        const lead = isFirst ? indent + bullet : pad;
+        itemRows.push({...line, text: lead + line.text, indent: line.continued ? prefixWidth : 0});
+      });
+      usedBullet = true;
+    };
+
+    if (!children.length) {
+      pushParagraphText(decodeEntities(cleanText(item.text)));
+    } else {
+      for (const child of children) {
+        switch (child.type) {
+          case 'space':
+            break;
+          case 'text':
+          case 'paragraph': {
+            const subTokens = 'tokens' in child && Array.isArray(child.tokens) ? (child.tokens as Token[]) : undefined;
+            const body = subTokens ? inline(subTokens, baseStyle) : decodeEntities(cleanText('text' in child && typeof child.text === 'string' ? child.text : child.raw));
+            pushParagraphText(body);
+            break;
+          }
+          case 'list': {
+            if (!usedBullet) {
+              itemRows.push({text: indent + bullet.trimEnd()});
+              usedBullet = true;
+            }
+            itemRows.push(...renderList(child as Tokens.List, width, ctx, depth + 1, baseStyle));
+            break;
+          }
+          case 'code': {
+            if (!usedBullet) {
+              itemRows.push({text: indent + bullet.trimEnd()});
+              usedBullet = true;
+            } else if (itemRows.length > 0 && itemRows.at(-1)?.text !== '') {
+              itemRows.push({text: ''});
+            }
+            itemRows.push(...renderCodeBlock(child as Tokens.Code, width, ctx));
+            break;
+          }
+          default: {
+            if (!usedBullet) {
+              itemRows.push({text: indent + bullet.trimEnd()});
+              usedBullet = true;
+            } else if (itemRows.length > 0 && itemRows.at(-1)?.text !== '') {
+              itemRows.push({text: ''});
+            }
+            const subRows = renderBlockToken(child, bodyWidth, ctx, baseStyle);
+            for (const sub of subRows) {
+              if (sub.marker || sub.code || sub.codeLine !== undefined) {
+                itemRows.push(sub);
+              } else {
+                itemRows.push({...sub, text: sub.text ? pad + sub.text : '', indent: sub.continued ? prefixWidth : 0});
+              }
+            }
+            break;
+          }
+        }
+      }
     }
-    const rawBody = inline(inlineParts) || cleanText(item.text);
-    const body = item.task ? rawBody.replace(/^\[[ xX]\]\s*/, '') : rawBody;
-    const wrapped = wrapRows(body, Math.max(8, width - prefixWidth));
-    const long = wrapped.length > 1 || nestedLists.length > 0;
+
+    const long = itemRows.length > 1;
     if (index && (list.loose || long || previousLong)) output.push({text: ''});
     previousLong = long;
-    wrapped.forEach((line, lineIndex) => {
-      const lead = lineIndex === 0 ? indent + bullet : ' '.repeat(prefixWidth);
-      output.push({...line, text: lead + line.text, indent: line.continued ? prefixWidth : 0});
-    });
-    for (const nested of nestedLists) {
-      output.push(...renderList(nested, width, depth + 1));
-    }
+    output.push(...itemRows);
   });
   return output;
 }
 
-export function renderMarkdown(source: string, width: number, messageId = '', expanded?: ReadonlySet<string>): RenderedRow[] {
-  const output: RenderedRow[] = [];
-  let block = 0;
-  const add = (value: string, tone?: string, bold?: boolean, italic?: boolean) => {
-    for (const row of wrapRows(value, width)) output.push({...row, tone, bold, italic});
-  };
+function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderContext): RenderedRow[] {
+  const quoteWidth = Math.max(2, width - 3);
+  const quoteStyle: InlineStyle = {italic: true, fg: ansi.fgSecondary};
+  const innerTokens = token.tokens?.length
+    ? token.tokens
+    : marked.lexer(token.text.trim());
+  const rawRows = renderTokens(innerTokens, quoteWidth, ctx, quoteStyle);
+  const out: RenderedRow[] = [];
+  for (const row of rawRows) {
+    if (row.code || row.codeLine !== undefined || row.tool) {
+      out.push(row);
+    } else if (row.marker) {
+      out.push({
+        ...row,
+        text: row.marker + ' ' + row.text,
+        marker: '│',
+        markerTone: color.muted,
+      });
+    } else {
+      out.push({
+        ...row,
+        tone: row.tone ?? color.secondary,
+        italic: row.italic ?? true,
+        marker: '│',
+        markerTone: color.muted,
+      });
+    }
+  }
+  return out;
+}
+
+function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseStyle: InlineStyle = {}): RenderedRow[] {
+  const add = (value: string, tone?: string, bold?: boolean, italic?: boolean): RenderedRow[] =>
+    wrapRows(value, width).map(row => ({...row, tone, bold, italic}));
+
+  switch (token.type) {
+    case 'code':
+      return renderCodeBlock(token as Tokens.Code, width, ctx);
+    case 'heading': {
+      const heading = token as Tokens.Heading;
+      const headingStyle: InlineStyle = {...baseStyle, bold: true, fg: ansi.fgText};
+      return add(inline(heading.tokens, headingStyle), color.text, true);
+    }
+    case 'paragraph':
+      return add(inline((token as Tokens.Paragraph).tokens, baseStyle));
+    case 'list':
+      return renderList(token as Tokens.List, width, ctx, 0, baseStyle);
+    case 'table':
+      return renderTable(token as Tokens.Table, width);
+    case 'hr':
+      return [{text: '─'.repeat(Math.min(width, 40)), tone: color.line}];
+    case 'space':
+      return [];
+    case 'blockquote':
+      return renderBlockquote(token as Tokens.Blockquote, width, ctx);
+    case 'def':
+      return [];
+    default: {
+      const fallback = token.raw.trimEnd();
+      return fallback ? add(decodeEntities(fallback)) : [];
+    }
+  }
+}
+
+function renderTokens(
+  tokens: Token[],
+  width: number,
+  ctx: RenderContext,
+  baseStyle: InlineStyle = {},
+  initialRows?: RenderedRow[],
+): RenderedRow[] {
+  const output: RenderedRow[] = initialRows ? [...initialRows] : [];
   const blank = () => {
     if (output.length > 0 && (output.at(-1)?.text !== '' || output.at(-1)?.surface)) output.push({text: ''});
   };
-
-  for (const token of marked.lexer(cleanText(source))) {
+  for (const token of tokens) {
+    if (token.type === 'def') continue;
     if (token.type !== 'space') blank();
-    switch (token.type) {
-      case 'code': {
-        const code = token as Tokens.Code;
-        const lang = clip(oneLine(code.lang ?? '').split(' ')[0] || 'text', Math.max(2, width - 12));
-        const id = 'code:' + messageId + ':' + block++;
-        const lines = code.text.split('\n');
-        const innerWidth = Math.max(2, width - 4);
-        output.push({text: lang, skipSelection: true,
-          code: {source: code.text, language: lang, id, lines: lines.length}, surface: color.surface});
-        const long = lines.length > 14;
-        const open = expanded?.has(id) || expanded?.has('search:code');
-        for (const rawLine of long && !open ? lines.slice(0, 6) : lines) {
-          const highlighted = highlightCodeLine(rawLine, lang);
-          for (const [index, wrapped] of wrap(highlighted, innerWidth, true).entries()) {
-            output.push({
-              text: '  ' + wrapped,
-              surface: color.surface, codeLine: cleanText(wrapped), continued: index > 0,
-            });
-          }
-        }
-        if (long && !expanded?.has('search:code')) output.push({
-          text: open ? '收起代码' : '展开其余 ' + (lines.length - 6) + ' 行',
-          tool: id, marker: open ? '▾' : '▸', markerTone: color.muted, tone: color.secondary, surface: color.surface, skipSelection: true,
-        });
-        output.push({text: '', surface: color.surface, skipSelection: true});
-        break;
-      }
-      case 'heading': {
-        const heading = token as Tokens.Heading;
-        const text = inline(heading.tokens);
-        add(text, color.text, true);
-        break;
-      }
-      case 'paragraph':
-        add(inline((token as Tokens.Paragraph).tokens));
-        break;
-      case 'list':
-        output.push(...renderList(token as Tokens.List, width));
-        break;
-      case 'table':
-        output.push(...renderTable(token as Tokens.Table, width));
-        break;
-      case 'hr':
-        output.push({text: '─'.repeat(Math.min(width, 40)), tone: color.line});
-        break;
-      case 'space':
-        blank();
-        break;
-      case 'blockquote': {
-        const quote = inline(marked.Lexer.lexInline((token as Tokens.Blockquote).text.trim()));
-        for (const row of wrapRows(quote, Math.max(8, width - 3))) {
-          output.push({...row, tone: color.secondary, italic: true, marker: '│', markerTone: color.muted});
-        }
-        break;
-      }
-      default: {
-        const fallback = token.raw.trimEnd();
-        if (fallback) add(fallback);
-        break;
-      }
+    if (token.type === 'space') {
+      blank();
+      continue;
     }
+    output.push(...renderBlockToken(token, width, ctx, baseStyle));
   }
   return output;
 }
 
-export function renderDiffLines(text: string, width: number): RenderedRow[] {
+type StreamCache = {
+  width: number;
+  palette: typeof color;
+  expandedKey: string;
+  stablePrefix: string;
+  stableRows: RenderedRow[];
+  stableBlocks: number;
+  lastSource: string;
+  lastRows: RenderedRow[];
+};
+
+const streamCache = new Map<string, StreamCache>();
+const MAX_STREAM_CACHE = 12;
+
+function expandedSignature(messageId: string, expanded?: ReadonlySet<string>): string {
+  if (!expanded?.size) return '';
+  const prefix = 'code:' + messageId + ':';
+  const relevant: string[] = [];
+  if (expanded.has('search:code')) relevant.push('search:code');
+  for (const id of expanded) {
+    if (id.startsWith(prefix)) relevant.push(id);
+  }
+  return relevant.length ? relevant.sort().join('|') : '';
+}
+
+function canFreezePrefix(tokens: Token[]): number {
+  // Keep the last two non-space tokens unfrozen so appending text, a setext underline,
+  // or a list continuation can never retroactively alter a frozen block.
+  let nonSpace = 0;
+  let freezeEnd = 0;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    if (tokens[i]!.type === 'def') return 0;
+    if (tokens[i]!.type !== 'space') {
+      nonSpace++;
+      if (nonSpace === 2) {
+        freezeEnd = i;
+        break;
+      }
+    }
+  }
+  if (nonSpace < 2 || freezeEnd <= 0) return 0;
+  // Do not split right inside trailing space after a list if another list item could follow.
+  while (freezeEnd > 0 && tokens[freezeEnd - 1]!.type === 'space') freezeEnd--;
+  return freezeEnd;
+}
+
+export function renderMarkdown(source: string, width: number, messageId = '', expanded?: ReadonlySet<string>): RenderedRow[] {
+  const clean = cleanText(source);
+  const expKey = expandedSignature(messageId, expanded);
+  const cached = messageId ? streamCache.get(messageId) : undefined;
+
+  if (cached && cached.width === width && cached.palette === color && cached.expandedKey === expKey) {
+    if (cached.lastSource === clean) return cached.lastRows;
+    if (cached.stablePrefix && clean.startsWith(cached.stablePrefix)) {
+      const tailSource = clean.slice(cached.stablePrefix.length);
+      const tailTokens = marked.lexer(tailSource);
+      if (!tailTokens.some(t => t.type === 'def')) {
+        const ctx: RenderContext = {messageId, expanded, block: cached.stableBlocks};
+        const freezeCount = canFreezePrefix(tailTokens);
+        if (freezeCount > 0) {
+          const frozenTokens = tailTokens.slice(0, freezeCount);
+          const frozenRaw = frozenTokens.map(t => t.raw).join('');
+          if (tailSource.startsWith(frozenRaw)) {
+            const frozenRows = renderTokens(frozenTokens, width, ctx, {}, cached.stableRows);
+            const frozenBlocks = ctx.block;
+            const liveTokens = tailTokens.slice(freezeCount);
+            const allRows = renderTokens(liveTokens, width, ctx, {}, frozenRows);
+            cached.stablePrefix += frozenRaw;
+            cached.stableRows = frozenRows;
+            cached.stableBlocks = frozenBlocks;
+            cached.lastSource = clean;
+            cached.lastRows = allRows;
+            return allRows;
+          }
+        }
+        const allRows = renderTokens(tailTokens, width, ctx, {}, cached.stableRows);
+        cached.lastSource = clean;
+        cached.lastRows = allRows;
+        return allRows;
+      }
+    }
+  }
+
+  const tokens = marked.lexer(clean);
+  const ctx: RenderContext = {messageId, expanded, block: 0};
+  const hasDef = tokens.some(t => t.type === 'def');
+  const freezeCount = messageId && !hasDef ? canFreezePrefix(tokens) : 0;
+
+  let stablePrefix = '';
+  let stableRows: RenderedRow[] = [];
+  let stableBlocks = 0;
+  let allRows: RenderedRow[];
+
+  if (freezeCount > 0) {
+    const frozenTokens = tokens.slice(0, freezeCount);
+    const frozenRaw = frozenTokens.map(t => t.raw).join('');
+    if (clean.startsWith(frozenRaw)) {
+      stablePrefix = frozenRaw;
+      stableRows = renderTokens(frozenTokens, width, ctx);
+      stableBlocks = ctx.block;
+      allRows = renderTokens(tokens.slice(freezeCount), width, ctx, {}, stableRows);
+    } else {
+      allRows = renderTokens(tokens, width, ctx);
+    }
+  } else {
+    allRows = renderTokens(tokens, width, ctx);
+  }
+
+  if (messageId) {
+    if (streamCache.size >= MAX_STREAM_CACHE && !streamCache.has(messageId)) {
+      const oldest = streamCache.keys().next().value;
+      if (oldest !== undefined) streamCache.delete(oldest);
+    }
+    streamCache.set(messageId, {
+      width, palette: color, expandedKey: expKey,
+      stablePrefix, stableRows, stableBlocks,
+      lastSource: clean, lastRows: allRows,
+    });
+  }
+  return allRows;
+}
+
+export function renderDiffLines(text: string, width: number, maxLines?: number): RenderedRow[] {
   const rows: RenderedRow[] = [];
-  for (const rawLine of text.split('\n')) {
+  const allLines = text.split('\n');
+  const capped = maxLines !== undefined && maxLines > 0 && allLines.length > maxLines;
+  const shown = capped ? allLines.slice(0, maxLines) : allLines;
+  const lineWidth = Math.max(2, width - 4);
+  for (const rawLine of shown) {
     const isAdd = rawLine.startsWith('+') && !rawLine.startsWith('+++');
     const isDel = rawLine.startsWith('-') && !rawLine.startsWith('---');
     const isHunk = rawLine.startsWith('@@');
     const surface = isAdd ? color.diffAddBg : isDel ? color.diffDelBg : color.tool;
     const tone = isAdd ? color.success : isDel ? color.error : isHunk ? color.brand : color.secondary;
     const markerTone = isAdd ? color.success : isDel ? color.error : color.border;
-    for (const wrapped of wrap(rawLine, Math.max(8, width - 4), true)) {
+    for (const wrapped of wrap(rawLine, lineWidth, true)) {
       rows.push({text: wrapped, tone, surface, marker: '│', markerTone});
     }
+  }
+  if (capped) {
+    rows.push({
+      text: `… 已省略其余 ${allLines.length - maxLines} 行变更`,
+      tone: color.muted,
+      surface: color.tool,
+      marker: '│',
+      markerTone: color.border,
+    });
   }
   return rows;
 }

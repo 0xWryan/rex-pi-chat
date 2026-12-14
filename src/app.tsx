@@ -2,78 +2,36 @@ import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Ke
 import {basename, dirname} from 'node:path';
 import {useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 
+import {
+  BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp, clampDragPoint, extensionChoices,
+  HELP_CHOICES, isBuiltinOrBash, MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES,
+  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, SEARCH_LABELS,
+  setBounded, setBoundedMap, SOURCE_BADGES, type Menu, type MenuKind,
+} from './app-helpers.js';
 import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
-import type {Chat, Dialog} from './chat.js';
+import type {Chat} from './chat.js';
 import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
-import {Composer, composerTriggerLayout, DialogPanel, measurePanel, sidebarLines, Sidebar, slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem} from './panels.js';
-import {IconOverlay, type IconName} from './icons.js';
 import {gitReview} from './git.js';
+import {IconOverlay, type IconName} from './icons.js';
+import {
+  Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines,
+  slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem,
+} from './panels.js';
+import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
-import {pinSession, readLocal, searchHistory, writeLocal} from './sessions.js';
-import {Pointer, PointerContext, type Point} from './pointer.js';
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
-import {cleanText, errorText, formatDuration, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
+import {readLocal, searchHistory, writeLocal, type Session} from './sessions.js';
+import {ActivityLine} from './spinner.js';
 import {copyToClipboard, mouseOff, mouseOn, schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
-import {applyScheme, SPINNER_FRAMES} from './theme.js';
+import {cleanText, errorText, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
+import {applyScheme} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
+import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
   Action, activityRow, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows,
   type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
-
-type MenuKind = 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels' | 'branches' | 'sessions' | 'fork' | 'help' | 'archive' | 'actions' | 'rename' | 'context' | 'reply' | 'files' | 'commands' | 'code' | 'attachments';
-type Menu = {id: number; folder?: string; kind: MenuKind; options?: Choice[]; description?: string; reply?: ChoicePanel['reply']};
-const names: Record<MenuKind, string> = {
-  diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
-  actions: '会话操作', archive: '已归档', rename: '重命名会话', context: 'Context window',
-  reply: '回复详情', files: '引用项目路径', commands: '命令', code: '代码',
-  models: '选择模型', levels: '推理级别', branches: '切换分支', sessions: '会话历史', fork: '分叉会话', help: '快捷键与用量',
-};
-const searchLabels: Partial<Record<MenuKind, string>> = {
-  archive: '搜索已归档会话…', files: '搜索项目文件，可附加行号…', commands: '搜索命令…',
-  models: '搜索模型或提供商…', branches: '搜索本地分支…', sessions: '搜索标题或聊天内容…', fork: '搜索分叉点消息…',
-};
-
-const help: Choice[] = [
-  {label: '跳到上一条 / 下一条提问', detail: 'Ctrl+↑ / Ctrl+↓'},
-  {label: '查找会话内容', detail: 'Ctrl+F · ↑ ↓ 跳转'},
-  {label: '添加或管理附件 / 粘贴图片', detail: 'Ctrl+G / Ctrl+V'},
-  {label: '拖选复制 / 原生选择模式', detail: '鼠标拖动 / Ctrl+Y'},
-  {label: '命令面板 / 引用文件', detail: 'Ctrl+K / @'},
-  {label: '发送 / 运行中引导', detail: 'Enter'},
-  {label: '换行 / 运行中排队跟进', detail: 'Shift+Enter / Alt+Enter'},
-  {label: '直接执行 Shell（!! 忽略上下文）', detail: '!cmd / !!cmd'},
-  {label: '展开 / 折叠全部工具与思考', detail: 'Ctrl+O'},
-  {label: '切换推理级别（循环 / 菜单）', detail: 'Shift+Tab / Ctrl+T'},
-  {label: '切换模型 / 分支', detail: 'Ctrl+P / /branch'},
-  {label: '展开 / 收起左侧会话栏', detail: 'Ctrl+B'},
-  {label: '新建 / 搜索会话 / 分叉', detail: 'Ctrl+N / Ctrl+R / /fork'},
-  {label: 'Compact context / Rex 分屏', detail: '/compact / /split'},
-  {label: '停止生成 / 退出', detail: 'Esc / Ctrl+Q'},
-  {label: '滚动 / 跟随最新', detail: 'PgUp · PgDn / Ctrl+End'},
-];
-
-const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high));
-
-function extensionChoices(chat: Chat, dialog: Dialog): Choice[] {
-  if (dialog.method === 'select') {
-    return dialog.options.map(value => ({label: oneLine(value), action: () => chat.reply({value})}));
-  }
-  if (dialog.method === 'confirm') {
-    return [
-      {label: '否', action: () => chat.reply({confirmed: false})},
-      {label: '是', action: () => chat.reply({confirmed: true})},
-    ];
-  }
-  return [];
-}
-
-const SOURCE_BADGES: Record<string, string> = {
-  skill: '技能',
-  prompt: '模板',
-  extension: '扩展',
-};
 
 export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
@@ -84,7 +42,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [find, setFind] = useState<Draft>();
   const [matchIndex, setMatchIndex] = useState(0);
   const [highlight, setHighlight] = useState<Range>();
-  const drag = useRef<{origin: Point; moved: boolean} | undefined>(undefined);
+  const drag = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
   const [nativeSelect, setNativeSelect] = useState(false);
   const [workspace] = useState(() => rexContext());
   const [check, setCheck] = useState<{id: string; action: IconName}>();
@@ -95,7 +53,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }, [check]);
   const [palette, setPalette] = useState(color);
   const [value, setValue] = useState<Draft>(() => draft());
-  const [attachments, setAttachments] = useState(new Map<string, Attachment[]>());
+  const [attachments, setAttachments] = useState(() => new Map<string, Attachment[]>());
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
   const picking = useRef(false);
   const [focus, setFocus] = useState<'draft' | 'tools'>('draft');
   const sidebarKey = 'sidebar:' + chat.options.cwd;
@@ -109,24 +69,23 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [toolFocus, setToolFocus] = useState<string>();
   const [menu, setMenu] = useState<Menu>();
-  const [historyHits, setHistoryHits] = useState<{filter: string; ids: Set<string>}>();
+  const [historyHits, setHistoryHits] = useState<{filter: string; kind: MenuKind; ids: Set<string>}>();
   const [paths, setPaths] = useState<string[]>([]);
   const [selection, setSelection] = useState(0);
   const [codeOffset, setCodeOffset] = useState(0);
   const [slashSelection, setSlashSelection] = useState(0);
-  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [dismissedSlashStart, setDismissedSlashStart] = useState<number>();
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
   const [feedback, setFeedback] = useState<Feedback>();
-  const [tick, setTick] = useState(0);
 
   const serial = useRef(0);
   const appliedDraft = useRef(0);
   const values = useRef(new Map<string, Draft>());
   const positions = useRef(new Map<string, number>());
   const scratchKey = 'draft:' + chat.options.cwd + ':new';
-  const lastDraft = useRef<{sessionId: string; key: string} | undefined>(undefined);
   const previousSession = useRef<string>(undefined);
+  const previousItems = useRef<Item[]>(state.items);
   const currentValue = useRef(value);
   currentValue.current = value;
   const historyRef = useRef<string[]>([]);
@@ -136,12 +95,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const ready = state.phase === 'ready';
   const busy = state.phase === 'working' || state.phase === 'stopping';
   const animating = busy || state.phase === 'connecting' || state.phase === 'switching';
-
-  useEffect(() => {
-    if (!animating) return;
-    const timer = setInterval(() => setTick(n => (n + 1) % 10000), 120);
-    return () => clearInterval(timer);
-  }, [animating]);
 
   const items = useMemo<Item[]>(() => state.pending
     ? [...state.items, {kind: 'user', id: 'pending-prompt', text: state.pending}]
@@ -154,7 +107,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const hasConversation = state.items.some(item => item.kind === 'user');
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
   const files = attachments.get(sessionId ?? '') ?? [];
-  const layout = layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0);
+  const filenames = useMemo(() => files.map(file => file.name), [files]);
+  const layout = useMemo(
+    () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0),
+    [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0],
+  );
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const namedSession = oneLine(state.state?.sessionName ?? '');
@@ -178,18 +135,32 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const activeModel = state.state?.model;
   const model = modelName(activeModel);
   const thinking = thinkingName(state.state?.thinkingLevel);
-  const ctxGauge = contextGauge(state);
+  const ctxGauge = useMemo(() => contextGauge(state), [state.stats, palette]);
+
+  // Preserve expanded state when live streaming thinking finalizes to a persisted ID.
+  useEffect(() => {
+    const prev = previousItems.current;
+    previousItems.current = state.items;
+    if (prev === state.items) return;
+    setExpanded(old => migrateStreamExpansion(old, prev, state.items) ?? old);
+  }, [state.items]);
 
   const searching = Boolean(find?.text.trim());
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
-  const content = useMemo(() => {
-    if (!items.length) return emptyStateRows(layout.lane - 4, layout.chatRows);
-    return chatRows(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel, animating ? tick : 0);
-  }, [items, layout.lane, layout.chatRows, visibleExpanded, focus, toolFocus, activeModel, animating, tick, palette]);
+  const transcriptRows = useMemo(
+    () => items.length ? chatRows(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel) : [],
+    [items, layout.lane, visibleExpanded, focus, toolFocus, activeModel, palette],
+  );
+  const emptyRows = useMemo(
+    () => items.length ? [] : emptyStateRows(layout.lane - 4, layout.chatRows),
+    [items.length, layout.lane, layout.chatRows, palette],
+  );
+  const content = items.length ? transcriptRows : emptyRows;
 
   const toggleables = useMemo(() => content.flatMap(row => row.tool ? [row.tool] : []), [content]);
   const allSteps = useMemo(() => content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []), [content]);
   const findWidth = Math.max(6, layout.lane - 22);
+  const findView = useMemo(() => find ? editorView(find, findWidth, 1) : undefined, [find, findWidth]);
   const matches = useMemo(() => find && items.length ? findMatches(content, layout.lane - 4, find.text) : [],
     [find, content, layout.lane, items.length]);
   const currentMatch = matches.length ? matches[matchIndex % matches.length] : undefined;
@@ -204,13 +175,20 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       if (anchor !== undefined) {
         const first = old.content.findIndex(r => r.anchor === anchor);
         const next = content.findIndex(r => r.anchor === anchor);
-        if (next >= 0) setOffset(clamp(next + Math.round((old.top - first) * old.width / layout.lane), 0, bottom));
+        if (next >= 0) {
+          const scaled = next + Math.round((old.top - first) * old.width / layout.lane);
+          setOffset(normalizeOffset(clamp(scaled, 0, bottom), bottom));
+        }
       }
     }
     scrollState.current = {sessionId, content, top, width: layout.lane};
   }, [content, sessionId, top, offset, bottom, layout.lane]);
-  const editor = fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
-    ? fullEditor : editorView(value, draftWidth, layout.inputRows);
+
+  const editor = useMemo(
+    () => fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
+      ? fullEditor : editorView(value, draftWidth, layout.inputRows),
+    [fullEditor, layout.inputRows, value, draftWidth],
+  );
   const extension = state.dialog;
 
   useEffect(() => {
@@ -234,9 +212,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const old = previousSession.current;
     if (!sessionId || old === sessionId) return;
     if (old) {
-      values.current.set(old, currentValue.current);
+      setBounded(values.current, old, currentValue.current, MAX_CACHED_SESSIONS);
       if (offset === undefined) positions.current.delete(old);
-      else positions.current.set(old, offset);
+      else setBounded(positions.current, old, offset, MAX_CACHED_SESSIONS);
     }
     const restored = !old || hasConversation ? readLocal(draftKey) : '';
     const saved = values.current.get(sessionId) ?? draft(restored);
@@ -251,37 +229,44 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     historyIndex.current = -1;
   }, [sessionId]);
 
-  useEffect(() => {
-    if (!sessionId) return;
-    if (lastDraft.current?.sessionId === sessionId && lastDraft.current.key === scratchKey && draftKey !== scratchKey) {
-      writeLocal(scratchKey, '');
-    }
-    lastDraft.current = {sessionId, key: draftKey};
-    const save = () => {
-      if (!writeLocal(draftKey, value.text)) showFeedback('无法保存草稿', 'warning');
-    };
-    const timer = setTimeout(save, 450);
-    return () => {
-      clearTimeout(timer);
-      if (currentValue.current === value) save();
-    };
-  }, [sessionId, draftKey, value]);
+  useDraftPersistence({
+    sessionId,
+    draftKey,
+    scratchKey,
+    value,
+    currentValue,
+    onSaveError: () => showFeedback('无法保存草稿', 'warning'),
+  });
 
   useEffect(() => {
     if (!state.draft || state.draft.sequence <= appliedDraft.current) return;
     const update = state.draft;
     appliedDraft.current = update.sequence;
-    if (update.files?.length && update.sessionId) {
-      const id = update.sessionId;
-      const restored = update.files;
-      setAttachments(old => new Map(old).set(id, [...restored, ...old.get(id) ?? []]));
+    if (update.files?.length) {
+      const targetId = update.sessionId ?? sessionId;
+      if (targetId) {
+        const restored = update.files;
+        setAttachments(old => {
+          const {files: merged} = mergeAttachments(old.get(targetId) ?? [], restored, update.mode, maxBytes);
+          return setBoundedMap(old, targetId, merged, MAX_ATTACHMENT_SESSIONS);
+        });
+      }
     }
     if (!update.sessionId || sessionId === update.sessionId) {
       setValue(old => update.mode === 'replace'
         ? draft(update.text)
         : draft(update.text + (old.text ? '\n' + old.text : '')));
+    } else {
+      // Preserve draft updates belonging to a session the user already navigated away from.
+      const targetKey = 'draft:' + chat.options.cwd + ':' + update.sessionId;
+      const existing = values.current.get(update.sessionId) ?? draft(readLocal(targetKey));
+      const merged = update.mode === 'replace'
+        ? draft(update.text)
+        : draft(update.text + (existing.text ? '\n' + existing.text : ''));
+      setBounded(values.current, update.sessionId, merged, MAX_CACHED_SESSIONS);
+      void writeLocalAsync(targetKey, merged.text);
     }
-  }, [state.draft, sessionId]);
+  }, [state.draft, sessionId, chat.options.cwd]);
 
   useEffect(() => {
     if (!extension) return;
@@ -291,25 +276,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   // Built-in + Pi dynamic slash commands for autocomplete
   const allSlashItems = useMemo<SlashItem[]>(() => {
-    const builtins: SlashItem[] = [
-      {command: '/new', description: '新建空白会话'},
-      {command: '/archive', description: '查看并恢复已归档会话'},
-      {command: '/context', description: 'Context window'},
-      {command: '/resume', description: '切换或搜索历史会话'},
-      {command: '/model', description: '切换模型与提供商'},
-      {command: '/thinking', description: '调整推理思考强度'},
-      {command: '/branch', description: '切换本地 Git 分支'},
-      {command: '/compact', description: 'Compact context'},
-      {command: '/fork', description: '从历史消息分叉新会话'},
-      {command: '/name', description: '重命名当前会话 (/name 标题)'},
-      {command: '/diff', description: '审阅工作区变更'},
-      {command: '/status', description: '查看 Git 工作区状态'},
-      {command: '/copy', description: '复制最近一条 AI 回复'},
-      {command: '/export', description: '导出当前会话为 HTML'},
-      {command: '/expand', description: '展开或折叠全部工具与思考'},
-      ...(workspace ? [{command: '/split', description: '在 Rex 中打开右侧分屏终端', badge: 'Rex'}] : []),
-      {command: '/help', description: '查看快捷键与会话用量'},
-    ];
+    const builtins = builtinSlashItems(Boolean(workspace));
     const seen = new Set(builtins.map(item => item.command));
     const dynamic: SlashItem[] = [];
     for (const cmd of state.commands) {
@@ -327,6 +294,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }, [state.commands, workspace]);
 
   const slash = useMemo(() => slashAtCursor(value), [value]);
+  const slashDismissed = slash !== undefined && dismissedSlashStart === slash.start;
   const slashPrefix = !menu && !extension && !find && focus === 'draft' && !slashDismissed
     ? slash?.prefix : undefined;
   const slashMatches = useMemo(() => {
@@ -337,46 +305,62 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     );
   }, [slashPrefix, allSlashItems]);
   const slashOpen = slashMatches.length > 0 && !small;
+  const safeSlashSelection = slashMatches.length ? clamp(slashSelection, 0, slashMatches.length - 1) : 0;
+
+  // Only clear dismissed state when cursor leaves the dismissed `/` token.
+  useEffect(() => {
+    if (dismissedSlashStart !== undefined && (!slash || slash.start !== dismissedSlashStart)) {
+      setDismissedSlashStart(undefined);
+    }
+  }, [slash?.start, dismissedSlashStart]);
 
   useEffect(() => {
     setSlashSelection(0);
-    setSlashDismissed(false);
-  }, [value.text, value.cursor]);
+  }, [slashPrefix]);
 
   const filter = query.text.trim().toLowerCase();
   const historySearch = menu?.kind === 'sessions' || menu?.kind === 'archive';
   useEffect(() => {
-    if (!historySearch || !filter) return;
+    if (!historySearch || !filter || !menu) return;
+    const kind = menu.kind;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void searchHistory(sessions.filter(s => !!s.archived === (menu?.kind === 'archive')), filter, controller.signal)
-        .then(ids => { if (!controller.signal.aborted) setHistoryHits({filter, ids}); });
+      void searchHistory(sessions.filter(s => !!s.archived === (kind === 'archive')), filter, controller.signal)
+        .then(ids => { if (!controller.signal.aborted) setHistoryHits({filter, kind, ids}); });
     }, 220);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [historySearch, filter, sessions, menu?.kind]);
 
-  const sessionChoices: Choice[] = (menu?.kind === 'archive' || menu?.kind === 'sessions' ? sessions : [])
-    .filter(session => menu?.kind === 'archive' ? session.archived : !session.archived).map(session => {
-    const meta = [
-      session.messages ? `${session.messages} 条` : '',
-      relativeTime(session.modified),
-    ].filter(Boolean).join(' · ');
-    return {
-      label: session.title, search: historyHits?.filter === filter && historyHits.ids.has(session.id) ? filter : session.preview,
-      detail: meta || undefined,
-      active: session.id === sessionId,
-      action: () => {
-        if (menu?.kind === 'archive') {
-          void changeArchive(session.id, false);
-          return;
-        }
-        if (session.id === sessionId) showFeedback('已在当前会话');
-        else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
-        setFocus('draft');
-      },
-    };
-  });
-  const searchLabel = menu ? searchLabels[menu.kind] : undefined;
+  const sessionChoices = useMemo<Choice[]>(() => {
+    if (menu?.kind !== 'archive' && menu?.kind !== 'sessions') return [];
+    const kind = menu.kind;
+    return sessions
+      .filter(session => kind === 'archive' ? session.archived : !session.archived)
+      .map(session => {
+        const meta = [
+          session.messages ? `${session.messages} 条` : '',
+          relativeTime(session.modified),
+        ].filter(Boolean).join(' · ');
+        const matched = historyHits?.filter === filter && historyHits.kind === kind && historyHits.ids.has(session.id);
+        return {
+          label: session.title,
+          search: matched ? filter : session.preview,
+          detail: meta || undefined,
+          active: session.id === sessionId,
+          action: () => {
+            if (kind === 'archive') {
+              void changeArchive(session.id, false);
+              return;
+            }
+            if (session.id === sessionId) showFeedback('已在当前会话');
+            else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+            setFocus('draft');
+          },
+        };
+      });
+  }, [menu?.kind, sessions, sessionId, historyHits, filter]);
+
+  const searchLabel = menu ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices : menu?.options;
   const fileSearch = menu?.kind === 'files' && !!filter;
   useEffect(() => {
@@ -390,10 +374,15 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [fileSearch, menu?.folder, chat.options.cwd]);
   const rankedFiles = useMemo(() => fileSearch ? matchPaths(paths, filter) : [], [fileSearch, paths, filter]);
-  const filtered = searchLabel && filter ? choices?.filter(option =>
-    (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? '')).toLocaleLowerCase().includes(filter)) : choices;
+  const filtered = useMemo(() => (searchLabel && filter ? choices?.filter(option =>
+    (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? '')).toLocaleLowerCase().includes(filter)) : choices),
+    [searchLabel, filter, choices]);
 
-  const triggers = composerTriggerLayout(layout.lane, model, thinking, state.branch, state.git);
+  const triggers = useMemo(
+    () => composerTriggerLayout(layout.lane, model, thinking, state.branch, state.git),
+    [layout.lane, model, thinking, state.branch, state.git],
+  );
+
   let panel: ChoicePanel | undefined;
   if (extension) {
     panel = {
@@ -418,7 +407,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         ? triggers.branchOffset
         : menu.kind === 'models' ? triggers.modelOffset : 0;
     panel = {
-      title: menu.reply ? undefined : names[menu.kind],
+      title: menu.reply ? undefined : MENU_NAMES[menu.kind],
       reply: menu.reply,
       metrics: menu.kind === 'context' && state.stats ? [
         ['Input', state.stats.tokens.input.toLocaleString('en-US')],
@@ -439,16 +428,31 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       anchorOffset,
     };
   }
+
   const modal = panel && !small ? measurePanel(layout, panel, selection) : undefined;
+  const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
+  const panelFieldView = useMemo(
+    () => modal && panel?.field ? editorView(panel.field, modal.bodyWidth, modal.fieldRows) : undefined,
+    [modal?.bodyWidth, modal?.fieldRows, panel?.field],
+  );
+  const panelSearchView = useMemo(
+    () => modal && panel?.search ? editorView(panel.search, modal.bodyWidth - 2, 1) : undefined,
+    [modal?.bodyWidth, panel?.search],
+  );
+  const longestCodeWidth = useMemo(
+    () => panel?.codeOffset !== undefined && panel.options
+      ? panel.options.reduce((len, row) => Math.max(len, widthOf(row.label)), 0)
+      : 0,
+    [panel?.codeOffset !== undefined, panel?.options],
+  );
+
   let cursor: {x: number; y: number} | undefined;
-  if (modal && panel?.field) {
-    const point = editorView(panel.field, modal.bodyWidth, modal.fieldRows).cursor;
-    cursor = {x: modal.x + 1 + modal.padX + point.x, y: modal.y + modal.leading + point.y};
-  } else if (modal && panel?.search) {
-    const point = editorView(panel.search, modal.bodyWidth - 2, 1).cursor;
-    cursor = {x: modal.x + 1 + modal.padX + 2 + point.x, y: modal.y + modal.searchY};
-  } else if (!small && !panel && find) {
-    cursor = {x: layout.laneLeft + 4 + editorView(find, findWidth, 1).cursor.x, y: layout.statusY};
+  if (modal && panelFieldView) {
+    cursor = {x: modal.x + 1 + modal.padX + panelFieldView.cursor.x, y: modal.y + modal.leading + panelFieldView.cursor.y};
+  } else if (modal && panelSearchView) {
+    cursor = {x: modal.x + 1 + modal.padX + 2 + panelSearchView.cursor.x, y: modal.y + modal.searchY};
+  } else if (!small && !panel && findView) {
+    cursor = {x: layout.laneLeft + 4 + findView.cursor.x, y: layout.statusY};
   } else if (!small && !panel && focus === 'draft') {
     cursor = {x: layout.laneLeft + 3 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
@@ -464,6 +468,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   function clearFeedback() {
     setFeedback(undefined);
+  }
+
+  function copyText(text: string, onSuccess: () => void) {
+    copyToClipboard(text, error => {
+      if (error) showFeedback('复制失败 · ' + errorText(error), 'warning');
+      else onSuccess();
+    });
   }
 
   function guardReady(action: string): boolean {
@@ -493,19 +504,26 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   async function pickAttachment(source: 'disk' | 'clipboard') {
-    if (!sessionId) return showFeedback('Pi 尚未就绪，请连接后再添加附件', 'input');
+    const currentSession = chat.snapshot().state?.sessionId;
+    if (!currentSession) return showFeedback('Pi 尚未就绪，请连接后再添加附件', 'input');
     if (picking.current) return showFeedback('正在添加附件…', 'input');
     picking.current = true;
     try {
       const added = await macAttachments(source);
       if (!added.length) return;
-      if (chat.snapshot().state?.sessionId !== sessionId) {
+      if (chat.snapshot().state?.sessionId !== currentSession) {
         showFeedback('会话已切换，请重新添加附件', 'input');
         return;
       }
-      const next = [...files, ...added];
-      if (next.reduce((n, f) => n + f.size, 0) > maxBytes) throw new Error('附件合计不能超过 16 MiB');
-      setAttachments(old => new Map(old).set(sessionId, next));
+      const current = attachmentsRef.current.get(currentSession) ?? [];
+      if ([...current, ...added].reduce((n, f) => n + f.size, 0) > maxBytes) {
+        throw new Error('附件合计不能超过 16 MiB');
+      }
+      setAttachments(old => {
+        const latest = old.get(currentSession) ?? [];
+        const {files: merged} = mergeAttachments(latest, added, 'append', maxBytes);
+        return setBoundedMap(old, currentSession, merged, MAX_ATTACHMENT_SESSIONS);
+      });
       setFocus('draft');
       clearFeedback();
     } catch (error) {
@@ -517,6 +535,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   function manageAttachments() {
     clearFeedback();
+    const targetSession = sessionId;
     showOptions('attachments', [
       {label: '从磁盘选择文件', action: () => void pickAttachment('disk')},
       {label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
@@ -525,13 +544,21 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       })),
       ...files.map(file => ({
         label: file.name, detail: '移除', action: () => {
-          if (sessionId) setAttachments(old => new Map(old).set(sessionId, files.filter(f => f !== file)));
+          if (!targetSession) return;
+          setAttachments(old => {
+            const remaining = (old.get(targetSession) ?? []).filter(f => f !== file);
+            const next = new Map(old);
+            if (remaining.length) next.set(targetSession, remaining);
+            else next.delete(targetSession);
+            return next;
+          });
         },
       })),
     ]);
   }
 
   function addReference(path: string) {
+    historyIndex.current = -1;
     setValue(old => {
       const space = /\S$/.test(old.text.slice(0, old.cursor)) ? ' ' : '';
       return insert(old, space + '@' + (/\s/.test(path) ? JSON.stringify(path) : path) + ' ');
@@ -570,7 +597,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           label: oneLine(text) || '[图片]', detail: i < (queue?.steering.length ?? 0) ? '引导' : '跟进',
           action: () => insertQuote(text),
         })),
-      ], '操作影响全部待发消息。撤回仅恢复文字，图片需要重新添加。');
+      ], '操作影响全部待发消息。撤回会恢复文字和文本附件，图片需要重新添加。');
     }
     if (kind === 'actions') {
       const options: Choice[] = [
@@ -581,8 +608,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       ];
       if (activeSession && state.sessions.some(s => s.id === activeSession.id)) {
         if (!activeSession.archived) options.push({label: activeSession.pinned ? '取消置顶' : '置顶当前会话',
-          action: () => void pinSession(activeSession.id, !activeSession.pinned)
-          .then(() => chat.refreshSessions()).catch(error => showFeedback(errorText(error), 'warning'))});
+          action: () => void Promise.resolve(chat.setPinned(activeSession, !activeSession.pinned))
+            .catch(error => showFeedback(errorText(error), 'warning'))});
         const related = sessions.filter(s => s.path && (s.path === activeSession.parent || s.parent === activeSession.path));
         if (related.length) options.push({label: '关联会话', detail: String(related.length),
           action: () => showOptions('related', related.map(s => ({
@@ -613,13 +640,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         if (guardReady('压缩上下文')) void chat.compact();
       }}], contextDetails(state));
     }
-    if ((kind === 'models' || kind === 'levels' || kind === 'branches' || kind === 'fork') && !guardReady(names[kind])) return;
+    if ((kind === 'models' || kind === 'levels' || kind === 'branches' || kind === 'fork') && !guardReady(MENU_NAMES[kind])) return;
     if (kind === 'branches' && !state.branch) {
       showFeedback('当前工作目录没有 Git 分支');
       return;
     }
     const id = ++serial.current;
-    setMenu({id, kind, options: kind === 'help' ? help : undefined});
+    setMenu({id, kind, options: kind === 'help' ? HELP_CHOICES : undefined});
     setQuery(draft());
     setSelection(Math.max(0, kind === 'sessions' ? sessions.filter(s => !s.archived).findIndex(session => session.id === sessionId) : 0));
     if (kind === 'sessions' || kind === 'archive') void chat.refreshSessions();
@@ -640,7 +667,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
     if (kind === 'models') {
       void chat.models().then(models => {
-        const currentModel = state.state?.model;
+        if (serial.current !== id) return;
+        const currentModel = chat.snapshot().state?.model;
         const options = models.map(item => ({
           label: modelName(item),
           detail: oneLine(item.provider + '/' + item.id),
@@ -648,7 +676,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           active: item.id === currentModel?.id && item.provider === currentModel?.provider,
           action: () => { if (guardReady('切换模型')) void chat.setModel(item.provider, item.id); },
         }));
-        if (serial.current !== id) return;
         setMenu({id, kind, options, description: options.length ? undefined : '先在 Pi 中登录或配置模型。'});
         setSelection(Math.max(0, models.findIndex(item => item.id === currentModel?.id && item.provider === currentModel?.provider)));
       }).catch(error => menuError(error, id, kind));
@@ -656,12 +683,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (kind === 'levels') {
       void chat.levels().then(levels => {
         if (serial.current !== id) return;
+        const currentLevel = chat.snapshot().state?.thinkingLevel;
         setMenu({id, kind, options: levels.map(level => ({
           label: thinkingName(level),
-          active: level === state.state?.thinkingLevel,
+          active: level === currentLevel,
           action: () => { if (guardReady('调整推理级别')) void chat.setLevel(level); },
         }))});
-        setSelection(Math.max(0, levels.findIndex(level => level === state.state?.thinkingLevel)));
+        setSelection(Math.max(0, levels.findIndex(level => level === currentLevel)));
       }).catch(error => menuError(error, id, kind));
     }
     if (kind === 'fork') {
@@ -727,8 +755,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   function copyLastAssistant() {
     const last = [...state.items].reverse().find(item => item.kind === 'assistant');
     if (last && last.kind === 'assistant') {
-      copyToClipboard(last.text);
-      showFeedback('已复制最近一条回复', 'success');
+      copyText(last.text, () => showFeedback('已复制最近一条回复', 'success'));
     } else {
       showFeedback('当前会话暂无可复制的回复');
     }
@@ -753,11 +780,12 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         showFeedback('当前目录不是 Git 仓库');
         return;
       }
+      const branchName = chat.snapshot().branch?.name ?? 'HEAD';
       if (!git.dirty) {
-        chat.addNotice(`Git 工作区干净 (${state.branch?.name ?? 'HEAD'})`);
+        chat.addNotice(`Git 工作区干净 (${branchName})`);
         return;
       }
-      const header = `Git 状态 (${state.branch?.name ?? 'HEAD'}) · 暂存 ${git.staged} · 修改 ${git.modified} · 未跟踪 ${git.untracked}`;
+      const header = `Git 状态 (${branchName}) · 暂存 ${git.staged} · 修改 ${git.modified} · 未跟踪 ${git.untracked}`;
       chat.addNotice([header, ...git.files].join('\n'));
       setOffset(undefined);
     });
@@ -768,50 +796,33 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     void chat.stop();
   }
 
-  function executeCommand(rawText: string, mode: 'default' | 'followUp' = 'default') {
-    const text = rawText.trim();
-    if (!text) return;
-
-    // Record into prompt history (dedupe consecutive identical)
-    if (historyRef.current.at(-1) !== rawText) historyRef.current.push(rawText);
-    historyIndex.current = -1;
-    setValue(draft());
-    setFocus('draft');
-    setOffset(undefined);
-
-    if (state.phase === 'stopping') {
-      setValue(draft(rawText));
-      showFeedback('正在停止，草稿已保留');
-      return;
-    }
-    if (busy) {
-      if (mode === 'followUp') {
-        void chat.followUp(rawText).then(ok => { if (ok) showFeedback('已加入跟进队列'); });
+  function restoreRejected(prevDraft: Draft, prevFiles: Attachment[], targetSession: string | undefined, prevDraftSeq: number) {
+    if ((chat.snapshot().draft?.sequence ?? 0) !== prevDraftSeq) return;
+    if (prevDraft.text) {
+      if (!targetSession || chat.snapshot().state?.sessionId === targetSession) {
+        setValue(old => old.text ? draft(prevDraft.text + '\n' + old.text) : prevDraft);
       } else {
-        void chat.steer(rawText).then(ok => { if (ok) showFeedback('已发送实时引导'); });
+        const targetKey = 'draft:' + chat.options.cwd + ':' + targetSession;
+        const existing = values.current.get(targetSession) ?? draft(readLocal(targetKey));
+        const merged = existing.text ? draft(prevDraft.text + '\n' + existing.text) : prevDraft;
+        setBounded(values.current, targetSession, merged, MAX_CACHED_SESSIONS);
+        void writeLocalAsync(targetKey, merged.text);
       }
+    }
+    if (prevFiles.length && targetSession) {
+      setAttachments(old => {
+        const {files: merged} = mergeAttachments(old.get(targetSession) ?? [], prevFiles, 'prepend', maxBytes);
+        return setBoundedMap(old, targetSession, merged, MAX_ATTACHMENT_SESSIONS);
+      });
+    }
+  }
+
+  function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
+    if (!BUSY_SAFE_COMMANDS.has(cmd) && !guardReady('执行命令')) {
+      if (preserveDraft) setValue(preserveDraft);
       return;
     }
-
-    if (!guardReady('发送消息')) {
-      setValue(draft(rawText));
-      return;
-    }
-
-    // Direct shell execution: !cmd (include in context) / !!cmd (exclude from context)
-    if (text.startsWith('!')) {
-      const exclude = text.startsWith('!!');
-      const cmd = text.slice(exclude ? 2 : 1).trim();
-      if (!cmd) {
-        showFeedback('用法: !命令（写入上下文）或 !!命令（仅本地执行）');
-        return;
-      }
-      void chat.runBash(cmd, exclude);
-      return;
-    }
-
-    const [cmd, ...rest] = text.split(/\s+/);
-    const arg = rest.join(' ').trim();
+    if (preserveDraft) setValue(preserveDraft);
     switch (cmd) {
       case '/new': newSession(); return;
       case '/archive': openMenu('archive'); return;
@@ -859,72 +870,171 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           if (workspace) void openInRex(workspace, path).catch(() => undefined);
         });
         return;
-      default:
-        void chat.prompt(rawText);
     }
+  }
+
+  function executeCommand(rawText: string, mode: 'default' | 'followUp' = 'default', prevDraft?: Draft) {
+    const text = rawText.trim();
+    if (!text) return;
+    const saved = prevDraft ?? draft(rawText);
+
+    // Handle built-in slash commands (case-insensitive) BEFORE busy steer/followUp so they never leak to the LLM.
+    const [rawCmd, ...rest] = text.split(/\s+/);
+    const cmd = rawCmd!.toLowerCase();
+    const arg = rest.join(' ').trim();
+    if (BUILTIN_COMMANDS.has(cmd)) {
+      if (!BUSY_SAFE_COMMANDS.has(cmd) && !guardReady('执行命令')) return;
+      pushBoundedHistory(historyRef.current, rawText);
+      historyIndex.current = -1;
+      setValue(draft());
+      setFocus('draft');
+      setOffset(undefined);
+      runBuiltin(cmd, arg);
+      return;
+    }
+
+    // Direct shell execution: !cmd / !!cmd — never send to steer/followUp while busy.
+    if (text.startsWith('!')) {
+      if (!guardReady('执行 Shell 命令')) return;
+      const exclude = text.startsWith('!!');
+      const shellCmd = text.slice(exclude ? 2 : 1).trim();
+      if (!shellCmd) {
+        showFeedback('用法: !命令（写入上下文）或 !!命令（仅本地执行）');
+        return;
+      }
+      pushBoundedHistory(historyRef.current, rawText);
+      historyIndex.current = -1;
+      setValue(draft());
+      setFocus('draft');
+      setOffset(undefined);
+      void chat.runBash(shellCmd, exclude);
+      return;
+    }
+
+    const live = chat.snapshot();
+    if (live.phase === 'stopping') {
+      showFeedback('正在停止，草稿已保留');
+      return;
+    }
+    if (live.phase !== 'working' && !guardReady('发送消息')) return;
+
+    const targetSession = live.state?.sessionId;
+    const prevDraftSeq = live.draft?.sequence ?? 0;
+    pushBoundedHistory(historyRef.current, rawText);
+    historyIndex.current = -1;
+    setValue(draft());
+    setFocus('draft');
+    setOffset(undefined);
+
+    if (live.phase === 'working') {
+      const req = mode === 'followUp' ? chat.followUp(rawText) : chat.steer(rawText);
+      void req.then(ok => {
+        if (ok) showFeedback(mode === 'followUp' ? '已加入跟进队列' : '已发送实时引导');
+        else restoreRejected(saved, [], targetSession, prevDraftSeq);
+      });
+      return;
+    }
+    void chat.prompt(rawText).then(ok => {
+      if (ok === false) restoreRejected(saved, [], targetSession, prevDraftSeq);
+    });
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
     if (picking.current) return showFeedback('正在添加附件…', 'input');
-    if (!files.length) return executeCommand(value.text, mode);
-    if (!sessionId || (!ready && state.phase !== 'working')) return showFeedback('请稍候，附件已保留', 'input');
-    if (files.reduce((n, f) => n + f.size, 0) > maxBytes) return showFeedback('附件合计超过 16 MiB · Ctrl+G 移除附件', 'input');
-    if (files.some(f => 'image' in f) && activeModel?.input && !activeModel.input.includes('image')) {
+    if (!files.length) return executeCommand(value.text, mode, value);
+    const live = chat.snapshot();
+    const liveSession = live.state?.sessionId;
+    if (!liveSession || (live.phase !== 'ready' && live.phase !== 'working')) {
+      return showFeedback('请稍候，附件已保留', 'input');
+    }
+    if (files.reduce((n, f) => n + f.size, 0) > maxBytes) {
+      return showFeedback('附件合计超过 16 MiB · Ctrl+G 移除附件', 'input');
+    }
+    const liveModel = live.state?.model;
+    if (files.some(f => 'image' in f) && liveModel?.input && !liveModel.input.includes('image')) {
       return showFeedback('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留', 'input');
     }
-    if (/^[!/]/.test(value.text.trimStart())) return showFeedback('附件请随普通消息发送，或按 Ctrl+G 移除', 'input');
+    if (isBuiltinOrBash(value.text)) {
+      return showFeedback('附件请随普通消息或技能发送，或按 Ctrl+G 移除', 'input');
+    }
+
+    const prevDraft = value;
+    const prevFiles = files;
+    const prevDraftSeq = live.draft?.sequence ?? 0;
     setAttachments(old => {
       const next = new Map(old);
-      next.delete(sessionId);
+      next.delete(liveSession);
       return next;
     });
-    if (value.text.trim() && historyRef.current.at(-1) !== value.text) historyRef.current.push(value.text);
+    if (value.text.trim()) pushBoundedHistory(historyRef.current, value.text);
     historyIndex.current = -1;
     setValue(draft());
     setFocus('draft');
     setOffset(undefined);
     clearFeedback();
-    if (!busy) void chat.prompt(value.text, files);
-    else if (mode === 'followUp') void chat.followUp(value.text, files).then(ok => { if (ok) showFeedback('已加入跟进队列'); });
-    else void chat.steer(value.text, files).then(ok => { if (ok) showFeedback('已发送实时引导'); });
+
+    if (live.phase === 'ready') {
+      void chat.prompt(prevDraft.text, prevFiles).then(ok => {
+        if (ok === false) restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+      });
+    } else if (mode === 'followUp') {
+      void chat.followUp(prevDraft.text, prevFiles).then(ok => {
+        if (ok) showFeedback('已加入跟进队列');
+        else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+      });
+    } else {
+      void chat.steer(prevDraft.text, prevFiles).then(ok => {
+        if (ok) showFeedback('已发送实时引导');
+        else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+      });
+    }
   }
 
   function runWithDraft(item: SlashItem, saved: Draft) {
-    if (!guardReady('执行命令')) return;
     if (item.fromPi) {
-      // Pi skills and templates take the existing draft as arguments. Let
-      // the user review the resulting prompt before sending it.
+      // Pi skills and templates go at the start of the draft so the user can review or add arguments before sending.
       const prefix = item.command + ' ';
       const next = insert({...saved, cursor: 0}, prefix);
+      historyIndex.current = -1;
       setValue({...next, cursor: saved.cursor + prefix.length});
       return;
     }
-    if (item.command === '/name') openMenu('rename');
-    else executeCommand(item.command);
-    setValue(saved);
+    if (item.command === '/name') {
+      if (guardReady('重命名')) openMenu('rename');
+      setValue(saved);
+      return;
+    }
+    runBuiltin(item.command.toLowerCase(), '', saved);
   }
 
   function chooseSlash(index: number, completeOnly = false) {
-    const item = slashMatches[index];
+    const item = slashMatches[clamp(index, 0, Math.max(0, slashMatches.length - 1))];
     if (!item || !slash) return;
     const inline = slash.start > 0 || value.cursor < value.text.length;
     if (completeOnly) {
+      historyIndex.current = -1;
       setValue(replaceSlash(value, slash.start, item.command + (inline ? '' : ' ')));
+      return;
+    }
+    if (item.fromPi) {
+      const withoutTrigger = replaceSlash(value, slash.start, '');
+      runWithDraft(item, withoutTrigger);
       return;
     }
     if (inline) return runWithDraft(item, replaceSlash(value, slash.start, ''));
     if (item.command === '/name') {
+      historyIndex.current = -1;
       setValue(draft('/name '));
       return;
     }
-    executeCommand(item.command);
+    executeCommand(item.command, 'default', value);
   }
 
   function scroll(delta: number) {
     setOffset(previous => {
       const position = Math.min(previous ?? bottom, bottom);
       const next = clamp(position + delta, 0, bottom);
-      return next === bottom ? undefined : next;
+      return normalizeOffset(next, bottom);
     });
   }
 
@@ -934,7 +1044,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const id = toggleables[clamp((index < 0 ? toggleables.length - 1 : index) + delta, 0, toggleables.length - 1)];
     setToolFocus(id);
     const row = content.findIndex(line => line.tool === id);
-    if (row >= 0 && (row < top || row >= top + layout.chatRows)) setOffset(clamp(row, 0, bottom));
+    if (row >= 0 && (row < top || row >= top + layout.chatRows)) {
+      setOffset(normalizeOffset(clamp(row, 0, bottom), bottom));
+    }
   }
 
   function toggleTool(id: string) {
@@ -942,13 +1054,17 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (!next.delete(id)) {
       next.add(id);
       const row = content.findIndex(line => line.tool === id);
-      if (row >= 0) setOffset(Math.max(top, row - Math.max(0, layout.chatRows - 6)));
+      if (row >= 0) {
+        const desired = row - Math.max(0, layout.chatRows - 6);
+        if (desired > top) setOffset(normalizeOffset(desired, bottom));
+      }
     }
     setExpanded(next);
   }
 
   function insertQuote(text: string) {
     const quoted = text.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
+    historyIndex.current = -1;
     setValue(old => insert(old, (old.cursor ? '\n' : '') + quoted));
     setFocus('draft');
     clearFeedback();
@@ -956,7 +1072,12 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
-    if (key.ctrl && input === 'y') {
+    if (key.ctrl && input.toLowerCase() === 'q') {
+      exit();
+      return;
+    }
+    if (small) return;
+    if (key.ctrl && input.toLowerCase() === 'y') {
       process.stdout.write(nativeSelect ? mouseOn : mouseOff);
       setNativeSelect(!nativeSelect);
       return;
@@ -966,16 +1087,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       drag.current = undefined;
       if (key.escape || (key.ctrl && input === 'c')) return;
     }
-    if (key.ctrl && input.toLowerCase() === 'q') {
-      exit();
-      return;
-    }
     if (panel) {
       if (key.escape || (key.ctrl && input === 'c')) {
         closeMenu();
       } else if (panel.codeOffset !== undefined && modal && (key.leftArrow || key.rightArrow)) {
-        const longest = panel.options?.reduce((len, row) => Math.max(len, widthOf(row.label)), 0) ?? 0;
-        setCodeOffset(old => clamp(old + (key.leftArrow ? -8 : 8), 0, Math.max(0, longest - modal.bodyWidth)));
+        setCodeOffset(old => clamp(old + (key.leftArrow ? -8 : 8), 0, Math.max(0, longestCodeWidth - modal.bodyWidth)));
       } else if (panel.field && modal) {
         if (menu?.kind === 'rename' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
@@ -986,25 +1102,34 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         } else if (key.return && !key.shift && !key.meta) chat.reply({value: field.text});
         else if (extension?.method !== 'input' || !key.return) setField(old => edit(old, input, key, modal.bodyWidth));
       } else if (key.return) {
-        choose(selection);
+        choose(safeSelection);
       } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || (!panel.search && (key.home || key.end))) {
-        const count = panel.options?.length ?? 0;
-        const delta = key.upArrow ? -1 : key.downArrow ? 1 : key.pageUp ? -5 : key.pageDown ? 5 : key.home ? -count : count;
-        setSelection(old => clamp(old + delta, 0, Math.max(0, count - 1)));
+        const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
+        const page = modal && panel.codeOffset !== undefined ? Math.max(5, modal.count - 1) : 5;
+        const delta = key.upArrow ? -1 : key.downArrow ? 1 : key.pageUp ? -page : key.pageDown ? page : key.home ? -maxSel : maxSel;
+        setSelection(old => clamp(clamp(old, 0, maxSel) + delta, 0, maxSel));
       } else if (panel.search && modal) {
-        setQuery(old => edit(old, input, key, modal.bodyWidth - 2));
-        if (input || key.backspace || key.delete) setSelection(0);
+        // Typing '@' again at the empty root of the file picker inserts a literal '@' and closes the picker.
+        if (menu?.kind === 'files' && !query.text && !menu.folder && input === '@' && !key.ctrl && !key.meta) {
+          closeMenu();
+          historyIndex.current = -1;
+          setValue(old => insert(old, '@'));
+          return;
+        }
+        const next = edit(query, input, key, modal.bodyWidth - 2);
+        setQuery(next);
+        if (next.text !== query.text) setSelection(0);
       }
       return;
     }
 
     if (key.ctrl && (key.upArrow || key.downArrow) && !find) {
-      const questions = content.flatMap((row,i) => row.bubble && !content[i - 1]?.bubble ? [i] : []);
+      const questions = content.flatMap((row, i) => row.bubble && !content[i - 1]?.bubble ? [i] : []);
       const index = key.upArrow ? questions.findLast(i => i < top) : questions.find(i => i > top);
-      setOffset(index === undefined ? (key.upArrow ? 0 : undefined) : Math.min(index, bottom));
+      setOffset(index === undefined ? (key.upArrow ? 0 : undefined) : normalizeOffset(Math.min(index, bottom), bottom));
       return;
     }
-    if (key.ctrl && input === 'f') {
+    if (key.ctrl && input.toLowerCase() === 'f') {
       setFind(find ? undefined : draft());
       setFocus('draft');
       setMatchIndex(0);
@@ -1016,8 +1141,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         const n = Math.max(1, matches.length);
         setMatchIndex(i => (i + (key.upArrow || key.shift ? n - 1 : 1)) % n);
       } else {
-        setFind(edit(find, input, key, findWidth));
-        setMatchIndex(0);
+        const next = edit(find, input, key, findWidth);
+        setFind(next);
+        if (next.text !== find.text) setMatchIndex(0);
       }
       return;
     }
@@ -1025,19 +1151,19 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     // Inline slash autocomplete handling
     if (slashOpen) {
       if (key.escape) {
-        setSlashDismissed(true);
+        setDismissedSlashStart(slash?.start);
         return;
       }
       if (key.upArrow || key.downArrow) {
-        setSlashSelection(old => (old + (key.upArrow ? -1 : 1) + slashMatches.length) % slashMatches.length);
+        setSlashSelection(old => (clamp(old, 0, slashMatches.length - 1) + (key.upArrow ? -1 : 1) + slashMatches.length) % slashMatches.length);
         return;
       }
       if (key.tab) {
-        chooseSlash(slashSelection, true);
+        chooseSlash(safeSlashSelection, true);
         return;
       }
       if (key.return && !key.shift && !key.meta) {
-        chooseSlash(slashSelection);
+        chooseSlash(safeSlashSelection);
         return;
       }
     }
@@ -1066,7 +1192,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         return;
       }
     }
-    if (small) return;
 
     // Shift+Tab cycles thinking level quickly (Codex / Claude Code ergonomics)
     if (key.tab && key.shift) {
@@ -1097,18 +1222,19 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
 
-    // Prompt input history on Up/Down when at top/bottom edge of composer
-    if (key.upArrow && editor.cursor.y === 0 && historyRef.current.length > 0) {
+    // Prompt input history on Up/Down when at document top/bottom visual line of composer
+    if (key.upArrow && editor.activeLine === 0 && historyRef.current.length > 0) {
       if (historyIndex.current === -1) {
         savedDraft.current = value;
         historyIndex.current = historyRef.current.length - 1;
+        setValue(draft(historyRef.current[historyIndex.current] ?? ''));
       } else if (historyIndex.current > 0) {
         historyIndex.current--;
+        setValue(draft(historyRef.current[historyIndex.current] ?? ''));
       }
-      setValue(draft(historyRef.current[historyIndex.current] ?? ''));
       return;
     }
-    if (key.downArrow && historyIndex.current >= 0 && editor.cursor.y >= editor.rows.length - 1) {
+    if (key.downArrow && historyIndex.current >= 0 && editor.activeLine >= editor.lineCount - 1) {
       if (historyIndex.current < historyRef.current.length - 1) {
         historyIndex.current++;
         setValue(draft(historyRef.current[historyIndex.current] ?? ''));
@@ -1128,12 +1254,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       submit();
       return;
     }
-    historyIndex.current = -1;
-    setValue(old => edit(old, input, key, draftWidth));
+    const next = edit(value, input, key, draftWidth);
+    if (next.text !== value.text) historyIndex.current = -1;
+    setValue(next);
   }
 
   useInput(keyInput);
   usePaste(text => {
+    if (small) return;
     if (panel?.field) setField(old => insert(old, extension?.method === 'input' || menu?.kind === 'rename' ? oneLine(text) : text));
     else if (panel?.search) {
       setQuery(old => insert(old, oneLine(text)));
@@ -1141,7 +1269,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     } else if (!panel && find) {
       setFind(insert(find, oneLine(text)));
       setMatchIndex(0);
-    } else if (!panel && focus === 'draft') setValue(old => pasteDraft(old, text));
+    } else if (!panel && focus === 'draft') {
+      historyIndex.current = -1;
+      setValue(old => pasteDraft(old, text));
+    }
   });
 
   const terminalEvent = useEffectEvent((event: TerminalEvent) => {
@@ -1149,19 +1280,20 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       setPalette(applyScheme(event.scheme));
       return;
     }
-    if (!small && event.kind !== 'help' && event.kind !== 'wheel') {
-      const point = {x: event.x - layout.laneLeft - 2, y: top + event.y - layout.chatY};
+    if (small) return;
+    if (event.kind !== 'help' && event.kind !== 'wheel') {
+      const point = clampDragPoint(event.x, event.y, layout, top);
       if (event.kind === 'click') {
         drag.current = undefined;
         setHighlight(undefined);
         if (!panel && !slashOpen && items.length && point.x >= 0 && point.x < layout.lane - 4
           && event.y >= layout.chatY && event.y < layout.statusY) {
-          drag.current = {origin: point, moved: false};
+          drag.current = {origin: point, screenOrigin: {x: event.x, y: event.y}, moved: false};
           return;
         }
       } else if (drag.current) {
-        const {origin} = drag.current;
-        drag.current.moved ||= point.x !== origin.x || point.y !== origin.y;
+        const {origin, screenOrigin} = drag.current;
+        drag.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
         const span = range(origin, point);
         if (drag.current.moved) setHighlight(span);
         if (event.kind === 'release') {
@@ -1171,8 +1303,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           else {
             const text = selectedText(content, layout.lane - 4, span);
             if (text) {
-              copyToClipboard(text);
-              setFeedback({text: '已复制选中内容', kind: 'success', quote: text});
+              copyText(text, () => setFeedback({text: '已复制选中内容', kind: 'success', quote: text}));
             }
             setHighlight(undefined);
           }
@@ -1185,48 +1316,128 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         if (menu?.kind === 'help') closeMenu();
         else openMenu('help');
       }
-    } else if (!small && event.kind === 'wheel') {
+    } else if (event.kind === 'wheel') {
       if (panel) {
-        setSelection(old => clamp(old + event.delta, 0, Math.max(0, (panel.options?.length ?? 0) - 1)));
+        const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
+        setSelection(old => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
+      } else if (slashOpen) {
+        setSlashSelection(old => clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1));
       } else if (layout.sidebarWidth > 0 && event.x < layout.sidebarWidth) {
         setSidebarOffset(old => clamp(Math.min(old, sideMax) + event.delta, 0, sideMax));
-      } else {
+      } else if (!(find && currentMatch)) {
         scroll(event.delta);
       }
-    } else if (!small && event.kind === 'click') {
-      const hit = pointer.press(event, panel ? 'dialog' : 'main');
-      if (!hit && panel && !extension) closeMenu();
+    } else if (event.kind === 'click') {
+      if (panel) {
+        const hit = pointer.press(event, 'dialog');
+        if (!hit && !extension) closeMenu();
+      } else if (slashOpen) {
+        const hit = pointer.press(event, 'main', LAYER.popup);
+        if (!hit) setDismissedSlashStart(slash?.start);
+      } else {
+        pointer.press(event, 'main');
+      }
     }
   });
+
   useEffect(() => {
     const unsubscribe = terminal.listen(terminalEvent);
-    if (workspace) process.stdout.write(schemeOn);
+    if (process.stdout.isTTY) process.stdout.write(schemeOn);
     return () => {
-      if (workspace) process.stdout.write(schemeOff);
+      if (process.stdout.isTTY) process.stdout.write(schemeOff);
       unsubscribe();
     };
-  }, [terminal, workspace]);
+  }, [terminal]);
+
+  // Stable callback bridge so React.memo subtrees (Composer, Sidebar, DialogPanel, SlashPopup, Toast) skip unrelated re-renders.
+  const callbacks = {
+    insertQuote,
+    onEdit: ({x, y}: Point) => {
+      setFocus('draft');
+      setValue(editor.clicked(Math.max(0, x - 2), y));
+    },
+    onBranch: () => openMenu('branches'),
+    onModel: () => openMenu('models'),
+    onThinking: () => openMenu('levels'),
+    onManage: manageAttachments,
+    onAdd: () => void pickAttachment('disk'),
+    onContext: () => openMenu('context'),
+    onSend: () => {
+      if (busy && !value.text.trim() && !files.length) stop();
+      else submit();
+    },
+    onStop: stop,
+    onSearchSessions: () => openMenu('sessions'),
+    onArchive: () => openMenu('archive'),
+    onActions: () => openMenu('actions'),
+    onNew: newSession,
+    onCollapse: () => toggleSidebar(false),
+    onSelectSession: (session: Session) => {
+      if (session.id === sessionId) showFeedback('已在当前会话');
+      else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+      setFocus('draft');
+    },
+    onChooseSlash: (index: number) => chooseSlash(index),
+    onCloseMenu: closeMenu,
+    onChooseMenu: choose,
+    onSearchClick: ({x}: Point) => {
+      if (panelSearchView && modal) setQuery(panelSearchView.clicked(Math.max(0, x - modal.padX - 2), 0));
+    },
+    onFieldClick: ({x, y}: Point) => {
+      if (panelFieldView && modal) setField(panelFieldView.clicked(Math.max(0, x - modal.padX), y));
+    },
+  };
+  const callbacksRef = useRef(callbacks);
+  callbacksRef.current = callbacks;
+  const ui = useMemo(() => ({
+    insertQuote: (text: string) => callbacksRef.current.insertQuote(text),
+    onEdit: (pt: Point) => callbacksRef.current.onEdit(pt),
+    onBranch: () => callbacksRef.current.onBranch(),
+    onModel: () => callbacksRef.current.onModel(),
+    onThinking: () => callbacksRef.current.onThinking(),
+    onManage: () => callbacksRef.current.onManage(),
+    onAdd: () => callbacksRef.current.onAdd(),
+    onContext: () => callbacksRef.current.onContext(),
+    onSend: () => callbacksRef.current.onSend(),
+    onStop: () => callbacksRef.current.onStop(),
+    onSearchSessions: () => callbacksRef.current.onSearchSessions(),
+    onArchive: () => callbacksRef.current.onArchive(),
+    onActions: () => callbacksRef.current.onActions(),
+    onNew: () => callbacksRef.current.onNew(),
+    onCollapse: () => callbacksRef.current.onCollapse(),
+    onSelectSession: (session: Session) => callbacksRef.current.onSelectSession(session),
+    onChooseSlash: (index: number) => callbacksRef.current.onChooseSlash(index),
+    onCloseMenu: () => callbacksRef.current.onCloseMenu(),
+    onChooseMenu: (index: number) => callbacksRef.current.onChooseMenu(index),
+    onSearchClick: (pt: Point) => callbacksRef.current.onSearchClick(pt),
+    onFieldClick: (pt: Point) => callbacksRef.current.onFieldClick(pt),
+  }), []);
+
+  const rawOverlay = modal ?? (slashOpen ? slashBounds(layout, slashMatches.length) : undefined);
+  const overlayRect = useMemo(
+    () => rawOverlay ? {x: rawOverlay.x, y: rawOverlay.y, width: rawOverlay.width, height: rawOverlay.height} : undefined,
+    [rawOverlay?.x, rawOverlay?.y, rawOverlay?.width, rawOverlay?.height],
+  );
+  const dividerText = useMemo(() => height > 2 ? '│\n'.repeat(height - 3) + '│' : '', [height]);
 
   if (small) return <Text color={color.secondary}>请放大窗格 · Ctrl+Q 退出</Text>;
 
   const lane = new Map<number, ReactNode>();
   const w = layout.lane;
-  const spinner = animating ? SPINNER_FRAMES[tick % SPINNER_FRAMES.length] + ' ' : '';
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
   lane.set(layout.headerY, <Between
     left={layout.sidebarWidth === 0 && <Action label="»" ariaLabel="打开会话"
       onPress={() => columns >= 90 ? toggleSidebar(true) : openMenu('sessions')} tone={color.secondary}/>}
     right={<Box columnGap={2}>
-      {toast ? <Toast feedback={toast} width={w - 12} onQuote={insertQuote}/>
-        : state.phase === 'switching' && <Cut text={spinner + state.activity} width={w - 12} tone={color.muted}/>}
-      <Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={() => openMenu('actions')} tone={color.muted}/>
+      {toast ? <Toast feedback={toast} width={w - 12} onQuote={ui.insertQuote} theme={palette}/>
+        : state.phase === 'switching' && <ActivityLine text={state.activity} width={w - 12} tone={color.muted} animating/>}
+      <Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={ui.onActions} tone={color.muted}/>
     </Box>}/>);
 
   const activityY = busy && state.activity ? activityRow(layout, content, top, state.phase === 'stopping') : undefined;
-  const elapsed = busy && state.turnStartedAt ? ' · ' + formatDuration(Date.now() - state.turnStartedAt) : '';
-  const activity = spinner + state.activity + elapsed;
   if (activityY !== undefined && activityY !== layout.statusY) {
-    lane.set(activityY, <Cut text={activity} width={w - 4} tone={color.muted}/>);
+    lane.set(activityY, <ActivityLine text={state.activity} width={w - 4} tone={color.muted}
+      startedAt={state.turnStartedAt} animating={animating}/>);
   }
   const offline = state.phase === 'offline';
   const offlineY = layout.formY + layout.formHeight < height ? height - 1 : layout.statusY;
@@ -1235,22 +1446,26 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     lane.set(offlineY, <Cut text={disconnect} width={w - 4} tone={color.error}/>);
   }
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
+  const statusIsLiveActivity = !offline && !nativeSelect && !inputWarning && activityY === layout.statusY;
   const statusText = offline && offlineY === layout.statusY ? disconnect
     : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
-    : inputWarning || (activityY === layout.statusY ? activity : ready ? state.activity : '');
+    : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
   const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
   const rightStatusWidth = (queueBadge ? queueBadge.length + 3 : 0) + (top < bottom ? 9 : 0);
+  const statusWidth = Math.max(1, w - 4 - rightStatusWidth);
 
   lane.set(layout.statusY, <Between
-    left={<Cut text={statusText} width={Math.max(1, w - 4 - rightStatusWidth)} tone={statusTone}/>}
+    left={statusIsLiveActivity
+      ? <ActivityLine text={state.activity} width={statusWidth} tone={statusTone} startedAt={state.turnStartedAt} animating={animating}/>
+      : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
     right={<Box columnGap={1}>
       {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={() => openMenu('queue')}/>}
       {top < bottom && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
     </Box>}/>);
 
-  if (find) {
-    lane.set(layout.statusY, <Between left={<Text color={color.text}>⌕ {editorView(find, findWidth, 1).rows[0] || '查找会话内容'}</Text>}
+  if (find && findView) {
+    lane.set(layout.statusY, <Between left={<Text color={color.text}>⌕ {findView.rows[0] || '查找会话内容'}</Text>}
       right={<Box><Text color={color.muted}>{matches.length ? (matchIndex % matches.length + 1) + '/' + matches.length : '0/0'}</Text>
         <Action label="×" ariaLabel="关闭查找" onPress={() => setFind(undefined)}/></Box>}/>);
   }
@@ -1267,8 +1482,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const id = row.code?.id ?? items[row.anchor ?? -1]?.id;
     const retryTurn = row.retryTurn;
     const copy = () => {
-      copyToClipboard(row.code?.source ?? row.copy ?? '', error => {
-        if (error) return showFeedback('复制失败', 'warning');
+      copyText(row.code?.source ?? row.copy ?? '', () => {
         if (id) setCheck({id, action: 'copy'});
       });
     };
@@ -1286,19 +1500,26 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         const item = items[row.anchor ?? -1];
         if (item?.kind !== 'user') return;
         const options: Choice[] = [
-          {label: 'Copy', action: () => { copyToClipboard(item.text); showFeedback('已复制消息', 'success'); }},
+          {label: 'Copy', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
         ];
         if (ready) options.unshift({label: 'edit', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
         if (item.failed) options.unshift({label: 'Retry', action: () => retry(turn)});
         if (item.text.includes('[图片]') && item.id !== 'pending-prompt') {
-          options.push({label: '预览图片', action: () => void chat.forkMessages().then(messages => {
-            const pictures = recoverPrompt(messages[turn]?.content).files.filter(f => 'image' in f);
-            if (!pictures.length) return showFeedback('没有可预览的图片');
-            if (pictures.length === 1) return previewImage(pictures[0]!);
-            showOptions('message', pictures.map(file => ({
-              label: file.name, action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
-            })));
-          }).catch(e => showFeedback(errorText(e), 'warning'))});
+          options.push({label: '预览图片', action: () => {
+            const reqId = ++serial.current;
+            const reqSession = chat.snapshot().state?.sessionId;
+            void chat.forkMessages().then(messages => {
+              if (serial.current !== reqId || chat.snapshot().state?.sessionId !== reqSession) return;
+              const pictures = recoverPrompt(messages[turn]?.content).files.filter(f => 'image' in f);
+              if (!pictures.length) return showFeedback('没有可预览的图片');
+              if (pictures.length === 1) return previewImage(pictures[0]!);
+              showOptions('message', pictures.map(file => ({
+                label: file.name, action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
+              })));
+            }).catch(e => {
+              if (serial.current === reqId) showFeedback(errorText(e), 'warning');
+            });
+          }});
         }
         return showOptions('message', options);
       }
@@ -1320,7 +1541,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       });
     };
     const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
-    return <TranscriptRow width={width} row={row} done={check && check.id === id ? check.action : undefined} nativeSelect={nativeSelect} highlight={lineSelection(row, index, width, highlight ?? currentMatch)}
+    return <TranscriptRow width={width} row={row} theme={palette}
+      done={check && check.id === id ? check.action : undefined}
+      nativeSelect={nativeSelect}
+      highlight={lineSelection(row, index, width, highlight ?? currentMatch)}
       onPress={row.tool ? () => {
         setToolFocus(row.tool);
         toggleTool(row.tool!);
@@ -1333,7 +1557,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         if (action) void action.catch(() => showFeedback('无法打开 ' + target, 'warning'));
       } : undefined}
       onCopy={copy} onFork={fork} onInfo={info}
-      onModel={ready ? () => openMenu('models') : undefined}
+      onModel={ready ? ui.onModel : undefined}
       onRetry={retryTurn === undefined ? undefined : () => retry(retryTurn)}/>;
   }
 
@@ -1341,20 +1565,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   for (let y = 0; y < height; y++) {
     if (y === layout.formY) {
       main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
-        model={model} thinking={thinking} branch={state.branch} git={state.git}
-        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} context={ctxGauge}
-        onEdit={({x, y}) => {
-          setFocus('draft');
-          setValue(editor.clicked(Math.max(0, x - 2), y));
-        }}
-        onBranch={() => openMenu('branches')}
-        onModel={() => openMenu('models')}
-        onThinking={() => openMenu('levels')}
-        filenames={files.map(file => file.name)} onManage={manageAttachments}
-        onAdd={() => void pickAttachment('disk')}
-        onContext={() => openMenu('context')}
-        onSend={busy && !value.text.trim() && !files.length ? stop : () => submit()}
-        onStop={stop}/>);
+        model={model} thinking={thinking} branch={state.branch} git={state.git} triggers={triggers}
+        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} context={ctxGauge} theme={palette}
+        onEdit={ui.onEdit} onBranch={ui.onBranch} onModel={ui.onModel} onThinking={ui.onThinking}
+        filenames={filenames} onManage={ui.onManage} onAdd={ui.onAdd} onContext={ui.onContext}
+        onSend={ui.onSend} onStop={ui.onStop}/>);
       y += layout.formHeight - 1;
     } else {
       const row = content[top + y - layout.chatY];
@@ -1370,25 +1585,21 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     <Box width={columns} height={height} backgroundColor={workspace ? undefined : color.canvas}>
       {layout.sidebarWidth > 0 && <>
         <Sidebar width={layout.sidebarWidth} height={height} topPad={layout.headerY}
-          lines={sideLines} onSearch={() => openMenu('sessions')} onArchive={() => openMenu('archive')}
-          onActions={() => openMenu('actions')} activeId={sessionId} offset={sidebarOffset}
-          ready={ready} onNew={newSession} onCollapse={() => toggleSidebar(false)}
-          onSelect={session => {
-            if (session.id === sessionId) showFeedback('已在当前会话');
-            else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
-            setFocus('draft');
-          }}/>
-        <Box width={1} height={height - 2} marginY={1} flexDirection="column">
-          {Array.from({length: height - 2}, (_, rowIndex) => <Text key={rowIndex} color={color.line}>│</Text>)}
+          lines={sideLines} onSearch={ui.onSearchSessions} onArchive={ui.onArchive}
+          onActions={ui.onActions} activeId={sessionId} offset={sidebarOffset}
+          ready={ready} isRex={Boolean(workspace)} theme={palette}
+          onNew={ui.onNew} onCollapse={ui.onCollapse} onSelect={ui.onSelectSession}/>
+        <Box width={1} height={height - 2} marginY={1}>
+          <Text color={color.line}>{dividerText}</Text>
         </Box>
       </>}
-      <IconOverlay.Provider value={modal ?? (slashOpen ? slashBounds(layout, slashMatches.length) : undefined)}>
+      <IconOverlay.Provider value={overlayRect}>
         <Box width={w} height={height} marginLeft={layout.laneLeft - layout.mainLeft} flexDirection="column">{main}</Box>
       </IconOverlay.Provider>
-      {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={slashSelection} onChoose={chooseSlash}/>}
-      {modal && panel && <DialogPanel panel={panel} selected={selection} metrics={modal} onClose={closeMenu} onChoose={choose}
-        onSearch={({x}) => setQuery(editorView(query, modal.bodyWidth - 2, 1).clicked(Math.max(0, x - modal.padX - 2), 0))}
-        onField={({x, y}) => setField(editorView(field, modal.bodyWidth, modal.fieldRows).clicked(Math.max(0, x - modal.padX), y))}/>}
+      {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={safeSlashSelection} theme={palette} onChoose={ui.onChooseSlash}/>}
+      {modal && panel && <DialogPanel panel={panel} selected={safeSelection} metrics={modal}
+        fieldView={panelFieldView} searchView={panelSearchView} theme={palette}
+        onClose={ui.onCloseMenu} onChoose={ui.onChooseMenu} onSearch={ui.onSearchClick} onField={ui.onFieldClick}/>}
     </Box>
   </PointerContext.Provider>;
 }

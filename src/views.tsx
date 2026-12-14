@@ -1,14 +1,15 @@
 import {Box, Text} from 'ink';
-import type {ReactNode} from 'react';
+import {memo, type ReactNode} from 'react';
 
 import type {Snapshot} from './chat.js';
 import {renderDiffLines, renderMarkdown, type RenderedRow} from './markdown.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
-import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, widthOf, wrap, wrapRows} from './text.js';
+import {Spinner} from './spinner.js';
+import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, widthOf, wrap, wrapRows, type WrappedRow} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
-import {toolArguments, type Item, type ReplyDetails, type ToolItem} from './transcript.js';
+import {toolArguments, type Item, type ReplyDetails, type ThinkingItem, type ToolItem} from './transcript.js';
 
 export {color};
 
@@ -63,11 +64,11 @@ export function Between({left, right}: {left?: ReactNode; right?: ReactNode}) {
   return <><Box flexGrow={1} flexShrink={1} overflow="hidden">{left}</Box><Box flexShrink={0}>{right}</Box></>;
 }
 
-export function Action({label, ariaLabel = label, onPress, scope = 'main', tone = color.secondary, bold, disabled, background, padding = 1}: {
-  label: string; onPress?: () => void; scope?: 'main' | 'dialog'; tone?: string; bold?: boolean;
+export function Action({label, ariaLabel = label, onPress, scope = 'main', layer = 0, tone = color.secondary, bold, disabled, background, padding = 1}: {
+  label: string; onPress?: () => void; scope?: 'main' | 'dialog'; layer?: number; tone?: string; bold?: boolean;
   disabled?: boolean; background?: string; padding?: number; ariaLabel?: string;
 }) {
-  return <HitBox scope={scope} onPress={disabled ? undefined : onPress} height={1} flexShrink={0} paddingX={padding}
+  return <HitBox scope={scope} layer={layer} onPress={disabled ? undefined : onPress} height={1} flexShrink={0} paddingX={padding}
     backgroundColor={background} aria-role="button" aria-label={ariaLabel} aria-state={{disabled}}>
     <Text color={disabled ? color.muted : tone} bold={bold}>{label}</Text>
   </HitBox>;
@@ -75,8 +76,8 @@ export function Action({label, ariaLabel = label, onPress, scope = 'main', tone 
 
 export type Feedback = {text: string; kind: 'info' | 'success' | 'warning' | 'input'; quote?: string};
 
-export function Toast({feedback, width, onQuote}: {
-  feedback: Feedback; width: number; onQuote: (text: string) => void;
+export const Toast = memo(function Toast({feedback, width, onQuote}: {
+  feedback: Feedback; width: number; onQuote: (text: string) => void; theme?: typeof color;
 }) {
   const {text, kind, quote} = feedback;
   const icon = kind === 'success' ? '✓' : kind === 'warning' ? '!' : '·';
@@ -86,7 +87,7 @@ export function Toast({feedback, width, onQuote}: {
     <Cut text={oneLine(text)} width={Math.max(1, width - 4 - (quote ? 6 : 0))} tone={color.text}/>
     {quote && <Action label="引用" onPress={() => onQuote(quote)}/>}
   </Box>;
-}
+});
 
 // Use an existing empty line below the turn. Never insert activity into the
 // transcript, where it could change scroll offsets or end up in copied text.
@@ -109,27 +110,108 @@ export type ChatRow = RenderedRow & {
   children?: string[];
   anchor?: number;
   running?: boolean;
+  spinMarker?: boolean;
+  spinStatus?: boolean;
   forkTurn?: number;
 };
 
-const markdownCache = new WeakMap<Item, {width: number; rows: ChatRow[]; expanded: ReadonlySet<string>; palette: typeof color}>();
+const MAX_TOOL_OUTPUT_LINES = 80;
+
+const markdownCache = new WeakMap<Item, {width: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
+const userCache = new WeakMap<Item, {width: number; lines: WrappedRow[]; bubbleWidth: number}>();
+const thinkingCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
+const toolCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
+const errorCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
+const noticeCache = new WeakMap<Item, {width: number; palette: typeof color; rows: ChatRow[]}>();
+
+function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string {
+  if (!expanded.size) return '';
+  const prefix = 'code:' + messageId + ':';
+  const hits: string[] = [];
+  if (expanded.has('search:code')) hits.push('search:code');
+  for (const id of expanded) {
+    if (id.startsWith(prefix)) hits.push(id);
+  }
+  return hits.length > 1 ? hits.sort().join('\0') : (hits[0] ?? '');
+}
 
 function assistantRows(item: Item & {text: string}, width: number, expanded: ReadonlySet<string>): ChatRow[] {
+  const expandKey = codeExpandKey(item.id, expanded);
   const cached = markdownCache.get(item);
-  if (cached?.width === width && cached.expanded === expanded && cached.palette === color) return cached.rows;
-  const rows = renderMarkdown(item.text, width, item.id, expanded);
-  markdownCache.set(item, {width, rows, expanded, palette: color});
+  if (cached?.width === width && cached.expandKey === expandKey && cached.palette === color) return cached.rows;
+  const rows = renderMarkdown(item.text, width, item.id, expanded).map(line =>
+    line.continued === undefined ? {...line, continued: false} : line,
+  );
+  markdownCache.set(item, {width, expandKey, palette: color, rows});
   return rows;
 }
 
-const TOOL_META: Record<string, {icon: string; label: string}> = {
-  bash: {icon: '$', label: '命令'},
-  read: {icon: '◎', label: '读取'},
-  edit: {icon: '✎', label: '编辑'},
-  write: {icon: '＋', label: '写入'},
-  grep: {icon: '⌕', label: '搜索'},
-  find: {icon: '⌕', label: '查找'},
-  ls: {icon: '▤', label: '目录'},
+function userRows(item: Item & {text: string}, width: number) {
+  const cached = userCache.get(item);
+  if (cached?.width === width) return cached;
+  const lines = wrapRows(item.text, Math.max(4, Math.floor(width * 0.70) - 4));
+  const bubbleWidth = Math.min(width, lines.reduce((w, line) => Math.max(w, widthOf(line.text)), 2) + 4);
+  const entry = {width, lines, bubbleWidth};
+  userCache.set(item, entry);
+  return entry;
+}
+
+function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner: string): ChatRow[] {
+  const spinKey = item.streaming ? spinner : '';
+  const cached = thinkingCache.get(item);
+  if (cached?.width === width && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+    return cached.rows;
+  }
+  const lines = item.text.split('\n');
+  const rows: ChatRow[] = [{
+    text: '思考 · ' + lines.length + ' 行',
+    tone: item.streaming ? color.secondary : color.muted,
+    italic: false,
+    marker: item.streaming ? spinner : (open ? '▾' : '▸'),
+    markerTone: color.muted,
+    spinMarker: Boolean(item.streaming),
+    status: item.streaming
+      ? {text: '思考中', tone: color.secondary}
+      : {text: open ? '收起' : '展开', tone: color.faint},
+    tool: item.id,
+    continued: false,
+  }];
+  if (open) {
+    const limit = lines.slice(0, MAX_TOOL_OUTPUT_LINES);
+    for (const rawLine of limit) {
+      for (const wrapped of wrapRows(rawLine, Math.max(8, width - 4))) {
+        rows.push({
+          ...wrapped,
+          tone: color.secondary,
+          surface: color.tool,
+          marker: '│',
+          markerTone: color.border,
+        });
+      }
+    }
+    if (lines.length > MAX_TOOL_OUTPUT_LINES) {
+      rows.push({
+        text: `… 已省略其余 ${lines.length - MAX_TOOL_OUTPUT_LINES} 行`,
+        tone: color.muted,
+        surface: color.tool,
+        marker: '│',
+        markerTone: color.border,
+        continued: false,
+      });
+    }
+  }
+  thinkingCache.set(item, {width, open, palette: color, spinner: spinKey, rows});
+  return rows;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  bash: '命令',
+  read: '读取',
+  edit: '编辑',
+  write: '写入',
+  grep: '搜索',
+  find: '查找',
+  ls: '目录',
 };
 
 function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['status']> {
@@ -144,6 +226,132 @@ function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['statu
     case 'incomplete': return {text: '未完成', tone: color.muted};
     default: return {text: '准备中', tone: color.muted};
   }
+}
+
+function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overflowLabel: string) {
+  const allLines = diffText.split('\n');
+  const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
+  for (const rawLine of shown) {
+    const rendered = renderDiffLines(rawLine, width);
+    rendered.forEach((line, idx) => rows.push({...line, continued: idx > 0}));
+  }
+  if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
+    rows.push({
+      text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} ${overflowLabel}`,
+      tone: color.muted,
+      surface: color.tool,
+      marker: '│',
+      markerTone: color.border,
+      continued: false,
+    });
+  }
+}
+
+function toolRows(item: ToolItem, width: number, open: boolean, spinner: string): ChatRow[] {
+  const spinKey = item.status === 'running' ? spinner : '';
+  const cached = toolCache.get(item);
+  if (cached?.width === width && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+    return cached.rows;
+  }
+  const {summary, detail, diff} = toolArguments(item.args);
+  const label = TOOL_LABELS[item.name] ?? (oneLine(item.name) || '工具');
+  const title = summary
+    ? `${label}  ${ansi.fgText}${summary}${ansi.fgReset}`
+    : label;
+  const status = toolStatus(item, spinner);
+  const rows: ChatRow[] = [{
+    text: title,
+    tone: color.muted,
+    marker: open ? '▾' : '▸',
+    markerTone: color.muted,
+    status,
+    running: item.status === 'running' || item.status === 'waiting',
+    spinStatus: item.status === 'running',
+    tool: item.id,
+    continued: false,
+  }];
+  if (open) {
+    if (diff) {
+      rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      pushDiffSection(rows, diff, width, '行变更');
+    }
+    const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
+    const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
+    if (outputText) {
+      rows.push({text: '输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      if (hasUnifiedDiff) {
+        pushDiffSection(rows, outputText, width, '行输出');
+      } else {
+        const allLines = outputText.split('\n');
+        const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
+        for (const rawLine of shown) {
+          const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
+          wrapped.forEach((text, idx) => {
+            rows.push({text, tone: color.secondary, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0});
+          });
+        }
+        if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
+          rows.push({
+            text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行输出`,
+            tone: color.muted,
+            surface: color.tool,
+            marker: '│',
+            markerTone: color.border,
+            continued: false,
+          });
+        }
+      }
+    } else if (!diff) {
+      rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+    }
+    const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
+      && widthOf(title) <= width - 7 - widthOf(status.text);
+    if (detail && !diff && !argumentsVisible) {
+      rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      for (const rawLine of detail.split('\n')) {
+        const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
+        wrapped.forEach((text, idx) => {
+          rows.push({text, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0});
+        });
+      }
+    }
+  }
+  toolCache.set(item, {width, open, palette: color, spinner: spinKey, rows});
+  return rows;
+}
+
+function errorRows(item: Item & {text: string}, width: number, open: boolean): ChatRow[] {
+  const cached = errorCache.get(item);
+  if (cached?.width === width && cached.open === open && cached.palette === color) return cached.rows;
+  const parsed = parseError(item.text);
+  const auth = /API[_ ]?KEY|401|unauthorized/i.test(parsed.title + parsed.message);
+  const summary = auth ? '模型认证失败' : parsed.title;
+  const detail = auth ? '请检查 API 密钥或切换模型。' : parsed.hint || clip(oneLine(parsed.message), width - 5);
+  const style = {surface: color.errorBg, marker: '│', markerTone: color.error};
+  const rows: ChatRow[] = [{...style, text: summary, tone: color.error, bold: true, continued: false}];
+  for (const row of wrapRows(detail, Math.max(8, width - 4))) rows.push({...style, ...row, tone: color.secondary});
+  rows.push({text: open ? '收起' : '详情', tool: item.id, errorAction: true, continued: false});
+  if (open) {
+    for (const row of wrapRows(parsed.title + '\n' + parsed.message, Math.max(8, width - 4))) {
+      rows.push({...style, ...row, tone: color.secondary});
+    }
+  }
+  errorCache.set(item, {width, open, palette: color, rows});
+  return rows;
+}
+
+function noticeRows(item: Item & {text: string}, width: number): ChatRow[] {
+  const cached = noticeCache.get(item);
+  if (cached?.width === width && cached.palette === color) return cached.rows;
+  const rows: ChatRow[] = wrapRows(item.text, Math.max(8, width - 4)).map(row => ({
+    ...row,
+    tone: color.secondary,
+    surface: color.surface,
+    marker: '│',
+    markerTone: color.borderActive,
+  }));
+  noticeCache.set(item, {width, palette: color, rows});
+  return rows;
 }
 
 type ActiveModel = NonNullable<Snapshot['state']>['model'];
@@ -189,8 +397,8 @@ function stepSummary(steps: Step[], id: string, open: boolean, spinner: string):
   const active = tools.find(t => t.status === 'running' || t.status === 'waiting');
   const thinking = steps.some(s => s.kind === 'thinking' && s.streaming);
   const interrupted = tools.some(t => t.status === 'stopped' || t.status === 'incomplete');
-  const running = active || thinking;
-  const label = active ? TOOL_META[active.name]?.label ?? oneLine(active.name) : '';
+  const running = Boolean(active || thinking);
+  const label = active ? TOOL_LABELS[active.name] ?? oneLine(active.name) : '';
   const target = active && toolArguments(active.args).summary;
   const text = failed.length ? failed.length + ' 项操作失败 · ' + redactError(oneLine(failed[0]!.output || failed[0]!.name))
     : active ? '正在' + (label === '命令' ? '执行' : label) + (target ? ' ' + redactError(target) : '…')
@@ -201,14 +409,14 @@ function stepSummary(steps: Step[], id: string, open: boolean, spinner: string):
   return {
     text,
     marker: running ? spinner : open ? '▾' : '▸', tone, markerTone: tone,
-    tool: id, running: !!running, children: steps.map(s => s.id),
+    tool: id, running, spinMarker: running, children: steps.map(s => s.id), continued: false,
   };
 }
 
 function modelChanges(items: Item[], width: number, model?: ActiveModel) {
   const changes = new Map<number, string>();
   let last = '', previousName = '', start = -1;
-  for (const [index,item] of items.entries()) {
+  for (const [index, item] of items.entries()) {
     if (item.kind === 'user') start = index;
     if (item.kind !== 'assistant' || !item.reply?.model || item.reply.model === 'unknown') continue;
     const {provider, model: current} = item.reply;
@@ -226,8 +434,6 @@ function modelChanges(items: Item[], width: number, model?: ActiveModel) {
   return changes;
 }
 
-const MAX_TOOL_OUTPUT_LINES = 80;
-
 export function chatRows(
   items: Item[],
   width: number,
@@ -244,7 +450,7 @@ export function chatRows(
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     const change = changes.get(i);
-    if (change) rows.push({text: change, tone: color.muted, skipSelection: true}, {text: ''});
+    if (change) rows.push({text: change, tone: color.muted, skipSelection: true, continued: false}, {text: ''});
     const start = rows.length;
     if (i >= endOfGroup && isStep(item)) {
       endOfGroup = i + 1;
@@ -262,145 +468,32 @@ export function chatRows(
     switch (item.kind) {
       case 'user': {
         turn++;
-        const lines = wrapRows(item.text, Math.max(4, Math.floor(width * 0.70) - 4));
-        const bubble = {turn, width: Math.min(width, lines.reduce((w, line) => Math.max(w, widthOf(line.text)), 2) + 4)};
+        const {lines, bubbleWidth} = userRows(item, width);
+        const bubble = {turn, width: bubbleWidth};
         rows.push({text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true});
         for (const row of lines) rows.push({...row, bubble});
         rows.push({text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true});
-        if (item.failed) rows.push({text: 'Retry', retryTurn: turn, skipSelection: true});
+        if (item.failed) rows.push({text: 'Retry', retryTurn: turn, skipSelection: true, continued: false});
         break;
       }
-      case 'thinking': {
-        const open = expanded.has(item.id);
-        const lines = item.text.split('\n');
-        rows.push({
-          text: '思考 · ' + lines.length + ' 行',
-          tone: item.streaming ? color.secondary : color.muted,
-          italic: false,
-          surface: focused === item.id ? color.selected : undefined,
-          marker: item.streaming ? spinner : (open ? '▾' : '▸'),
-          markerTone: color.muted,
-          status: item.streaming
-            ? {text: '思考中', tone: color.secondary}
-            : {text: open ? '收起' : '展开', tone: color.faint},
-          tool: item.id,
-        });
-        if (open) {
-          const limit = lines.slice(0, MAX_TOOL_OUTPUT_LINES);
-          for (const rawLine of limit) {
-            for (const wrapped of wrap(rawLine, Math.max(8, width - 4))) {
-              rows.push({
-                text: wrapped,
-                tone: color.secondary,
-                surface: color.tool,
-                marker: '│',
-                markerTone: color.border,
-              });
-            }
-          }
-          if (lines.length > MAX_TOOL_OUTPUT_LINES) {
-            rows.push({
-              text: `… 已省略其余 ${lines.length - MAX_TOOL_OUTPUT_LINES} 行`,
-              tone: color.muted,
-              surface: color.tool,
-              marker: '│',
-              markerTone: color.border,
-            });
-          }
-        }
+      case 'thinking':
+        for (const line of thinkingRows(item, width, expanded.has(item.id), spinner)) rows.push({...line});
         break;
-      }
       case 'assistant':
         for (const line of assistantRows(item, width, expanded)) rows.push({...line});
         if (item.reply) {
           if (rows.at(-1)?.text) rows.push({text: ''});
-          rows.push({text: replyCaption(item.reply, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex});
+          rows.push({text: replyCaption(item.reply, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex, continued: false});
         }
         break;
-      case 'tool': {
-        const open = expanded.has(item.id);
-        const {summary, detail, diff} = toolArguments(item.args);
-        const meta = TOOL_META[item.name] ?? {icon: '·', label: oneLine(item.name) || '工具'};
-        const title = summary
-          ? `${meta.label}  ${ansi.fgText}${summary}${ansi.fgReset}`
-          : meta.label;
-        const status = toolStatus(item, spinner);
-        rows.push({
-          text: title,
-          tone: color.muted,
-          surface: focused === item.id ? color.selected : undefined,
-          marker: open ? '▾' : '▸',
-          markerTone: color.muted,
-          status,
-          running: item.status === 'running' || item.status === 'waiting',
-          tool: item.id,
-        });
-        if (open) {
-          if (diff) {
-            rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border});
-            rows.push(...renderDiffLines(diff, width));
-          }
-          const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
-          const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
-          if (outputText) {
-            rows.push({text: '输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border});
-            const allLines = outputText.split('\n');
-            const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES).join('\n');
-            if (hasUnifiedDiff) {
-              rows.push(...renderDiffLines(shown, width));
-            } else {
-              for (const text of wrap(shown, Math.max(8, width - 4), true)) {
-                rows.push({text, tone: color.secondary, surface: color.tool, marker: '│', markerTone: color.border});
-              }
-            }
-            if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
-              rows.push({
-                text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行输出`,
-                tone: color.muted,
-                surface: color.tool,
-                marker: '│',
-                markerTone: color.border,
-              });
-            }
-          } else if (!diff) {
-            rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border});
-          }
-          const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
-            && widthOf(title) <= width - 5 - widthOf(status.text);
-          if (detail && !diff && !argumentsVisible) {
-            rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border});
-            for (const text of wrap(detail, Math.max(8, width - 4), true)) {
-              rows.push({text, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border});
-            }
-          }
-        }
+      case 'tool':
+        for (const line of toolRows(item, width, expanded.has(item.id), spinner)) rows.push({...line});
         break;
-      }
-      case 'error': {
-        const parsed = parseError(item.text);
-        const open = expanded.has(item.id);
-        const auth = /API[_ ]?KEY|401|unauthorized/i.test(parsed.title + parsed.message);
-        const summary = auth ? '模型认证失败' : parsed.title;
-        const detail = auth ? '请检查 API 密钥或切换模型。' : parsed.hint || clip(oneLine(parsed.message), width - 5);
-        const style = {surface: color.errorBg, marker: '│', markerTone: color.error};
-        rows.push({...style, text: summary, tone: color.error, bold: true});
-        for (const text of wrap(detail, width - 4)) rows.push({...style, text, tone: color.secondary});
-        rows.push({text: open ? '收起' : '详情', tool: item.id, errorAction: true});
-        if (open) {
-          for (const text of wrap(parsed.title + '\n' + parsed.message, width - 4)) rows.push({...style, text, tone: color.secondary});
-        }
+      case 'error':
+        for (const line of errorRows(item, width, expanded.has(item.id))) rows.push({...line});
         break;
-      }
       case 'notice':
-        for (const text of wrap(item.text, Math.max(8, width - 4))) {
-          rows.push({
-            text,
-            tone: color.secondary,
-            surface: color.surface,
-            marker: '│',
-            markerTone: color.borderActive,
-          });
-        }
+        for (const line of noticeRows(item, width)) rows.push({...line});
         break;
     }
     for (let n = start; n < rows.length; n++) {
@@ -420,16 +513,20 @@ export function emptyStateRows(width: number, height: number): ChatRow[] {
   const center = (text: string) => ' '.repeat(Math.max(0, Math.floor((width - widthOf(text)) / 2))) + text;
   return [
     ...Array.from({length: Math.max(0, Math.floor(height / 2) - 1)}, () => ({text: ''})),
-    {text: center('今天想做点什么？'), tone: color.secondary},
+    {text: center('今天想做点什么？'), tone: color.secondary, continued: false},
   ];
 }
 
-export function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done, nativeSelect}: {
+export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done, nativeSelect}: {
   nativeSelect?: boolean;
   highlight?: ReturnType<typeof lineSelection>;
-  row: ChatRow; width: number; onPress?: (point: {x: number; y: number}) => void; onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onRetry?: () => void; onModel?: () => void; done?: IconName;
+  row: ChatRow; width: number;
+  onPress?: (point: {x: number; y: number}) => void;
+  onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onRetry?: () => void; onModel?: () => void;
+  done?: IconName;
+  theme?: typeof color;
 }) {
-  const highlighted = highlight && <Text color={row.tone ?? color.text}>
+  const highlighted = highlight && <Text color={row.tone ?? color.text} bold={row.bold} italic={row.italic}>
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
   if (row.bubble) {
@@ -482,11 +579,15 @@ export function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, o
   const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
   return <HitBox width={width} height={1} flexShrink={0} overflow="hidden" backgroundColor={row.surface}
     onPress={onPress} aria-role={onPress ? 'button' : undefined}>
-    {row.marker && <Text color={row.markerTone ?? row.status?.tone ?? color.border}> {row.marker} </Text>}
+    {row.marker && (row.spinMarker
+      ? <Spinner tone={row.markerTone ?? row.status?.tone ?? color.border} prefix=" " suffix=" "/>
+      : <Text color={row.markerTone ?? row.status?.tone ?? color.border}> {row.marker} </Text>)}
     <Between left={highlighted ?? <Cut text={row.text} width={Math.max(1, width - prefix - suffix)} tone={row.tone} bold={row.bold} italic={row.italic}/>}
-      right={row.status && <Text color={row.status.tone}>  {row.status.text}  </Text>}/>
+      right={row.status && (row.spinStatus
+        ? <Spinner tone={row.status.tone} prefix="  " suffix=" 运行中  "/>
+        : <Text color={row.status.tone}>  {row.status.text}  </Text>)}/>
   </HitBox>;
-}
+});
 
 export type ContextGauge = {icon: string; label: string; tone: string};
 

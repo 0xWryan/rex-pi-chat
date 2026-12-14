@@ -5,14 +5,16 @@ root=$(dirname "$(dirname "$script")")
 
 # A non-interactive Rex shell may miss the user's mise activation.
 supported_node() {
-  "$1" -e 'const [major,minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 19 ? 0 : 1)'
+  command -v "$1" >/dev/null 2>&1 || return 1
+  "$1" -e 'const [major,minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 19 ? 0 : 1)' 2>/dev/null
 }
 if ! supported_node node; then
   runtime=$(cd "$root" && mise which node 2>/dev/null) || runtime=
-  if [ -x "$runtime" ] && supported_node "$runtime"; then
+  if [ -n "$runtime" ] && [ -x "$runtime" ] && supported_node "$runtime"; then
     export PATH="${runtime%/*}:$PATH"
   else
-    echo "Pi Chat 需要 Node.js 22.19 或以上版本，当前为 $(node -v)。" >&2
+    current=$(node -v 2>/dev/null) || current='未安装'
+    echo "Pi Chat 需要 Node.js 22.19 或以上版本，当前为 ${current}。" >&2
     exit 1
   fi
 fi
@@ -47,11 +49,19 @@ if [ ! -f "$root/dist/main.js" ]; then
   fi
 fi
 
-# Rex chooses the pane icon from the foreground job. Give the Pi entry point
-# its own foreground group so Rex sees it instead of the npm wrapper.
+# Rex chooses the pane icon from the foreground job. Replace this shell directly
+# for normal launches so signals reach Node without an orphan wrapper; under
+# `npm start`, isolate it in its own foreground group so Rex sees `pi` over npm.
 if [ -n "${REX_BLOCK:-}" ] && [ -t 0 ] && [ -t 1 ]; then
-  set -m
-  node "$root/scripts/pi" "$@"
+  if [ -n "${npm_lifecycle_event:-}" ]; then
+    set -m
+    trap 'trap - TERM; kill -TERM $(jobs -p) 2>/dev/null || true' TERM
+    trap 'trap - HUP; kill -HUP $(jobs -p) 2>/dev/null || true' HUP
+    trap 'trap - INT; kill -INT $(jobs -p) 2>/dev/null || true' INT
+    node "$root/scripts/pi" "$@"
+  else
+    exec node "$root/scripts/pi" "$@"
+  fi
 else
   exec node "$root/dist/main.js" "$@"
 fi

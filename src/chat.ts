@@ -3,13 +3,14 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 
 import {attachmentPayload, recoverPrompt, type Attachment} from './attachments.js';
-import {checkoutBranch, gitHead, gitStatus, localBranches, type GitHead, type GitStatus} from './git.js';
+import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus} from './git.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
-import {activeEntries, activeMessages, archiveSession, listSessions, type Session} from './sessions.js';
+import {activeEntries, activeMessages, archiveSession, listSessions, pinSession, type Session} from './sessions.js';
 import {cleanText, contentText, errorText, oneLine, userText} from './text.js';
 import {Transcript, type Item} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
+type ActiveWork = 'prompt' | 'bash' | 'compact';
 export type Dialog = Extract<RpcExtensionUIRequest, {method: 'select' | 'confirm' | 'input' | 'editor'}>;
 type DraftUpdate = {sequence: number; text: string; mode: 'replace' | 'prepend'; sessionId?: string; files?: Attachment[]};
 
@@ -23,6 +24,9 @@ export type Snapshot = {
   dialog?: Dialog; draft?: DraftUpdate; title?: string; pending?: string;
   queue?: {steering: readonly string[]; followUp: readonly string[]}; queuedCount: number; turnStartedAt?: number;
 };
+
+const FLUSH_INTERVAL_MS = 16;
+const MAX_BASH_STREAM_CHARS = 262_144;
 
 export class Chat {
   private value: Snapshot = {
@@ -38,9 +42,19 @@ export class Chat {
   private sessionRead = 0;
   private branchChange = 0;
   private draftSequence = 0;
+  private workEpoch = 0;
+  private stateRefreshEpoch = 0;
+  private activeWork?: ActiveWork;
+  private activeBashToolId?: string;
+  private activeBashOutput = '';
   private runStarted = false;
+  private promptPreflight = false;
+  private preflightStopRequested = false;
   private nativeSettled = false;
+  private cyclingLevel = false;
   private legacyTimer?: NodeJS.Timeout;
+  private flushTimer?: NodeJS.Timeout;
+  private pendingActivity?: string;
   private disposed = false;
 
   constructor(readonly options: PiOptions) {
@@ -66,39 +80,94 @@ export class Chat {
   async close(): Promise<void> {
     this.disposed = true;
     clearTimeout(this.legacyTimer);
+    this.cancelFlush();
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     await this.rpc.close();
   }
 
-  async prompt(text: string, files: Attachment[] = []): Promise<void> {
-    if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return;
+  async prompt(text: string, files: Attachment[] = []): Promise<boolean> {
+    if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return false;
+    const runEpoch = ++this.workEpoch;
+    const sessionEpoch = this.version;
+    this.activeWork = 'prompt';
     this.runStarted = false;
+    this.promptPreflight = true;
+    this.preflightStopRequested = false;
+    this.stateRefreshEpoch++;
     this.set({
       phase: 'working', activity: '等待 Pi…', notice: undefined,
       pending: [cleanText(text), ...files.map(f => '[' + f.name + ']')].filter(Boolean).join('\n'), turnStartedAt: Date.now(),
     });
     try {
       const result = await this.rpc.call({type: 'prompt', ...attachmentPayload(text, files)}, 0);
-      if (!this.runStarted && (result?.disposition === 'handled' || !result?.disposition)) {
-        if (this.snapshot().phase !== 'stopping') {
-          this.set({phase: 'ready', activity: '', pending: undefined, turnStartedAt: undefined});
+      this.promptPreflight = false;
+      if (this.disposed || this.snapshot().phase === 'offline' || this.version !== sessionEpoch) return true;
+      if (this.preflightStopRequested) {
+        this.preflightStopRequested = false;
+        if (result?.disposition === 'started' || this.runStarted) {
+          void this.rpc.call({type: 'abort'}).catch(() => undefined);
+          return true;
         }
-        await this.refresh();
+        if (this.workEpoch === runEpoch) this.activeWork = undefined;
+        if (this.snapshot().phase === 'stopping') this.settle(true);
+        return true;
       }
+      if (!this.runStarted && (result?.disposition === 'handled' || !result?.disposition)) {
+        if (this.workEpoch === runEpoch) this.activeWork = undefined;
+        if (this.snapshot().phase !== 'stopping') {
+          this.set({
+            phase: 'ready', activity: this.statusLine(), pending: undefined, turnStartedAt: undefined,
+          });
+        }
+        const prevSessionFile = this.value.state?.sessionFile;
+        const prevSessionId = this.value.state?.sessionId;
+        const prevMessageCount = this.value.state?.messageCount;
+        await this.refreshState();
+        const current = this.value.state;
+        if (current && (
+          current.sessionFile !== prevSessionFile
+          || current.sessionId !== prevSessionId
+          || current.messageCount !== prevMessageCount
+        )) {
+          await this.loadHistory();
+        } else {
+          void this.refreshGit();
+        }
+      }
+      return true;
     } catch (error) {
+      this.promptPreflight = false;
+      this.preflightStopRequested = false;
+      if (this.workEpoch === runEpoch) this.activeWork = undefined;
       this.setDraft(text, 'prepend', files);
-      if (this.snapshot().phase !== 'offline') {
-        this.set({phase: 'ready', activity: '', pending: undefined, turnStartedAt: undefined});
-        this.notice(errorText(error), true);
+      if (this.snapshot().phase !== 'offline' && this.workEpoch === runEpoch) {
+        this.set({
+          phase: 'ready',
+          activity: this.statusLine(),
+          pending: undefined,
+          turnStartedAt: undefined,
+          notice: {text: oneLine(errorText(error)), error: true},
+        });
       }
+      return true;
     }
   }
 
   async steer(text: string, files: Attachment[] = []): Promise<boolean> {
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
+    if (this.activeWork && this.activeWork !== 'prompt') {
+      this.notice(
+        this.activeWork === 'bash'
+          ? 'Shell 命令执行期间无法发送引导，请等待完成或按 Esc 停止'
+          : '上下文压缩期间无法发送引导，请等待完成或按 Esc 停止',
+        true,
+      );
+      return false;
+    }
     try {
       const res = await this.rpc.call({type: 'steer', ...attachmentPayload(text, files)}, 10_000);
       if (res?.disposition === 'queued' && !this.value.queue) {
+        this.stateRefreshEpoch++;
         this.set({queuedCount: this.value.queuedCount + 1});
       }
       return true;
@@ -111,9 +180,19 @@ export class Chat {
 
   async followUp(text: string, files: Attachment[] = []): Promise<boolean> {
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
+    if (this.activeWork && this.activeWork !== 'prompt') {
+      this.notice(
+        this.activeWork === 'bash'
+          ? 'Shell 命令执行期间无法排队跟进，请等待完成或按 Esc 停止'
+          : '上下文压缩期间无法排队跟进，请等待完成或按 Esc 停止',
+        true,
+      );
+      return false;
+    }
     try {
       const res = await this.rpc.call({type: 'follow_up', ...attachmentPayload(text, files)}, 10_000);
       if (res?.disposition === 'queued' && !this.value.queue) {
+        this.stateRefreshEpoch++;
         this.set({queuedCount: this.value.queuedCount + 1});
       }
       return true;
@@ -126,7 +205,12 @@ export class Chat {
 
   async runBash(command: string, excludeFromContext = false): Promise<void> {
     if (this.value.phase !== 'ready' || !command.trim()) return;
-    const toolId = 'local-bash-' + Date.now();
+    const runEpoch = ++this.workEpoch;
+    const sessionEpoch = this.version;
+    const toolId = 'local-bash-' + Date.now() + '-' + runEpoch;
+    this.activeWork = 'bash';
+    this.activeBashToolId = toolId;
+    this.activeBashOutput = '';
     this.transcript.tool(toolId, {name: 'bash', args: {command}, status: 'running', output: ''});
     this.set({
       phase: 'working', activity: '正在执行命令…', notice: undefined,
@@ -135,6 +219,12 @@ export class Chat {
     const started = Date.now();
     try {
       const result = await this.rpc.call({type: 'bash', command, excludeFromContext}, 0);
+      if (this.activeBashToolId === toolId) {
+        this.activeBashToolId = undefined;
+        this.activeBashOutput = '';
+      }
+      if (this.disposed || this.version !== sessionEpoch) return;
+      this.cancelFlush();
       this.transcript.tool(toolId, {
         name: 'bash',
         args: {command},
@@ -142,56 +232,105 @@ export class Chat {
         status: result.cancelled ? 'stopped' : result.exitCode ? 'failed' : 'done',
         duration: Date.now() - started,
       });
-      this.set({
-        phase: 'ready', activity: '', items: this.transcript.snapshot(), turnStartedAt: undefined,
-      });
+      const phase = this.snapshot().phase;
+      if (this.workEpoch === runEpoch && (phase === 'working' || phase === 'stopping')) {
+        this.activeWork = undefined;
+        this.set({
+          phase: 'ready', activity: this.statusLine(), items: this.transcript.snapshot(), turnStartedAt: undefined,
+        });
+      } else {
+        this.set({items: this.transcript.snapshot()});
+      }
       void this.refresh();
     } catch (error) {
+      if (this.activeBashToolId === toolId) {
+        this.activeBashToolId = undefined;
+        this.activeBashOutput = '';
+      }
+      if (this.disposed || this.version !== sessionEpoch) return;
+      this.cancelFlush();
       this.transcript.tool(toolId, {
         name: 'bash', args: {command}, output: errorText(error), status: 'failed', duration: Date.now() - started,
       });
-      if (this.snapshot().phase !== 'offline') {
+      if (this.workEpoch === runEpoch && this.snapshot().phase !== 'offline') {
+        this.activeWork = undefined;
         this.set({
-          phase: 'ready', activity: '', items: this.transcript.snapshot(), turnStartedAt: undefined,
+          phase: 'ready',
+          activity: this.statusLine(),
+          items: this.transcript.snapshot(),
+          turnStartedAt: undefined,
+          notice: {text: oneLine(errorText(error)), error: true},
         });
-        this.notice(errorText(error), true);
+      } else {
+        this.set({items: this.transcript.snapshot()});
       }
     }
   }
 
   async stop(): Promise<void> {
     if (this.value.phase !== 'working') return;
+    const work = this.activeWork;
+    if (this.promptPreflight && !this.runStarted) this.preflightStopRequested = true;
     this.set({phase: 'stopping', activity: '正在停止…'});
     try {
-      const queued = await this.rpc.call({type: 'clear_queue'}, 5_000).catch(() => undefined);
-      if (queued) {
-        const text = [...queued.steering, ...queued.followUp].map(userText).join('\n');
-        if (text) this.setDraft(text, 'prepend');
+      let cleared = false;
+      try {
+        const queued = await this.rpc.call({type: 'clear_queue'}, 5_000);
+        cleared = true;
+        const lines = [...queued.steering, ...queued.followUp];
+        if (lines.length) this.restoreQueuedDraft(lines);
+      } catch {
+        // Keep queue state intact if clear_queue failed.
       }
-      this.set({queuedCount: 0});
+      if (cleared) {
+        this.stateRefreshEpoch++;
+        this.set({queuedCount: 0, queue: undefined});
+      }
       if (this.snapshot().phase !== 'stopping') return;
-      await Promise.allSettled([
-        this.rpc.call({type: 'abort'}),
-        this.rpc.call({type: 'abort_bash'}).catch(() => undefined),
-      ]);
-      if (this.snapshot().phase === 'stopping') this.settle(true);
+      if (work === 'bash') {
+        await this.rpc.call({type: 'abort_bash'});
+        if (this.snapshot().phase === 'stopping') this.settle(true);
+      } else {
+        const [abortResult] = await Promise.allSettled([
+          this.rpc.call({type: 'abort'}),
+          this.rpc.call({type: 'abort_bash'}).catch(() => undefined),
+        ]);
+        if (abortResult.status === 'rejected') throw abortResult.reason;
+        if (this.snapshot().phase === 'stopping' && !(this.promptPreflight && !this.runStarted)) {
+          this.settle(true);
+        }
+      }
     } catch (error) {
-      if (this.snapshot().phase === 'stopping') this.set({phase: 'working', activity: 'Pi 仍在运行'});
-      this.notice(errorText(error), true);
+      this.preflightStopRequested = false;
+      if (this.snapshot().phase === 'stopping') {
+        this.set({
+          phase: 'working',
+          activity: 'Pi 仍在运行',
+          notice: {text: oneLine(errorText(error)), error: true},
+        });
+      } else if (this.snapshot().phase !== 'offline') {
+        this.notice(errorText(error), true);
+      }
     }
   }
 
   async compact(customInstructions?: string): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
+    const runEpoch = ++this.workEpoch;
+    this.activeWork = 'compact';
     this.set({phase: 'working', activity: '正在压缩上下文…', notice: undefined, turnStartedAt: Date.now()});
     try {
       await this.rpc.call({type: 'compact', ...(customInstructions ? {customInstructions} : {})}, 0);
+      if (this.workEpoch === runEpoch) this.activeWork = undefined;
       await this.loadHistory();
       this.notice('上下文已压缩');
       return true;
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') {
-        this.set({phase: 'ready', activity: '', turnStartedAt: undefined});
+      if (this.workEpoch === runEpoch) {
+        this.activeWork = undefined;
+        if (this.snapshot().phase !== 'offline') {
+          this.set({phase: 'ready', activity: this.statusLine(), turnStartedAt: undefined});
+        }
       }
       this.notice('压缩失败 · ' + errorText(error), true);
       return false;
@@ -202,7 +341,8 @@ export class Chat {
     if (this.value.phase !== 'ready' || !name.trim()) return false;
     try {
       await this.rpc.call({type: 'set_session_name', name: name.trim()});
-      await this.refresh();
+      this.stateRefreshEpoch++;
+      await this.refreshState();
       void this.refreshSessions();
       return true;
     } catch (error) {
@@ -223,6 +363,7 @@ export class Chat {
   async revisit(turn: number, retry: boolean): Promise<void> {
     const state = this.value.state;
     if (!state || this.value.phase !== 'ready') return;
+    this.set({phase: 'switching', activity: '正在读取消息…', notice: undefined});
     try {
       const user = (await this.forkMessages())[turn];
       if (!user || this.value.state?.sessionId !== state.sessionId) throw new Error('找不到原始消息');
@@ -230,7 +371,7 @@ export class Chat {
       if (retry && files.some(f => 'image' in f) && state.model && !state.model.input.includes('image')) {
         throw new Error('请先切换到支持图片的模型');
       }
-      if (!await this.fork(user.entryId)) return;
+      if (!await this.forkEntry(user.entryId)) return;
       if (!retry) return this.setDraft(text, 'replace', files);
       if (state.model && (this.value.state?.model?.id !== state.model.id || this.value.state?.model?.provider !== state.model.provider)) {
         await this.setModel(state.model.provider, state.model.id);
@@ -241,6 +382,7 @@ export class Chat {
       }
       await this.prompt(text, files);
     } catch (error) {
+      if (this.snapshot().phase === 'switching') this.set({phase: 'ready', activity: this.statusLine()});
       this.notice(errorText(error), true);
     }
   }
@@ -248,27 +390,27 @@ export class Chat {
   async clearQueue(restore: boolean) {
     try {
       const res = await this.rpc.call({type: 'clear_queue'});
+      this.stateRefreshEpoch++;
       this.set({queuedCount: 0, queue: undefined});
       const lines = [...res.steering, ...res.followUp];
-      if (restore && lines.length) this.setDraft(lines.map(userText).join('\n\n'), 'prepend');
+      if (restore && lines.length) this.restoreQueuedDraft(lines);
       this.notice(lines.length ? '已移出队列 · ' + lines.length : '队列已空');
     } catch (error) { this.notice(errorText(error), true); }
   }
 
-  private async fork(entryId: string): Promise<boolean> {
-    if (this.value.phase !== 'ready') return false;
+  private async forkEntry(entryId: string): Promise<boolean> {
     this.set({phase: 'switching', activity: '正在分叉会话…', notice: undefined});
     try {
       const result = await this.rpc.call({type: 'fork', entryId}, 0);
       if (result.cancelled) {
-        this.set({phase: 'ready', activity: ''});
+        this.set({phase: 'ready', activity: this.statusLine()});
         this.notice('Pi 取消了会话分叉');
         return false;
       }
       await this.loadHistory();
-      return true;
+      return this.snapshot().phase === 'ready';
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: ''});
+      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
       this.notice('分叉失败 · ' + errorText(error), true);
       return false;
     }
@@ -286,7 +428,7 @@ export class Chat {
         ? await this.rpc.call({type: 'fork', entryId: nextUser.entryId}, 0)
         : await this.rpc.call({type: 'clone'}, 0);
       if (result.cancelled) {
-        this.set({phase: 'ready', activity: ''});
+        this.set({phase: 'ready', activity: this.statusLine()});
         this.notice('Pi 取消了会话分叉');
         return false;
       }
@@ -296,7 +438,7 @@ export class Chat {
       }
       return true;
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: ''});
+      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
       this.notice('分叉失败 · ' + errorText(error), true);
       return false;
     }
@@ -321,14 +463,14 @@ export class Chat {
         ? await this.rpc.call({type: 'switch_session', sessionPath: path}, 0)
         : await this.rpc.call({type: 'new_session'}, 0);
       if (result?.cancelled) {
-        this.set({phase: 'ready', activity: ''});
+        this.set({phase: 'ready', activity: this.statusLine()});
         this.notice('Pi 取消了会话切换');
         return false;
       }
       await this.loadHistory();
       return this.snapshot().phase === 'ready';
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: ''});
+      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
       this.notice(errorText(error), true);
       return false;
     }
@@ -352,10 +494,14 @@ export class Chat {
   }
 
   async cycleLevel(): Promise<RpcSessionState['thinkingLevel'] | undefined> {
-    if (this.value.phase !== 'ready') return undefined;
+    if (this.value.phase !== 'ready' || this.cyclingLevel) return undefined;
+    this.cyclingLevel = true;
     try {
       const res = await this.rpc.call({type: 'cycle_thinking_level'});
-      await this.refresh();
+      if (res?.level !== undefined) {
+        this.stateRefreshEpoch++;
+        await this.refreshState();
+      }
       return res?.level ?? this.value.state?.thinkingLevel;
     } catch {
       const levels = await this.levels().catch((): Data<'get_available_thinking_levels'>['levels'] => []);
@@ -364,23 +510,25 @@ export class Chat {
       const next = levels[(idx + 1) % levels.length]!;
       await this.setLevel(next);
       return next;
+    } finally {
+      this.cyclingLevel = false;
     }
   }
 
   async branches(): Promise<{head?: GitHead; names: string[]}> {
     const change = this.branchChange;
-    const [head, git, names] = await Promise.all([
-      gitHead(this.options.cwd),
-      gitStatus(this.options.cwd),
+    const [summary, names] = await Promise.all([
+      gitSummary(this.options.cwd),
       localBranches(this.options.cwd),
     ]);
-    if (change === this.branchChange) this.set({branch: head, git});
+    if (change === this.branchChange && !this.disposed) this.set({branch: summary.branch, git: summary.git});
     return {head: this.value.branch, names};
   }
 
   async refreshGit(): Promise<GitStatus | undefined> {
-    const [branch, git] = await Promise.all([gitHead(this.options.cwd), gitStatus(this.options.cwd)]);
-    this.set({branch, git});
+    const change = this.branchChange;
+    const {branch, git} = await gitSummary(this.options.cwd);
+    if (change === this.branchChange && !this.disposed) this.set({branch, git});
     return git;
   }
 
@@ -397,9 +545,9 @@ export class Chat {
       this.notice('切换分支失败 · ' + (detail || errorText(error)), true);
       return false;
     } finally {
-      const [branch, git] = await Promise.all([gitHead(this.options.cwd), gitStatus(this.options.cwd)]);
+      const {branch, git} = await gitSummary(this.options.cwd);
       this.branchChange++;
-      if (this.snapshot().phase === 'switching') this.set({branch, git, phase: 'ready', activity: ''});
+      if (this.snapshot().phase === 'switching') this.set({branch, git, phase: 'ready', activity: this.statusLine()});
     }
   }
 
@@ -423,6 +571,19 @@ export class Chat {
     this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, archived} : s)});
   }
 
+  async setPinned(session: Session | string, pinned: boolean): Promise<void> {
+    const id = typeof session === 'string' ? session : session.id;
+    this.sessionRead++;
+    this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, pinned} : s)});
+    try {
+      await pinSession(id, pinned);
+    } catch (error) {
+      this.sessionRead++;
+      this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, pinned: !pinned} : s)});
+      this.notice('无法更新置顶 · ' + errorText(error), true);
+    }
+  }
+
   async refreshSessions(): Promise<void> {
     const epoch = this.version;
     const read = ++this.sessionRead;
@@ -439,66 +600,92 @@ export class Chat {
     this.set({phase: 'switching', activity: '正在更新设置…', notice: undefined});
     try {
       await change();
-      await this.refresh();
+      this.stateRefreshEpoch++;
+      await this.refreshState();
     } catch (error) {
       this.notice(errorText(error), true);
     } finally {
-      if (this.snapshot().phase === 'switching') this.set({phase: 'ready', activity: ''});
+      if (this.snapshot().phase === 'switching') this.set({phase: 'ready', activity: this.statusLine()});
     }
   }
 
   private async loadHistory(): Promise<void> {
     const epoch = ++this.version;
     const state = await this.rpc.call({type: 'get_state'});
-    const [messages, stats, branch, git, commands] = await Promise.all([
+    const [messages, stats, commands] = await Promise.all([
       this.rpc.call({type: 'get_entries'}).then(activeMessages)
         .catch(() => this.rpc.call({type: 'get_messages'}).then(data => data.messages)),
       this.rpc.call({type: 'get_session_stats'}).catch(() => undefined),
-      gitHead(this.options.cwd),
-      gitStatus(this.options.cwd),
       this.rpc.call({type: 'get_commands'}).then(res => res.commands).catch(() => this.value.commands),
     ]);
     if (epoch !== this.version || this.disposed || this.snapshot().phase === 'offline') return;
+    this.cancelFlush();
+    this.workEpoch++;
+    this.stateRefreshEpoch++;
+    this.activeWork = state.isStreaming ? 'prompt' : undefined;
+    this.activeBashToolId = undefined;
+    this.activeBashOutput = '';
     this.transcript.reset(messages);
     this.set({
-      state, stats, branch, git, commands, items: this.transcript.snapshot(),
+      state, stats, commands, items: this.transcript.snapshot(),
+      pending: undefined,
+      queue: undefined,
       queuedCount: state.pendingMessageCount ?? 0,
       phase: state.isStreaming ? 'working' : 'ready',
-      activity: state.isStreaming ? 'Pi 正在运行…' : '',
+      activity: state.isStreaming ? 'Pi 正在运行…' : this.statusLine(),
       turnStartedAt: state.isStreaming ? (this.value.turnStartedAt ?? Date.now()) : undefined,
     });
+    void this.refreshGit();
     void this.refreshSessions();
   }
 
-  private async refresh(): Promise<void> {
+  private async refreshState(): Promise<void> {
     const epoch = this.version;
-    const change = this.branchChange;
-    const [state, stats, branch, git] = await Promise.all([
+    const refreshEpoch = this.stateRefreshEpoch;
+    const [state, stats] = await Promise.all([
       this.rpc.call({type: 'get_state'}).catch(() => undefined),
       this.rpc.call({type: 'get_session_stats'}).catch(() => undefined),
-      gitHead(this.options.cwd),
-      gitStatus(this.options.cwd),
     ]);
     if (epoch !== this.version || this.disposed || this.value.phase === 'offline') return;
-    const previous = this.value.state?.sessionFile;
-    this.set({
-      state: state ?? this.value.state,
-      stats: stats ?? this.value.stats,
-      queuedCount: state?.pendingMessageCount ?? 0,
-      ...(change === this.branchChange ? {branch, git} : {}),
-    });
-    if (state && state.sessionFile !== previous) void this.refreshSessions();
+    const previousFile = this.value.state?.sessionFile;
+    const previousId = this.value.state?.sessionId;
+    const staleState = refreshEpoch !== this.stateRefreshEpoch;
+    const patch: Partial<Snapshot> = {};
+    if (stats !== undefined) patch.stats = stats;
+    if (!staleState && state !== undefined) {
+      patch.state = state;
+      patch.queuedCount = state.pendingMessageCount ?? this.value.queuedCount;
+    }
+    if (Object.keys(patch).length) this.set(patch);
+    if (!staleState && state && (state.sessionFile !== previousFile || (previousId && state.sessionId !== previousId))) {
+      void this.refreshSessions();
+    }
+  }
+
+  private async refresh(): Promise<void> {
+    void this.refreshGit();
+    await this.refreshState();
   }
 
   private event(event: PiEvent): void {
     switch (event.type) {
       case 'queue_update':
-        this.set({queue: {steering: event.steering, followUp: event.followUp},
-          queuedCount: event.steering.length + event.followUp.length});
+        this.stateRefreshEpoch++;
+        this.set({
+          queue: {steering: event.steering, followUp: event.followUp},
+          queuedCount: event.steering.length + event.followUp.length,
+        });
         return;
       case 'agent_start':
         this.runStarted = true;
+        this.activeWork = 'prompt';
+        this.stateRefreshEpoch++;
         clearTimeout(this.legacyTimer);
+        if (this.preflightStopRequested) {
+          this.preflightStopRequested = false;
+          void this.rpc.call({type: 'abort'}).catch(() => undefined);
+          return;
+        }
         if (this.value.phase !== 'stopping') {
           this.set({phase: 'working', activity: 'Pi 正在思考…', turnStartedAt: this.value.turnStartedAt ?? Date.now()});
         }
@@ -511,14 +698,20 @@ export class Chat {
         this.nativeSettled = true;
         this.settle(event.aborted);
         return;
-      case 'message_update':
+      case 'message_update': {
         this.transcript.update(event);
-        if (event.assistantMessageEvent.type === 'thinking_delta') this.activity('Pi 正在推理…');
-        else if (event.assistantMessageEvent.type === 'text_delta') this.activity('Pi 正在回复…');
-        else if (event.assistantMessageEvent.type === 'toolcall_start') this.activity('正在准备工具调用…');
-        this.set({items: this.transcript.snapshot()});
+        const nextActivity = event.assistantMessageEvent.type === 'thinking_delta'
+          ? 'Pi 正在推理…'
+          : event.assistantMessageEvent.type === 'text_delta'
+            ? 'Pi 正在回复…'
+            : event.assistantMessageEvent.type === 'toolcall_start'
+              ? '正在准备工具调用…'
+              : undefined;
+        this.scheduleFlush(nextActivity);
         return;
+      }
       case 'message_end':
+        this.cancelFlush();
         this.transcript.message(event.message);
         if (event.message.role === 'user') {
           this.set({
@@ -530,27 +723,51 @@ export class Chat {
           this.set({items: this.transcript.snapshot()});
         }
         return;
-      case 'tool_execution_start':
+      case 'tool_execution_start': {
+        this.cancelFlush();
         this.transcript.tool(event.toolCallId, {name: event.toolName, args: event.args, status: 'running'});
-        this.activity('正在运行 ' + oneLine(event.toolName) + '…');
-        break;
+        const nextActivity = '正在运行 ' + oneLine(event.toolName) + '…';
+        this.set({
+          items: this.transcript.snapshot(),
+          ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
+        });
+        return;
+      }
       case 'tool_execution_update':
         this.transcript.tool(event.toolCallId, {name: event.toolName, status: 'running', output: contentText(event.partialResult?.content)});
-        break;
-      case 'tool_execution_end':
+        this.scheduleFlush();
+        return;
+      case 'tool_execution_end': {
+        this.cancelFlush();
         this.transcript.tool(event.toolCallId, {
           name: event.toolName, status: event.isError ? 'failed' : 'done', output: contentText(event.result?.content), duration: event.durationMs,
         });
-        this.activity('正在整理工具结果…');
-        break;
+        const nextActivity = '正在整理工具结果…';
+        this.set({
+          items: this.transcript.snapshot(),
+          ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
+        });
+        return;
+      }
+      case 'bash_execution_update':
+        if (this.activeBashToolId && event.delta) {
+          this.activeBashOutput = (this.activeBashOutput + cleanText(event.delta)).slice(-MAX_BASH_STREAM_CHARS);
+          this.transcript.tool(this.activeBashToolId, {output: this.activeBashOutput});
+          this.scheduleFlush();
+        }
+        return;
       case 'compaction_start':
         clearTimeout(this.legacyTimer);
         this.activity('正在压缩上下文…');
         return;
       case 'compaction_end':
-        if (event.errorMessage) this.transcript.add('error', event.errorMessage);
+        this.cancelFlush();
+        if (event.errorMessage && !event.aborted) {
+          this.transcript.add('error', event.errorMessage);
+          this.set({items: this.transcript.snapshot()});
+        }
         void this.refresh();
-        break;
+        return;
       case 'auto_retry_start':
         clearTimeout(this.legacyTimer);
         this.activity('Pi 正在重试 · 第 ' + event.attempt + ' 次');
@@ -559,10 +776,12 @@ export class Chat {
         if (!this.nativeSettled && !event.success) this.legacyDone();
         return;
       case 'session_info_changed':
+        this.stateRefreshEpoch++;
         if (this.value.state) this.set({state: {...this.value.state, sessionName: event.name}});
         void this.refreshSessions();
         return;
       case 'thinking_level_changed':
+        this.stateRefreshEpoch++;
         if (this.value.state) this.set({state: {...this.value.state, thinkingLevel: event.level}});
         return;
       case 'extension_ui_request':
@@ -571,7 +790,6 @@ export class Chat {
       default:
         return;
     }
-    this.set({items: this.transcript.snapshot()});
   }
 
   private extension(event: RpcExtensionUIRequest): void {
@@ -588,7 +806,7 @@ export class Chat {
       case 'setStatus':
         if (event.statusText) this.statuses.set(event.statusKey, oneLine(event.statusText));
         else this.statuses.delete(event.statusKey);
-        this.activity([...this.statuses.values()].join('  ·  '));
+        this.activity(this.statusLine());
         break;
       case 'select':
       case 'confirm':
@@ -618,26 +836,44 @@ export class Chat {
 
   private settle(aborted: boolean): void {
     clearTimeout(this.legacyTimer);
+    this.cancelFlush();
+    this.workEpoch++;
+    this.stateRefreshEpoch++;
+    this.activeWork = undefined;
+    this.preflightStopRequested = false;
     this.transcript.finish(aborted);
-    this.set({
-      phase: 'ready',
-      activity: [...this.statuses.values()].join('  ·  '),
-      items: this.transcript.snapshot(),
-      pending: undefined,
-      queuedCount: 0, queue: undefined,
-      turnStartedAt: undefined,
-    });
-    if (aborted) this.notice('已停止');
+    const items = this.transcript.snapshot();
     const id = this.value.state?.sessionId;
     const active = this.value.sessions.find(session => session.id === id);
-    if (active) this.set({sessions: [{...active, modified: Date.now()}, ...this.value.sessions.filter(s => s !== active)]});
-    else void this.refreshSessions();
+    const messageCount = items.filter(item => item.kind === 'user' || item.kind === 'assistant').length;
+    const sessions = active
+      ? [{...active, modified: Date.now(), messages: Math.max(active.messages ?? 0, messageCount)}, ...this.value.sessions.filter(s => s !== active)]
+      : undefined;
+    this.set({
+      phase: 'ready',
+      activity: this.statusLine(),
+      items,
+      pending: undefined,
+      queuedCount: 0,
+      queue: undefined,
+      turnStartedAt: undefined,
+      ...(aborted ? {notice: {text: '已停止', error: false}} : {}),
+      ...(sessions ? {sessions} : {}),
+    });
+    if (!active) void this.refreshSessions();
     void this.refresh();
   }
 
   private offline(error: unknown): void {
     if (this.value.phase === 'offline' || this.disposed) return;
     clearTimeout(this.legacyTimer);
+    this.cancelFlush();
+    this.workEpoch++;
+    this.activeWork = undefined;
+    this.activeBashToolId = undefined;
+    this.activeBashOutput = '';
+    this.promptPreflight = false;
+    this.preflightStopRequested = false;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
     this.dialogs.length = 0;
@@ -645,8 +881,56 @@ export class Chat {
     this.transcript.add('error', errorText(error));
     this.set({
       phase: 'offline', activity: '', dialog: undefined,
-      items: this.transcript.snapshot(), pending: undefined, queuedCount: 0, turnStartedAt: undefined,
+      items: this.transcript.snapshot(), pending: undefined, queue: undefined, queuedCount: 0, turnStartedAt: undefined,
     });
+  }
+
+  private restoreQueuedDraft(lines: readonly string[]): void {
+    const texts: string[] = [];
+    const files: Attachment[] = [];
+    for (const line of lines) {
+      try {
+        const recovered = recoverPrompt(line);
+        if (recovered.text) texts.push(recovered.text);
+        files.push(...recovered.files);
+      } catch {
+        const fallback = userText(line);
+        if (fallback) texts.push(fallback);
+      }
+    }
+    const text = texts.join('\n\n');
+    if (text || files.length) this.setDraft(text, 'prepend', files.length ? files : undefined);
+  }
+
+  private scheduleFlush(activity?: string): void {
+    if (activity !== undefined && this.value.phase !== 'stopping') {
+      this.pendingActivity = activity;
+    }
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => this.flushTranscript(), FLUSH_INTERVAL_MS);
+    this.flushTimer.unref?.();
+  }
+
+  private flushTranscript(): void {
+    this.flushTimer = undefined;
+    const nextActivity = this.pendingActivity;
+    this.pendingActivity = undefined;
+    if (this.disposed) return;
+    const patch: Partial<Snapshot> = {items: this.transcript.snapshot()};
+    if (nextActivity !== undefined && this.value.phase !== 'stopping' && this.value.activity !== nextActivity) {
+      patch.activity = nextActivity;
+    }
+    this.set(patch);
+  }
+
+  private cancelFlush(): void {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.pendingActivity = undefined;
+  }
+
+  private statusLine(): string {
+    return [...this.statuses.values()].join('  ·  ');
   }
 
   private setDraft(text: string, mode: DraftUpdate['mode'], files?: Attachment[]): void {
@@ -654,7 +938,7 @@ export class Chat {
   }
 
   private activity(text: string): void {
-    if (this.value.phase !== 'stopping') this.set({activity: text});
+    if (this.value.phase !== 'stopping' && this.value.activity !== text) this.set({activity: text});
   }
 
   private notice(text: string, error = false): void {

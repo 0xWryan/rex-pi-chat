@@ -1,13 +1,16 @@
 import {Box, Text} from 'ink';
+import {memo} from 'react';
 
 import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
 import {Icon, type IconName} from './icons.js';
-import {HitBox, type Point} from './pointer.js';
+import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {cellWindow, clip, widthOf, wrap} from './text.js';
 import {Action, Between, color, Cut, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
+
+const IS_REX = Boolean(rexContext());
 
 export type Choice = {label: string; icon?: IconName; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
 export type ChoicePanel = {
@@ -35,11 +38,11 @@ export type SlashItem = {
   fromPi?: boolean;
 };
 
-export function composerTriggerLayout(width: number, model: string, thinking: string, branch?: GitHead, git?: GitStatus) {
+export function composerTriggerLayout(width: number, model: string, thinking: string, branch?: GitHead, git?: GitStatus, isRex = IS_REX) {
   const compact = width < 58;
   const gap = compact ? 1 : width < 72 ? 2 : 3;
   // Rex ships the Nerd Fonts oct-paperclip. Keep Unicode for other terminals.
-  const paperclip = rexContext() ? '\uf4fb' : '📎';
+  const paperclip = isRex ? '\uf4fb' : '📎';
   const choose = (label: string) => label + (compact ? '' : ' ▾');
   const branchLabel = branch && width >= 40
     ? choose(clip((branch.detached ? 'HEAD ' : '') + branch.name, Math.min(18, Math.floor(width / 5))) + (git?.dirty ? '*' : ''))
@@ -55,9 +58,9 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
   return {paperclip, modelLabel, levelLabel, branchLabel, levelOffset, branchOffset, modelOffset, gap};
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   layout, value, view, branch, git, model, thinking, busy, ready, offline, focused = true, context,
-  onEdit, onAdd, onBranch, onModel, onThinking, onContext, onSend, onStop, filenames = [], onManage,
+  triggers, onEdit, onAdd, onBranch, onModel, onThinking, onContext, onSend, onStop, filenames = [], onManage,
 }: {
   layout: Layout;
   value: string;
@@ -71,6 +74,8 @@ export function Composer({
   offline?: boolean;
   focused?: boolean;
   context?: ContextGauge;
+  triggers?: ReturnType<typeof composerTriggerLayout>;
+  theme?: typeof color;
   onEdit: (point: Point) => void;
   onAdd: () => void;
   filenames?: string[];
@@ -85,7 +90,7 @@ export function Composer({
   const width = layout.lane;
   const inner = width - 2;
   const textWidth = Math.max(4, inner - 4);
-  const {paperclip, modelLabel, levelLabel, branchLabel, gap} = composerTriggerLayout(width, model, thinking, branch, git);
+  const {paperclip, modelLabel, levelLabel, branchLabel, gap} = triggers ?? composerTriggerLayout(width, model, thinking, branch, git);
   const hasDraft = Boolean(value.trim() || filenames.length);
   const showSteer = busy && hasDraft;
   const canSend = busy || (ready && hasDraft);
@@ -141,7 +146,7 @@ export function Composer({
       />
     </Row>
   </Box>;
-}
+});
 
 export type SidebarLine = {group?: string; session?: Session; suffix?: string};
 
@@ -166,11 +171,12 @@ export function sidebarLines(sessions: Session[], activeId?: string, now = new D
   return lines;
 }
 
-export function Sidebar({
-  width, height, topPad, lines, activeId, offset, ready, onNew, onSelect, onCollapse, onSearch, onActions, onArchive,
+export const Sidebar = memo(function Sidebar({
+  width, height, topPad, lines, activeId, offset, ready, isRex = IS_REX,
+  onNew, onSelect, onCollapse, onSearch, onActions, onArchive,
 }: {
   width: number; height: number; topPad: number; lines: SidebarLine[];
-  activeId?: string; offset: number; ready: boolean;
+  activeId?: string; offset: number; ready: boolean; isRex?: boolean; theme?: typeof color;
   onNew: () => void; onSelect: (session: Session) => void; onCollapse: () => void;
   onSearch: () => void; onActions: () => void; onArchive: () => void;
 }) {
@@ -178,7 +184,7 @@ export function Sidebar({
   const available = Math.max(1, height - topPad - 5);
   const start = Math.max(0, Math.min(offset, lines.length - available));
   const slice = lines.slice(start, start + available);
-  return <Box width={width} height={height} flexDirection="column" backgroundColor={rexContext() ? undefined : color.sidebar} overflow="hidden">
+  return <Box width={width} height={height} flexDirection="column" backgroundColor={isRex ? undefined : color.sidebar} overflow="hidden">
     {topPad > 0 && <Row width={width}/>}
     <Row width={width} padding={1}>
       <Between left={<Action label="+ 新建会话" tone={ready ? color.text : color.muted} onPress={onNew}/>}
@@ -213,38 +219,41 @@ export function Sidebar({
     </Row>
     <Row width={width}/>
   </Box>;
-}
+});
 
 export function slashBounds(layout: Layout, count: number) {
   const height = Math.min(count, Math.max(1, Math.min(7, layout.formY - 3))) + 2;
   return {x: layout.laneLeft, y: Math.max(0, layout.formY - height), width: Math.min(layout.lane, 58), height};
 }
 
-export function SlashPopup({
+export const SlashPopup = memo(function SlashPopup({
   layout, items, selected, onChoose,
 }: {
   layout: Layout;
   items: SlashItem[];
   selected: number;
+  theme?: typeof color;
   onChoose: (index: number) => void;
 }) {
   if (!items.length) return null;
+  const safeSelected = Math.max(0, Math.min(selected, items.length - 1));
   const {width, height, y: top} = slashBounds(layout, items.length);
   const visible = height - 2;
-  const first = Math.max(0, Math.min(selected - Math.floor(visible / 2), items.length - visible));
+  const first = Math.max(0, Math.min(safeSelected - Math.floor(visible / 2), items.length - visible));
   const slice = items.slice(first, first + visible);
   const inner = width - 2;
   const bodyWidth = inner - 2;
   const cmdCol = Math.min(18, Math.max(10, ...slice.map(item => widthOf(item.command) + 2)));
-  return <Box position="absolute" left={layout.laneLeft} top={top} width={width} height={height}
+  return <HitBox scope="main" layer={LAYER.popup} onPress={() => { /* Keep clicks within popup. */ }}
+    position="absolute" left={layout.laneLeft} top={top} width={width} height={height}
     flexDirection="column" backgroundColor={color.surface}
     borderStyle="round" borderColor={color.borderActive} borderBackgroundColor={color.surface}>
     {slice.map((item, idx) => {
       const actual = first + idx;
-      const active = actual === selected;
+      const active = actual === safeSelected;
       const badge = item.badge ?? '';
       const descWidth = Math.max(4, bodyWidth - cmdCol - widthOf(badge) - (badge ? 2 : 0));
-      return <HitBox key={item.command} scope="main" onPress={() => onChoose(actual)}
+      return <HitBox key={item.command} scope="main" layer={LAYER.popup} onPress={() => onChoose(actual)}
         width={inner} height={1} paddingX={1} backgroundColor={active ? color.selected : undefined}>
         <Between
           left={<Box>
@@ -255,8 +264,8 @@ export function SlashPopup({
         />
       </HitBox>;
     })}
-  </Box>;
-}
+  </HitBox>;
+});
 
 export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number) {
   const atComposer = panel.placement !== undefined;
@@ -267,8 +276,11 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
     : Math.min(layout.lane, alignRight ? 46 : atComposer ? 64 : 66);
   const padX = width >= 22 ? 2 : 1;
   const bodyWidth = width - 2 - padX * 2;
+  const maxHeight = atComposer ? Math.max(4, layout.formY) : layout.rows;
   const hasHeader = Boolean(panel.title && !panel.search && !compact);
-  const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, Math.min(2, layout.rows - 7)) : [];
+  const description = panel.description
+    ? wrap(panel.description, bodyWidth).slice(0, Math.max(0, Math.min(2, maxHeight - 7)))
+    : [];
   const stats = panel.metrics?.slice(0, Math.max(0, layout.formY - description.length - 8)) ?? [];
   const searchY = 1 + (hasHeader ? 1 : 0);
   const hasDivider = Boolean(panel.search || hasHeader);
@@ -282,16 +294,21 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
     + description.length + stats.length
     + (hasGroup ? 1 : 0);
   const hasFooter = Boolean(panel.readonly || panel.field);
-  const bottomPad = hasFooter || panel.reply ? 0 : 1;
-  const details = panel.reply?.lines.slice(0, Math.max(0, layout.rows - leading - 4)) ?? [];
+  const bottomPad = hasFooter || panel.reply || maxHeight <= leading + 2 ? 0 : 1;
+  const details = panel.reply?.lines.slice(0, Math.max(0, maxHeight - leading - 4)) ?? [];
   const footerRows = details.length ? details.length + 1 : hasFooter ? 1 : 0;
-  const available = Math.max(1, layout.rows - leading - bottomPad - footerRows - 1);
+  const available = Math.max(1, maxHeight - leading - bottomPad - footerRows - 1);
   const fieldRows = panel.field ? Math.min(panel.fieldRows ?? 1, available) : 0;
   const total = panel.options?.length ?? 0;
   const spaced = compact && total > 0 && total <= 5 && total * 2 - 1 <= available;
   const maxRows = panel.codeOffset !== undefined ? available : 9;
   const count = panel.field ? 0 : Math.min(total, spaced ? total : available, maxRows);
-  const first = Math.max(0, Math.min(selected - Math.floor(count / 2), total - count));
+  const scrollOnly = Boolean(panel.readonly && panel.codeOffset === undefined);
+  const maxSelect = scrollOnly ? Math.max(0, total - count) : Math.max(0, total - 1);
+  const clampedSelected = Math.max(0, Math.min(selected, maxSelect));
+  const first = scrollOnly
+    ? clampedSelected
+    : Math.max(0, Math.min(clampedSelected - Math.floor(count / 2), total - count));
   const listHeight = panel.field ? fieldRows : Math.max(1, spaced ? count * 2 - 1 : count);
   const height = leading + listHeight + bottomPad + footerRows + 1;
   const maxOffset = Math.max(0, layout.lane - width);
@@ -304,15 +321,19 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   return {
     width, padX, bodyWidth, height, x, y, leading, description, fieldRows, count, first,
     stats, details, searchY, hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced,
+    scrollOnly, maxSelect,
   };
 }
 
-export function DialogPanel({
-  panel, selected, metrics, onClose, onChoose, onSearch, onField,
+export const DialogPanel = memo(function DialogPanel({
+  panel, selected, metrics, fieldView, searchView, onClose, onChoose, onSearch, onField,
 }: {
   panel: ChoicePanel;
   selected: number;
   metrics: ReturnType<typeof measurePanel>;
+  fieldView?: ReturnType<typeof editorView>;
+  searchView?: ReturnType<typeof editorView>;
+  theme?: typeof color;
   onClose: () => void;
   onChoose: (index: number) => void;
   onSearch: (point: Point) => void;
@@ -320,11 +341,12 @@ export function DialogPanel({
 }) {
   const {
     width, padX, bodyWidth, description, fieldRows, count, first, x, y, height,
-    hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced,
+    hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced, maxSelect,
   } = metrics;
+  const safeSelected = Math.max(0, Math.min(selected, maxSelect));
   const inner = width - 2;
-  const field = panel.field ? editorView(panel.field, bodyWidth, fieldRows) : undefined;
-  const search = panel.search?.text ? editorView(panel.search, bodyWidth - 2, 1).rows[0] : undefined;
+  const field = fieldView ?? (panel.field ? editorView(panel.field, bodyWidth, fieldRows) : undefined);
+  const search = panel.search?.text ? (searchView ?? editorView(panel.search, bodyWidth - 2, 1)).rows[0] : undefined;
   const options = panel.options?.slice(first, first + count) ?? [];
   const hint = panel.codeOffset !== undefined ? '← → 横移  ↑ ↓ 滚动' : panel.readonly ? 'Esc 关闭' : 'Enter 确认 · Esc 取消';
   const hasDetailCol = !panel.readonly && options.some(o => Boolean(o.detail));
@@ -333,14 +355,14 @@ export function DialogPanel({
     ? Math.min(Math.floor((bodyWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
     : Math.max(4, bodyWidth - checkReserve);
 
-  return <HitBox scope="dialog" onPress={() => { /* Keep clicks within the panel. */ }} aria-role="menu"
+  return <HitBox scope="dialog" layer={LAYER.dialog} onPress={() => { /* Keep clicks within the panel. */ }} aria-role="menu"
     position="absolute" left={x} top={y} width={width} height={height} flexDirection="column" backgroundColor={color.surface}
     borderStyle="round" borderColor={color.borderActive} borderBackgroundColor={color.surface}>
     {hasHeader && <Row width={inner} padding={padX} background={color.surface}>
       <Between left={<Cut text={panel.title ?? ''} width={bodyWidth - 6} tone={color.text} bold/>}
-        right={<Action label="×" ariaLabel="关闭" scope="dialog" onPress={onClose} tone={color.muted} padding={1}/>}/>
+        right={<Action label="×" ariaLabel="关闭" scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted} padding={1}/>}/>
     </Row>}
-    {panel.search && <HitBox scope="dialog" onPress={onSearch} width={inner} height={1}
+    {panel.search && <HitBox scope="dialog" layer={LAYER.dialog} onPress={onSearch} width={inner} height={1}
       paddingX={padX} backgroundColor={color.surface} aria-role="textbox" aria-label={panel.placeholder ?? '搜索'}>
       <Text color={color.muted}>⌕ </Text>
       <Cut text={search ?? panel.placeholder ?? '搜索…'} width={bodyWidth - 2}
@@ -359,7 +381,7 @@ export function DialogPanel({
     {hasGroup && <Row width={inner} padding={padX} background={color.surface}>
       <Cut text={panel.groupLabel ?? ''} width={bodyWidth} tone={color.muted}/>
     </Row>}
-    {field && <HitBox scope="dialog" onPress={onField} width={inner} height={fieldRows}
+    {field && <HitBox scope="dialog" layer={LAYER.dialog} onPress={onField} width={inner} height={fieldRows}
       paddingX={padX} flexDirection="column" backgroundColor={color.surfaceAlt} aria-role="textbox">
       {Array.from({length: fieldRows}, (_, index) => <Row width={bodyWidth} key={index} background={color.surfaceAlt}>
         <Cut text={field.rows[index] || (index === 0 && !panel.field?.text ? panel.placeholder ?? '输入…' : '')}
@@ -367,12 +389,12 @@ export function DialogPanel({
       </Row>)}
     </HitBox>}
     {options.map((option, index) => {
-      const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === selected;
+      const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === safeSelected;
       const rowBg = hovered ? color.selected : color.surface;
       const detailBudget = panel.readonly ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
       const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
       return <Box key={index} flexDirection="column">
-        <HitBox scope="dialog" onPress={option.action ? () => onChoose(first + index) : undefined}
+        <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action ? () => onChoose(first + index) : undefined}
           width={inner} height={1} paddingX={padX} backgroundColor={rowBg}
           aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
           <Between
@@ -410,4 +432,4 @@ export function DialogPanel({
         right={count < (panel.options?.length ?? 0) && <Text color={color.muted}>{first + 1}–{first + count}</Text>}/>
     </Row>}
   </HitBox>;
-}
+});

@@ -24,9 +24,11 @@ export async function openWorkspace(context: RexContext, run: WorkspaceCommand =
     if (typeof size?.owner === 'string') client = size.owner;
   }
   if (!client) {
-    const target = context.block ?? context.session;
-    if (!target) throw new Error('当前终端未连接到 Rex 工作区。');
-    const data = JSON.parse(await run(['client', 'ls', '-s', target, '--json'])) as {clients?: Client[]};
+    if (!context.session && !context.block) throw new Error('当前终端未连接到 Rex 工作区。');
+    const lsArgs = context.session
+      ? ['client', 'ls', '-s', context.session, '--json']
+      : ['client', 'ls', '--json'];
+    const data = JSON.parse(await run(lsArgs)) as {clients?: Client[]};
     const apps = data.clients?.filter(item => item.info?.kind === 'app' && item.client_id) ?? [];
     if (apps.length === 1) client = apps[0]?.client_id;
   }
@@ -52,7 +54,7 @@ export async function openInRex(
   targetPath: string,
   run: WorkspaceCommand = rex,
 ): Promise<void> {
-  const args = ['open', targetPath];
+  const args = targetPath.startsWith('-') ? ['open', '--', targetPath] : ['open', targetPath];
   if (context.client) args.unshift('-C', context.client);
   await run(args);
 }

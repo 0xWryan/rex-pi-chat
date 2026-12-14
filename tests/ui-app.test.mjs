@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+
+import {Box, renderToString} from 'ink';
+import {createElement} from 'react';
+
+import {
+  BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, clampDragPoint, HELP_CHOICES, isBuiltinOrBash,
+  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, setBounded, setBoundedMap,
+} from '../dist/app-helpers.js';
+import {draft} from '../dist/editor.js';
+import {DialogPanel, measurePanel, SlashPopup, slashBounds} from '../dist/panels.js';
+import {LAYER, Pointer} from '../dist/pointer.js';
+import {findMatches, lineSelection, range} from '../dist/selection.js';
+import {readLocal} from '../dist/sessions.js';
+import {ActivityLine, Spinner} from '../dist/spinner.js';
+import {cleanText, widthOf} from '../dist/text.js';
+import {applyScheme} from '../dist/theme.js';
+import {writeLocalAsync} from '../dist/use-drafts.js';
+import {chatRows, emptyStateRows, layoutFor, TranscriptRow} from '../dist/views.js';
+
+const mockNode = (left, top, width, height, parentNode) => ({
+  parentNode,
+  yogaNode: {
+    getComputedLeft: () => left,
+    getComputedTop: () => top,
+    getComputedWidth: () => width,
+    getComputedHeight: () => height,
+    getComputedBorder: () => 0,
+  },
+});
+
+test('Pointer prioritizes higher layer over smaller underlying hit target and supports minLayer', () => {
+  const pointer = new Pointer();
+  const hits = [];
+  // Underlying small transcript button (e.g. Copy icon, area 4) on default layer 0
+  const smallBtn = mockNode(12, 10, 4, 1);
+  // Wide SlashPopup item (area 56) overlapping the small button on LAYER.popup
+  const popupItem = mockNode(8, 10, 56, 1);
+  // Popup outer container (area 58*6) on LAYER.popup
+  const popupBox = mockNode(7, 8, 58, 6);
+
+  pointer.add(smallBtn, {scope: 'main', layer: LAYER.main, press: () => hits.push('smallBtn')});
+  pointer.add(popupBox, {scope: 'main', layer: LAYER.popup, press: () => hits.push('popupBox')});
+  pointer.add(popupItem, {scope: 'main', layer: LAYER.popup, press: () => hits.push('popupItem')});
+
+  // Click over smallBtn inside popupItem: popupItem (layer 10) beats smallBtn (layer 0) despite larger area!
+  assert.equal(pointer.press({x: 13, y: 10}, 'main'), true);
+  assert.deepEqual(hits, ['popupItem']);
+
+  // Click on popup border (inside popupBox, outside popupItem): hits popupBox, not underlying layer 0
+  assert.equal(pointer.press({x: 7, y: 8}, 'main', LAYER.popup), true);
+  assert.deepEqual(hits, ['popupItem', 'popupBox']);
+
+  // Click outside popup with minLayer = LAYER.popup: misses (allowing outside click to dismiss popup)
+  assert.equal(pointer.press({x: 2, y: 2}, 'main', LAYER.popup), false);
+  assert.deepEqual(hits, ['popupItem', 'popupBox']);
+});
+
+test('findMatches does not concatenate unrelated tool/thinking/table/notice lines and clips truncated headers', () => {
+  const items = [
+    {kind: 'tool', id: 't1', name: 'read', args: {path: 'foo.ts'}, status: 'done', output: 'const bar\nbaz'},
+    {kind: 'assistant', id: 'a1', text: '| col1 | col2 |\n| --- | --- |\n| alpha | beta |\n| gamma | delta |'},
+    {kind: 'notice', id: 'n1', text: 'first line\nsecond line'},
+  ];
+  const rows = chatRows(items, 44, new Set(['steps:t1', 't1']));
+
+  // Separate tool output lines must NOT match across newline boundary
+  assert.equal(findMatches(rows, 44, 'barbaz').length, 0);
+  assert.equal(findMatches(rows, 44, 'ts输出').length, 0);
+  // Separate table rows must NOT match across row boundary
+  assert.equal(findMatches(rows, 44, 'betagamma').length, 0);
+  // Separate notice lines must NOT match across newline boundary
+  assert.equal(findMatches(rows, 44, 'linesecond').length, 0);
+  // Real matches still work cleanly
+  assert.equal(findMatches(rows, 44, 'const bar').length, 1);
+  assert.equal(findMatches(rows, 44, 'gamma').length, 1);
+
+  // Truncated long tool title must NOT produce phantom unhighlighted matches in clipped tail
+  const longCmd = 'echo ' + 'a'.repeat(80) + 'HIDDEN_TAIL_TOKEN';
+  const truncatedRows = chatRows(
+    [{kind: 'tool', id: 'local-bash-1', name: 'bash', args: {command: longCmd}, status: 'done', output: ''}],
+    40,
+    new Set(),
+  );
+  assert.equal(findMatches(truncatedRows, 40, 'HIDDEN_TAIL_TOKEN').length, 0);
+  const headHits = findMatches(truncatedRows, 40, 'echo');
+  assert.equal(headHits.length, 1);
+  assert.ok(lineSelection(truncatedRows[headHits[0].start.y], headHits[0].start.y, 40, headHits[0]));
+});
+
+test('measurePanel clamps composer-anchored popovers to layout.formY on short terminals', () => {
+  const options = Array.from({length: 20}, (_, i) => ({label: `Model ${i}`, detail: `provider/m-${i}`}));
+  const modelPanel = {
+    title: '选择模型',
+    search: draft(''),
+    placeholder: '搜索模型…',
+    placement: 'composer',
+    options,
+  };
+  for (const rows of [10, 12, 16, 18, 24, 30]) {
+    const layout = layoutFor(80, rows, 1);
+    const metrics = measurePanel(layout, modelPanel, 0);
+    assert.ok(metrics.y >= 0, `rows=${rows}: y=${metrics.y}`);
+    assert.ok(metrics.y + metrics.height <= layout.formY,
+      `rows=${rows}: popover bottom (${metrics.y + metrics.height}) must not exceed formY (${layout.formY})`);
+  }
+});
+
+test('measurePanel removes scroll dead zone for readonly /help modal and clamps out-of-bounds selection', () => {
+  const layout = layoutFor(90, 30, 1);
+  const helpPanel = {
+    title: '快捷键与用量',
+    readonly: true,
+    options: HELP_CHOICES,
+  };
+  const m0 = measurePanel(layout, helpPanel, 0);
+  const m1 = measurePanel(layout, helpPanel, 1);
+  const mMax = measurePanel(layout, helpPanel, 999);
+  assert.equal(m0.scrollOnly, true);
+  assert.equal(m0.first, 0);
+  // Single Down press scrolls immediately (no 4-press dead zone!)
+  assert.equal(m1.first, 1);
+  assert.equal(mMax.first, HELP_CHOICES.length - m0.count);
+  assert.equal(mMax.maxSelect, HELP_CHOICES.length - m0.count);
+
+  // Interactive picker clamps out-of-bounds selection (e.g. type-ahead while async list shrinks)
+  const shrunkPanel = {
+    title: '选择模型',
+    search: draft('claude'),
+    options: [{label: 'Claude 4'}, {label: 'Claude 3.7'}],
+  };
+  const mOob = measurePanel(layout, shrunkPanel, 25);
+  assert.equal(mOob.maxSelect, 1);
+  assert.equal(mOob.first, 0);
+  const rendered = cleanText(renderToString(createElement(Box, {width: 90, height: 28},
+    createElement(DialogPanel, {
+      panel: shrunkPanel, selected: 25, metrics: mOob,
+      onClose: () => {}, onChoose: () => {}, onSearch: () => {}, onField: () => {},
+    }),
+  ), {columns: 90}));
+  assert.match(rendered, /Claude 3\.7/);
+});
+
+test('SlashPopup renders safely with out-of-bounds selection and respects slashBounds', () => {
+  const layout = layoutFor(80, 24, 1);
+  const items = [
+    {command: '/help', description: '查看快捷键'},
+    {command: '/model', description: '切换模型', badge: 'UI'},
+  ];
+  const bounds = slashBounds(layout, items.length);
+  assert.equal(bounds.y + bounds.height, layout.formY);
+  const out = cleanText(renderToString(createElement(Box, {width: 80, height: 24},
+    createElement(SlashPopup, {layout, items, selected: 99, onChoose: () => {}}),
+  ), {columns: 80}));
+  assert.match(out, /\/help/);
+  assert.match(out, /\/model/);
+});
+
+test('views.tsx caches items independently of unrelated expanded IDs, caps diff lines, and fixes argumentsVisible', () => {
+  // 1. Diff capping at 80 lines + truncation notice
+  const oldText = Array.from({length: 60}, (_, i) => `old line ${i}`).join('\n');
+  const newText = Array.from({length: 60}, (_, i) => `new line ${i}`).join('\n');
+  const editItem = {kind: 'tool', id: 'edit-big', name: 'edit', args: {path: 'a.ts', oldText, newText}, status: 'done', output: ''};
+  const diffRows = chatRows([editItem], 60, new Set(['steps:edit-big', 'edit-big']));
+  assert.ok(diffRows.some(r => r.text.includes('已省略其余 40 行变更')));
+  assert.ok(!diffRows.some(r => r.text.includes('+ new line 59')));
+
+  // 2. argumentsVisible width check uses width - 7 - widthOf(status.text)
+  const width = 40;
+  // label "命令  " is 6 cells; status "✓ 完成" is 6 cells -> visible budget = 40 - 7 - 6 = 27 -> cmd width 22 overflows by 1 cell
+  const exactOverflowCmd = 'x'.repeat(22);
+  const toolItem = {kind: 'tool', id: 'local-bash-ovf', name: 'bash', args: {command: exactOverflowCmd}, status: 'done', output: 'ok'};
+  const expandedTool = chatRows([toolItem], width, new Set(['local-bash-ovf']));
+  assert.ok(expandedTool.some(r => r.text === '参数'), 'Truncated argument must show 参数 section on expand');
+
+  // 3. Markdown cache stays valid when unrelated tool expansion changes
+  const assistant = {kind: 'assistant', id: 'msg-1', text: 'Hello **world**'};
+  const r1 = chatRows([assistant], 60, new Set());
+  const r2 = chatRows([assistant], 60, new Set(['unrelated-tool']));
+  assert.deepEqual(r1, r2);
+
+  // 4. Empty state and Spinner / ActivityLine leaf rendering
+  assert.equal(emptyStateRows(60, 4).length, 0);
+  assert.ok(emptyStateRows(60, 12).some(r => r.text.includes('今天想做点什么')));
+  assert.equal(cleanText(renderToString(createElement(Spinner, {prefix: ' ', suffix: '!', active: false}), {columns: 20})), ' ⠋!');
+  const act = cleanText(renderToString(createElement(ActivityLine, {text: '等待 Pi…', width: 30, animating: true}), {columns: 30}));
+  assert.match(act, /⠋ 等待 Pi…/);
+
+  // 5. Running tool sets spinStatus and running step sets spinMarker
+  const runningTool = {kind: 'tool', id: 'local-bash-run', name: 'bash', args: {command: 'sleep 1'}, status: 'running', output: ''};
+  const runRows = chatRows([runningTool], 60, new Set());
+  assert.equal(runRows[0].spinStatus, true);
+  const renderedRun = cleanText(renderToString(createElement(TranscriptRow, {width: 60, row: runRows[0]}), {columns: 60}));
+  assert.match(renderedRun, /⠋ 运行中/);
+  const stepTool = {kind: 'tool', id: 'step-run', name: 'read', args: {path: 'src/app.tsx'}, status: 'running', output: ''};
+  const stepRows = chatRows([stepTool], 60, new Set());
+  assert.equal(stepRows[0].spinMarker, true);
+  const renderedStep = cleanText(renderToString(createElement(TranscriptRow, {width: 60, row: stepRows[0]}), {columns: 60}));
+  assert.match(renderedStep, /^ ⠋ 正在读取 src\/app\.tsx/);
+});
+
+test('app-helpers: builtin/bash detection, busy-safe commands, drag clamping, offset normalization, and LRU caps', () => {
+  // Builtin vs Pi dynamic commands with attachments
+  assert.equal(isBuiltinOrBash('/help'), true);
+  assert.equal(isBuiltinOrBash('/HELP'), true);
+  assert.equal(isBuiltinOrBash('/Model foo'), true);
+  assert.equal(isBuiltinOrBash('!ls -la'), true);
+  assert.equal(isBuiltinOrBash('!!pwd'), true);
+  assert.equal(isBuiltinOrBash('/review check this image'), false);
+  assert.equal(isBuiltinOrBash('normal prompt'), false);
+
+  assert.ok(BUILTIN_COMMANDS.has('/help'));
+  assert.ok(BUSY_SAFE_COMMANDS.has('/help'));
+  assert.ok(!BUSY_SAFE_COMMANDS.has('/new'));
+  assert.ok(!BUSY_SAFE_COMMANDS.has('/model'));
+
+  // Drag clamping to visible viewport rows
+  const layout = layoutFor(80, 24, 1);
+  const above = clampDragPoint(layout.laneLeft + 5, 0, layout, 10);
+  assert.equal(above.y, 10);
+  const below = clampDragPoint(layout.laneLeft + 5, 23, layout, 10);
+  assert.equal(below.y, 10 + layout.chatRows - 1);
+
+  // Offset normalization keeps auto-follow engaged at bottom
+  assert.equal(normalizeOffset(undefined, 20), undefined);
+  assert.equal(normalizeOffset(20, 20), undefined);
+  assert.equal(normalizeOffset(25, 20), undefined);
+  assert.equal(normalizeOffset(12, 20), 12);
+  assert.equal(normalizeOffset(-5, 20), 0);
+
+  // Bounded history & LRU map
+  const history = [];
+  for (let i = 0; i < 10; i++) pushBoundedHistory(history, `msg-${i}`, 5);
+  pushBoundedHistory(history, 'msg-9', 5); // dedupe consecutive
+  assert.deepEqual(history, ['msg-5', 'msg-6', 'msg-7', 'msg-8', 'msg-9']);
+
+  const map = new Map();
+  setBounded(map, 'a', 1, 2);
+  setBounded(map, 'b', 2, 2);
+  setBounded(map, 'a', 10, 2); // refresh 'a'
+  setBounded(map, 'c', 3, 2); // evicts 'b'
+  assert.deepEqual([...map.entries()], [['a', 10], ['c', 3]]);
+
+  const m2 = setBoundedMap(map, 'd', 4, 2);
+  assert.deepEqual([...m2.entries()], [['c', 3], ['d', 4]]);
+
+  // mergeAttachments respects mode and size limit
+  const f1 = {name: 'a.txt', size: 6, text: '123456'};
+  const f2 = {name: 'b.txt', size: 6, text: 'abcdef'};
+  assert.deepEqual(mergeAttachments([f1], [f2], 'replace', 20), {files: [f2], overflow: false});
+  assert.deepEqual(mergeAttachments([f1], [f2], 'prepend', 20), {files: [f2, f1], overflow: false});
+  assert.deepEqual(mergeAttachments([f1], [f2], 'append', 10), {files: [f1], overflow: true});
+
+  // migrateStreamExpansion preserves expanded live thinking block after finalization
+  const prev = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'stream-thinking', text: 'hmm', streaming: true}];
+  const next = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'thinking-9', text: 'hmm'}];
+  const migrated = migrateStreamExpansion(new Set(['steps:stream-thinking', 'stream-thinking']), prev, next);
+  assert.ok(migrated);
+  assert.ok(migrated.has('steps:thinking-9'));
+  assert.ok(migrated.has('thinking-9'));
+  assert.ok(!migrated.has('stream-thinking'));
+
+  // Help choices include Ctrl+L and Ctrl+C
+  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+L')));
+  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+C')));
+});
+
+test('writeLocalAsync persists, serializes, and clears drafts without blocking', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-ui-drafts-'));
+  const oldDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = root;
+  t.after(async () => {
+    if (oldDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldDir;
+    await rm(root, {recursive: true, force: true});
+  });
+
+  // Fire overlapping async writes for same key: final write must win
+  const [ok1, ok2] = await Promise.all([
+    writeLocalAsync('draft:test:1', 'first'),
+    writeLocalAsync('draft:test:1', 'second'),
+  ]);
+  assert.equal(ok1, true);
+  assert.equal(ok2, true);
+  assert.equal(readLocal('draft:test:1'), 'second');
+
+  assert.equal(await writeLocalAsync('draft:test:1', ''), true);
+  assert.equal(readLocal('draft:test:1'), '');
+});
+
+test('applyScheme switches theme cleanly for cached non-assistant rows too', t => {
+  t.after(() => applyScheme('dark'));
+  const items = [
+    {kind: 'notice', id: 'n-theme', text: 'notice text'},
+    {kind: 'error', id: 'e-theme', text: 'boom'},
+    {kind: 'tool', id: 't-theme', name: 'bash', args: {command: 'ls'}, status: 'done', output: 'a.ts'},
+  ];
+  const expanded = new Set(['steps:t-theme', 't-theme', 'e-theme']);
+  const darkRows = chatRows(items, 60, expanded);
+  applyScheme('light');
+  const lightRows = chatRows(items, 60, expanded);
+  assert.notEqual(darkRows[0].surface, lightRows[0].surface);
+  assert.equal(widthOf(cleanText(lightRows[0].text)), widthOf(cleanText(darkRows[0].text)));
+});

@@ -1,6 +1,6 @@
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {mkdir, readdir, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 
@@ -10,11 +10,41 @@ import {contentText, oneLine, promptTitle, userText} from './text.js';
 export type PiMessage = Data<'get_messages'>['messages'][number];
 export type Session = {id: string; path: string; title: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; preview?: string};
 
-const agentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent');
+function expandHome(path: string): string {
+  if (path === '~') return homedir();
+  if (path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'))) {
+    return join(homedir(), path.slice(2));
+  }
+  return path;
+}
+
+const agentDir = () => {
+  const raw = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (!raw) return join(homedir(), '.pi', 'agent');
+  return resolve(expandHome(raw));
+};
 const archiveDir = () => join(agentDir(), 'pi-chat', 'archive');
 const marker = (id: string) => createHash('sha256').update(id).digest('hex');
 
 const pinDir = () => join(agentDir(), 'pi-chat', 'pins');
+
+let asyncTempSeq = 0;
+const localWriteEpochs = new Map<string, number>();
+const localWriteQueues = new Map<string, Promise<unknown>>();
+
+function bumpLocalEpoch(file: string): number {
+  const next = (localWriteEpochs.get(file) ?? 0) + 1;
+  if (localWriteEpochs.size >= 512 && !localWriteEpochs.has(file)) {
+    for (const key of localWriteEpochs.keys()) {
+      if (!localWriteQueues.has(key)) {
+        localWriteEpochs.delete(key);
+        break;
+      }
+    }
+  }
+  localWriteEpochs.set(file, next);
+  return next;
+}
 
 export async function pinSession(id: string, pinned: boolean): Promise<void> {
   const file = join(pinDir(), marker(id));
@@ -34,16 +64,55 @@ export function readLocal(key: string): string {
 
 export function writeLocal(key: string, value: string): boolean {
   const file = localFile(key);
+  bumpLocalEpoch(file);
+  const tmp = file + '.' + process.pid;
   try {
     if (!value) rmSync(file, {force: true});
     else {
       mkdirSync(dirname(file), {recursive: true, mode: 0o700});
-      const tmp = file + '.' + process.pid;
       writeFileSync(tmp, value, {mode: 0o600});
       renameSync(tmp, file);
     }
     return true;
-  } catch { return false; }
+  } catch {
+    try { rmSync(tmp, {force: true}); } catch { /* ignore */ }
+    return false;
+  }
+}
+
+export function writeLocalAsync(key: string, value: string): Promise<boolean> {
+  const file = localFile(key);
+  const epoch = bumpLocalEpoch(file);
+  const prev = localWriteQueues.get(file) ?? Promise.resolve();
+  const run = async (): Promise<boolean> => {
+    if (localWriteEpochs.get(file) !== epoch) return true;
+    const tmp = file + '.' + process.pid + '.' + (++asyncTempSeq);
+    try {
+      if (!value) {
+        if (localWriteEpochs.get(file) !== epoch) return true;
+        await rm(file, {force: true});
+      } else {
+        await mkdir(dirname(file), {recursive: true, mode: 0o700});
+        if (localWriteEpochs.get(file) !== epoch) return true;
+        await writeFile(tmp, value, {mode: 0o600});
+        if (localWriteEpochs.get(file) !== epoch) {
+          await rm(tmp, {force: true}).catch(() => undefined);
+          return true;
+        }
+        await rename(tmp, file);
+      }
+      return true;
+    } catch {
+      await rm(tmp, {force: true}).catch(() => undefined);
+      return false;
+    }
+  };
+  const task = prev.then(run, run);
+  const tracked = task.finally(() => {
+    if (localWriteQueues.get(file) === tracked) localWriteQueues.delete(file);
+  });
+  localWriteQueues.set(file, tracked);
+  return task;
 }
 
 // Pi remains the owner of session files. Archiving only changes this client's index.
@@ -91,9 +160,12 @@ export function activeMessages(history: Data<'get_entries'>): PiMessage[] {
 function records(source: string): Array<Record<string, unknown>> {
   const entries: Array<Record<string, unknown>> = [];
   for (const line of source.split('\n')) {
+    if (!line.trim()) continue;
     try {
       const record: unknown = JSON.parse(line);
-      if (record && typeof record === 'object') entries.push(record as Record<string, unknown>);
+      if (record && typeof record === 'object' && !Array.isArray(record)) {
+        entries.push(record as Record<string, unknown>);
+      }
     } catch {
       // The last entry can be incomplete while Pi is appending to it.
     }
@@ -101,16 +173,51 @@ function records(source: string): Array<Record<string, unknown>> {
   return entries;
 }
 
+function sliceChars(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  const code = value.charCodeAt(maxUnits - 1);
+  return value.slice(0, code >= 0xd800 && code <= 0xdbff ? maxUnits - 1 : maxUnits);
+}
+
+function activeRawEntries(entries: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+  if (!entries.length || !entries.every(entry => typeof entry.id === 'string')) return entries;
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) byId.set(entry.id as string, entry);
+  const active: Array<Record<string, unknown>> = [];
+  let id: unknown = entries[entries.length - 1]!.id;
+  while (typeof id === 'string' && id) {
+    const entry = byId.get(id);
+    if (!entry) break;
+    byId.delete(id);
+    active.push(entry);
+    id = entry.parentId;
+  }
+  return active.reverse();
+}
+
 // Only scan conversation text on demand. Keep images, tools and hidden thinking out of search.
 export async function searchHistory(sessions: Session[], query: string, signal: AbortSignal): Promise<Set<string>> {
   const hits = new Set<string>();
   const needle = query.trim().toLowerCase();
   if (!needle) return hits;
+  const canPrefilter = !/["\\\n\r\t]/.test(needle);
   for (const session of sessions) {
     if (signal.aborted) break;
     if (!session.path) continue;
     const source = await readFile(session.path, {encoding: 'utf8', signal}).catch(() => '');
-    for (const entry of records(source)) {
+    if (!source || signal.aborted) continue;
+    for (const line of source.split('\n')) {
+      if (signal.aborted) break;
+      if (!line || !line.includes('"message"')) continue;
+      if (canPrefilter && !line.includes('\\u') && !line.toLowerCase().includes(needle)) continue;
+      let entry: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(line);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        entry = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
       const msg = entry.message;
       if (entry.type !== 'message' || !msg || typeof msg !== 'object' || !('role' in msg) || !('content' in msg)) continue;
       const text = msg.role === 'user' ? userText(msg.content) : msg.role === 'assistant' ? contentText(msg.content) : '';
@@ -127,48 +234,127 @@ async function canonical(path: string): Promise<string> {
   return realpath(path).catch(() => resolve(path));
 }
 
+type CachedMeta = {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  ino: number;
+  valid: boolean;
+  id?: string;
+  cwd?: string;
+  canonicalCwd?: string;
+  title?: string;
+  preview?: string;
+  parent?: string;
+  messages?: number;
+};
+
+const sessionMetaCache = new Map<string, CachedMeta>();
+const MAX_CACHE_SIZE = 512;
+
+function cacheSet(path: string, value: CachedMeta): void {
+  if (sessionMetaCache.size >= MAX_CACHE_SIZE && !sessionMetaCache.has(path)) {
+    const oldest = sessionMetaCache.keys().next().value;
+    if (oldest !== undefined) sessionMetaCache.delete(oldest);
+  }
+  sessionMetaCache.set(path, value);
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({length: Math.min(limit, items.length)}, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx]!);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export async function listSessions(cwd: string, file?: string): Promise<Session[]> {
   const project = await canonical(cwd);
   const slug = project.replace(/^[/\\]+/, '').replace(/[/\\:]/g, '-');
   const agent = agentDir();
-  const pins = new Set(await readdir(pinDir()).catch(() => []));
-  const archived = new Set(await readdir(archiveDir()).catch(() => []));
-  const directory = file ? dirname(resolve(cwd, file)) : resolve(cwd, agent, 'sessions', '--' + slug + '--');
+  const [pinsList, archivedList] = await Promise.all([
+    readdir(pinDir()).catch(() => []),
+    readdir(archiveDir()).catch(() => []),
+  ]);
+  const pins = new Set(pinsList);
+  const archived = new Set(archivedList);
+  const directory = file ? dirname(resolve(cwd, file)) : join(agent, 'sessions', '--' + slug + '--');
   const files = await readdir(directory, {withFileTypes: true}).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const sessions: Session[] = [];
-  for (const item of files) {
-    if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
+  const candidates = files.filter(item => (item.isFile() || item.isSymbolicLink()) && item.name.endsWith('.jsonl'));
+  const parsed = await mapLimit(candidates, 8, async (item): Promise<Session | undefined> => {
     const path = join(directory, item.name);
-    const source = await readFile(path, 'utf8').catch(() => undefined);
-    if (!source) continue;
-    const [header, ...entries] = records(source);
-    if (header?.type !== 'session' || typeof header.id !== 'string') continue;
-    if (typeof header.cwd === 'string' && header.cwd !== project && await canonical(header.cwd) !== project) continue;
-    let title = '';
-    let first = '';
-    let preview = '';
-    let messages = 0;
-    for (const entry of entries) {
-      if (entry.type === 'session_info') title = typeof entry.name === 'string' ? oneLine(entry.name) : '';
-      if (entry.type === 'message') {
-        const message = entry.message;
-        if (message && typeof message === 'object' && 'role' in message) {
-          if (message.role === 'user' || message.role === 'assistant') messages++;
-          if (!preview && message.role === 'user' && 'content' in message) {
-            const line = promptTitle(userText(message.content));
-            if (!first) first = line;
-            else if (line !== first) preview = line.slice(0, 100);
+    const info = await stat(path).catch(() => undefined);
+    if (!info || !info.isFile()) return undefined;
+    let meta = sessionMetaCache.get(path);
+    if (!meta || meta.mtimeMs !== info.mtimeMs || meta.ctimeMs !== info.ctimeMs || meta.size !== info.size || meta.ino !== info.ino) {
+      const source = await readFile(path, 'utf8').catch(() => undefined);
+      if (!source) return undefined;
+      const [header, ...rawEntries] = records(source);
+      if (header?.type !== 'session' || typeof header.id !== 'string') {
+        cacheSet(path, {mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, valid: false});
+        return undefined;
+      }
+      const headerCwd = typeof header.cwd === 'string' ? header.cwd : undefined;
+      const canonicalCwd = headerCwd ? await canonical(headerCwd) : undefined;
+      const entries = activeRawEntries(rawEntries);
+      let title = '';
+      let first = '';
+      let preview = '';
+      let messages = 0;
+      for (const entry of entries) {
+        if (entry.type === 'session_info') title = typeof entry.name === 'string' ? oneLine(entry.name) : '';
+        if (entry.type === 'message') {
+          const message = entry.message;
+          if (message && typeof message === 'object' && 'role' in message) {
+            if (message.role === 'user' || message.role === 'assistant') messages++;
+            if (!preview && message.role === 'user' && 'content' in message) {
+              const line = promptTitle(userText(message.content));
+              if (!first) first = line;
+              else if (line !== first) preview = sliceChars(line, 100);
+            }
           }
         }
       }
+      const parentRaw = typeof header.parentSession === 'string' ? header.parentSession.trim() : '';
+      meta = {
+        mtimeMs: info.mtimeMs,
+        ctimeMs: info.ctimeMs,
+        size: info.size,
+        ino: info.ino,
+        valid: true,
+        id: header.id,
+        cwd: headerCwd,
+        canonicalCwd,
+        title: title || first || '新会话',
+        preview,
+        parent: parentRaw ? resolve(directory, parentRaw) : undefined,
+        messages,
+      };
+      cacheSet(path, meta);
     }
-    sessions.push({id: header.id, path, title: title || first || '新会话', preview,
-      parent: typeof header.parentSession === 'string' ? resolve(directory, header.parentSession) : undefined,
-      pinned: pins.has(marker(header.id)), archived: archived.has(marker(header.id)),
-      modified: (await stat(path).catch(() => undefined))?.mtimeMs ?? 0, messages});
-  }
+    if (!meta.valid || !meta.id) return undefined;
+    if (meta.cwd && meta.cwd !== project && meta.canonicalCwd !== project) return undefined;
+    const session: Session = {
+      id: meta.id,
+      path,
+      title: meta.title || '新会话',
+      preview: meta.preview || '',
+      parent: meta.parent,
+      pinned: pins.has(marker(meta.id)),
+      archived: archived.has(marker(meta.id)),
+      modified: info.mtimeMs,
+      messages: meta.messages ?? 0,
+    };
+    return session;
+  });
+  const sessions = parsed.filter((item): item is Session => item !== undefined);
   return sessions.sort((a, b) => b.modified - a.modified || b.path.localeCompare(a.path));
 }

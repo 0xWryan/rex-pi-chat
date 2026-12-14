@@ -12,11 +12,65 @@ export type ToolItem = {
 };
 export type Item = MessageItem | ThinkingItem | ToolItem;
 
+const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
+
+function capToolOutput(output: string): string {
+  if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
+  const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
+  return output.slice(0, MAX_TOOL_OUTPUT_CHARS) + `\n… (输出已截断，省略 ${omitted} 字符)`;
+}
+
+type StreamBuffer = {
+  parts: Map<number, string>;
+  endedWithCR: Map<number, boolean>;
+  dirty: boolean;
+  cached: string;
+};
+
+function makeStreamBuffer(): StreamBuffer {
+  return {parts: new Map(), endedWithCR: new Map(), dirty: false, cached: ''};
+}
+
+function clearStreamBuffer(buf: StreamBuffer): void {
+  buf.parts.clear();
+  buf.endedWithCR.clear();
+  buf.dirty = false;
+  buf.cached = '';
+}
+
+function appendDelta(buf: StreamBuffer, index: number, delta: string): void {
+  if (!delta) return;
+  let chunk = delta;
+  if (buf.endedWithCR.get(index) && chunk.startsWith('\n')) {
+    chunk = chunk.slice(1);
+  }
+  buf.endedWithCR.set(index, delta.endsWith('\r'));
+  const cleaned = cleanText(chunk);
+  if (cleaned) {
+    buf.parts.set(index, (buf.parts.get(index) ?? '') + cleaned);
+    buf.dirty = true;
+  }
+}
+
+function setFinalSegment(buf: StreamBuffer, index: number, content: string): void {
+  buf.endedWithCR.delete(index);
+  buf.parts.set(index, cleanText(content));
+  buf.dirty = true;
+}
+
+function readStreamBuffer(buf: StreamBuffer): string {
+  if (!buf.dirty) return buf.cached;
+  buf.cached = [...buf.parts.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n\n');
+  buf.dirty = false;
+  return buf.cached;
+}
+
 export class Transcript {
   private entries: Item[] = [];
   private tools = new Map<string, number>();
-  private partial = new Map<number, string>();
-  private partialThinking = new Map<number, string>();
+  private partial = makeStreamBuffer();
+  private partialThinking = makeStreamBuffer();
+  private partialTools = new Map<string, ToolItem>();
   private sequence = 0;
   private userTurns = 0;
   private lastUser = -1;
@@ -24,8 +78,9 @@ export class Transcript {
   reset(messages: PiMessage[]): void {
     this.entries = [];
     this.tools.clear();
-    this.partial.clear();
-    this.partialThinking.clear();
+    clearStreamBuffer(this.partial);
+    clearStreamBuffer(this.partialThinking);
+    this.partialTools.clear();
     this.userTurns = 0;
     this.lastUser = -1;
     for (const message of messages) this.message(message);
@@ -34,13 +89,16 @@ export class Transcript {
 
   snapshot(): Item[] {
     const out: Item[] = [...this.entries];
-    const liveThinking = this.liveText(this.partialThinking);
-    const liveText = this.liveText(this.partial);
+    const liveThinking = readStreamBuffer(this.partialThinking);
+    const liveText = readStreamBuffer(this.partial);
     if (liveThinking) {
-      out.push({kind: 'thinking', id: 'stream-thinking', text: liveThinking, streaming: !liveText});
+      out.push({kind: 'thinking', id: 'stream-thinking', text: liveThinking, streaming: !liveText && this.partialTools.size === 0});
     }
     if (liveText) {
       out.push({kind: 'assistant', id: 'stream', text: liveText});
+    }
+    for (const pending of this.partialTools.values()) {
+      if (!this.tools.has(pending.id)) out.push(pending);
     }
     return out;
   }
@@ -64,29 +122,68 @@ export class Transcript {
   update(event: Extract<PiEvent, {type: 'message_update'}>): void {
     const part = event.assistantMessageEvent;
     if (part.type === 'text_delta') {
-      this.partial.set(part.contentIndex, (this.partial.get(part.contentIndex) ?? '') + part.delta);
+      appendDelta(this.partial, part.contentIndex, part.delta);
     } else if (part.type === 'text_end') {
-      this.partial.set(part.contentIndex, part.content);
+      setFinalSegment(this.partial, part.contentIndex, part.content);
     } else if (part.type === 'thinking_delta') {
-      this.partialThinking.set(part.contentIndex, (this.partialThinking.get(part.contentIndex) ?? '') + part.delta);
+      appendDelta(this.partialThinking, part.contentIndex, part.delta);
     } else if (part.type === 'thinking_end') {
-      this.partialThinking.set(part.contentIndex, part.content);
-    } else if (part.type === 'toolcall_start' && 'id' in part && typeof part.id === 'string') {
-      const toolName = 'toolName' in part && typeof part.toolName === 'string' ? part.toolName : '工具';
-      this.tool(part.id, {name: toolName, status: 'waiting'});
+      setFinalSegment(this.partialThinking, part.contentIndex, part.content);
+    } else if (part.type === 'toolcall_start') {
+      const partialObj = 'partial' in part && part.partial && typeof part.partial === 'object'
+        ? part.partial as {content?: unknown}
+        : undefined;
+      const partialBlock = Array.isArray(partialObj?.content)
+        ? partialObj.content[part.contentIndex] as {type?: unknown; id?: unknown; name?: unknown; arguments?: unknown} | undefined
+        : undefined;
+      let id: string | undefined;
+      let name = '工具';
+      let args: unknown;
+      if (partialBlock && partialBlock.type === 'toolCall' && typeof partialBlock.id === 'string') {
+        id = partialBlock.id;
+        name = typeof partialBlock.name === 'string' && partialBlock.name ? partialBlock.name : '工具';
+        args = partialBlock.arguments;
+      } else if ('id' in part && typeof part.id === 'string') {
+        id = part.id;
+        name = 'toolName' in part && typeof part.toolName === 'string' && part.toolName ? part.toolName : '工具';
+      }
+      if (id) {
+        if (this.tools.has(id)) {
+          this.tool(id, {name, ...(args !== undefined ? {args} : {}), status: 'waiting'});
+        } else {
+          const prev = this.partialTools.get(id);
+          this.partialTools.set(id, {
+            kind: 'tool', id, name, args: args ?? prev?.args, status: 'waiting', output: prev?.output ?? '',
+          });
+        }
+      }
+    } else if (part.type === 'toolcall_end' && 'toolCall' in part && part.toolCall && typeof part.toolCall.id === 'string') {
+      const {id, name, arguments: args} = part.toolCall;
+      if (this.tools.has(id)) {
+        this.tool(id, {name: name || '工具', args});
+      } else {
+        const prev = this.partialTools.get(id);
+        this.partialTools.set(id, {
+          kind: 'tool', id, name: name || prev?.name || '工具', args, status: prev?.status ?? 'waiting', output: prev?.output ?? '',
+        });
+      }
     }
   }
 
   message(message: PiMessage): void {
     switch (message.role) {
-      case 'user':
-        this.userTurns++;
-        this.lastUser = this.entries.length;
-        this.add('user', userText(message.content));
+      case 'user': {
+        const item = this.add('user', userText(message.content));
+        if (item) {
+          this.userTurns++;
+          this.lastUser = this.entries.length - 1;
+        }
         break;
+      }
       case 'assistant': {
-        this.partial.clear();
-        this.partialThinking.clear();
+        clearStreamBuffer(this.partial);
+        clearStreamBuffer(this.partialThinking);
+        this.partialTools.clear();
         let last: MessageItem | undefined;
         if (!Array.isArray(message.content)) {
           last = this.add('assistant', contentText(message.content));
@@ -149,11 +246,19 @@ export class Transcript {
   }
 
   tool(id: string, update: Partial<Omit<ToolItem, 'kind' | 'id'>>): void {
+    const cleanUpdate: Partial<Omit<ToolItem, 'kind' | 'id'>> = {};
+    if (update.name !== undefined) cleanUpdate.name = update.name;
+    if (update.args !== undefined) cleanUpdate.args = update.args;
+    if (update.status !== undefined) cleanUpdate.status = update.status;
+    if (update.output !== undefined) cleanUpdate.output = capToolOutput(update.output);
+    if (update.duration !== undefined) cleanUpdate.duration = update.duration;
+
     const position = this.tools.get(id);
-    const previous = position === undefined ? undefined : this.entries[position];
+    const previous = position === undefined ? this.partialTools.get(id) : this.entries[position];
     const entry: ToolItem = previous?.kind === 'tool'
-      ? {...previous, ...update}
-      : {kind: 'tool', id, name: '工具', status: 'waiting', output: '', ...update};
+      ? {...previous, ...cleanUpdate}
+      : {kind: 'tool', id, name: '工具', status: 'waiting', output: '', ...cleanUpdate};
+    this.partialTools.delete(id);
     if (position === undefined) {
       this.tools.set(id, this.entries.length);
       this.entries.push(entry);
@@ -163,19 +268,26 @@ export class Transcript {
   }
 
   finish(aborted: boolean): void {
-    this.addThinking(this.liveText(this.partialThinking));
-    this.add('assistant', this.liveText(this.partial));
-    this.partialThinking.clear();
-    this.partial.clear();
+    this.addThinking(readStreamBuffer(this.partialThinking));
+    this.add('assistant', readStreamBuffer(this.partial));
+    clearStreamBuffer(this.partialThinking);
+    clearStreamBuffer(this.partial);
+    for (const pending of this.partialTools.values()) {
+      if (!this.tools.has(pending.id)) {
+        this.tool(pending.id, {
+          name: pending.name,
+          args: pending.args,
+          output: pending.output,
+          status: aborted ? 'stopped' : 'incomplete',
+        });
+      }
+    }
+    this.partialTools.clear();
     for (const entry of this.entries) {
       if (entry.kind === 'tool' && (entry.status === 'running' || entry.status === 'waiting')) {
         this.tool(entry.id, {status: aborted ? 'stopped' : 'incomplete'});
       }
     }
-  }
-
-  private liveText(map: Map<number, string>): string {
-    return cleanText([...map.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n\n'));
   }
 }
 

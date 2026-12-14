@@ -1,5 +1,5 @@
 import {Box, measureElement, Text, type DOMElement} from 'ink';
-import {createContext, useCallback, useContext} from 'react';
+import {createContext, memo, useCallback, useContext} from 'react';
 
 import {color} from './theme.js';
 
@@ -96,13 +96,14 @@ export class IconLayer {
 
   close() {
     this.closed = true;
+    this.frame = '';
     if (this.tint) this.output.write(this.clear(true));
   }
 }
 
 export const IconContext = createContext<IconLayer | undefined>(undefined);
 
-export function Icon({name, done}: {name: IconName; done?: boolean}) {
+export const Icon = memo(function Icon({name, done}: {name: IconName; done?: boolean}) {
   const layer = useContext(IconContext);
   const overlay = useContext(IconOverlay);
   const ref = useCallback((node: DOMElement | null) => {
@@ -111,4 +112,4 @@ export function Icon({name, done}: {name: IconName; done?: boolean}) {
   return <Box ref={ref} width={2} height={1} flexShrink={0}>
     {done ? <Text color={color.success}>✓</Text> : !layer && <Text color={color.muted}>{fallback[name]}</Text>}
   </Box>;
-}
+});

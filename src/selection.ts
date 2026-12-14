@@ -11,14 +11,22 @@ export function range(a: Point, b: Point): Range {
   return a.y < b.y || (a.y === b.y && a.x <= b.x) ? {start: a, end: b} : {start: b, end: a};
 }
 
+function rowDisplayGeometry(row: ChatRow, width: number) {
+  const prefix = row.bubble ? width - row.bubble.width + 2 : row.marker ? 3 : 0;
+  const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
+  const budget = row.bubble ? Math.max(1, row.bubble.width - 4) : Math.max(1, width - prefix - suffix);
+  const shift = row.codeLine !== undefined ? 2 : row.indent ?? 0;
+  return {prefix, budget, shift};
+}
+
 // Both endpoints are terminal cells. Include a whole grapheme even on its trailing cell.
 export function lineSelection(row: ChatRow, index: number, width: number, span?: Range): Slice | undefined {
   if (!span || index < span.start.y || index > span.end.y || !row.text || row.copy || row.code || row.errorAction || row.skipSelection) return;
-  const prefix = row.bubble ? width - row.bubble.width + 2 : row.marker ? 3 : 0;
-  const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
-  const line = cleanText(clip(row.text, width - prefix - suffix)).replace(/\u00a0/g, ' ');
-  const shift = row.codeLine !== undefined ? 2 : row.indent ?? 0;
-  const body = row.codeLine ?? line.slice(shift);
+  const {prefix, budget, shift} = rowDisplayGeometry(row, width);
+  const line = cleanText(clip(row.text, budget)).replace(/\u00a0/g, ' ');
+  const body = row.codeLine !== undefined
+    ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
+    : line.slice(shift);
   let column = prefix + shift;
   const from = index === span.start.y ? span.start.x : 0;
   const to = index === span.end.y ? span.end.x : width;
@@ -68,8 +76,11 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
       anchor = row.anchor;
     }
     if (!row.text || row.copy || row.code || row.skipSelection || row.errorAction) return;
-    const body = row.codeLine ?? cleanText(row.text).slice(row.indent ?? 0).replace(/\u00a0/g, ' ');
-    let x = row.bubble ? width - row.bubble.width + 2 : row.marker ? 3 : row.codeLine !== undefined ? 2 : row.indent ?? 0;
+    const {prefix, budget, shift} = rowDisplayGeometry(row, width);
+    const body = row.codeLine !== undefined
+      ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
+      : cleanText(clip(row.text, budget)).slice(shift).replace(/\u00a0/g, ' ');
+    let x = prefix + shift;
     if (row.joiner && haystack) {
       haystack += row.joiner;
       for (let i = 0; i < row.joiner.length; i++) cells.push({x,y});

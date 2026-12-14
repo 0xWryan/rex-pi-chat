@@ -3,8 +3,35 @@ import stripAnsi from 'strip-ansi';
 import wrapAnsi from 'wrap-ansi';
 
 const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+const widthCache = new Map<string, number>();
+const MAX_WIDTH_CACHE = 4096;
 
-export const widthOf = stringWidth;
+export function widthOf(value: string): number {
+  const len = value.length;
+  if (len === 0) return 0;
+  if (len === 1) {
+    const code = value.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) return 1;
+  }
+  let ascii = true;
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return len;
+  if (len <= 16 && !value.includes('\x1b')) {
+    const cached = widthCache.get(value);
+    if (cached !== undefined) return cached;
+    const measured = stringWidth(value);
+    if (widthCache.size >= MAX_WIDTH_CACHE) widthCache.clear();
+    widthCache.set(value, measured);
+    return measured;
+  }
+  return stringWidth(value);
+}
 
 // Horizontal code scrolling needs stable cell offsets, including across double-width glyphs.
 export function cellWindow(value: string, offset: number, width: number): string {
@@ -21,7 +48,7 @@ export function cellWindow(value: string, offset: number, width: number): string
 }
 
 export function cleanText(value: string): string {
-  return stripAnsi(value.replace(/\r\n/g, '\n').replace(/\t/g, '    '))
+  return stripAnsi(value.replace(/\r\n?/g, '\n').replace(/\t/g, '    '))
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '');
 }
 
@@ -38,26 +65,32 @@ export function promptTitle(value: string): string {
   return widthOf(subject) >= 6 ? subject : line;
 }
 
-const ansiPattern = /\x1b\[[0-9;]*m/g;
+const sgrPattern = /\x1b\[[0-9;]*m/y;
+const nonSgrEscapePattern = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/y;
 
 export function clip(value: string, width: number): string {
   if (width < 1) return '';
   if (widthOf(value) <= width) return value;
   const target = Math.max(0, width - 1);
+  if (target === 0) return '…';
   let result = '';
   let used = 0;
   let hasAnsi = false;
   let index = 0;
   while (index < value.length) {
     if (value[index] === '\x1b') {
-      ansiPattern.lastIndex = index;
-      const match = ansiPattern.exec(value);
-      if (match && match.index === index) {
-        result += match[0];
-        index += match[0].length;
+      sgrPattern.lastIndex = index;
+      const sgr = sgrPattern.exec(value);
+      if (sgr) {
+        result += sgr[0];
+        index += sgr[0].length;
         hasAnsi = true;
         continue;
       }
+      nonSgrEscapePattern.lastIndex = index;
+      const other = nonSgrEscapePattern.exec(value);
+      index += other ? other[0].length : 1;
+      continue;
     }
     const nextEsc = value.indexOf('\x1b', index);
     const chunk = nextEsc < 0 ? value.slice(index) : value.slice(index, nextEsc);
@@ -90,32 +123,92 @@ export function wrapRows(value: string, width: number): WrappedRow[] {
   return value.split('\n').flatMap(line => wrapParagraph(line, Math.max(width, 2)));
 }
 
+type SgrSlot = 'bold' | 'dim' | 'italic' | 'underline' | 'strike' | 'fg' | 'bg';
+
+const SGR_DIRECT = new Map<number, [SgrSlot, string]>([
+  [1, ['bold', '\x1b[1m']],
+  [2, ['dim', '\x1b[2m']],
+  [3, ['italic', '\x1b[3m']],
+  [4, ['underline', '\x1b[4m']],
+  [9, ['strike', '\x1b[9m']],
+]);
+
+const SGR_RESETS = new Map<number, readonly SgrSlot[]>([
+  [22, ['bold', 'dim']],
+  [23, ['italic']],
+  [24, ['underline']],
+  [29, ['strike']],
+  [39, ['fg']],
+  [49, ['bg']],
+]);
+
+function applySgr(styles: Map<SgrSlot, string>, sequence: string): void {
+  const body = sequence.slice(2, -1);
+  const parts = body ? body.split(';') : ['0'];
+  for (let i = 0; i < parts.length; i++) {
+    const code = parseInt(parts[i] ?? '0', 10) || 0;
+    if (code === 0) {
+      styles.clear();
+      continue;
+    }
+    const direct = SGR_DIRECT.get(code);
+    if (direct) {
+      styles.set(direct[0], direct[1]);
+      continue;
+    }
+    const resets = SGR_RESETS.get(code);
+    if (resets) {
+      for (const slot of resets) styles.delete(slot);
+      continue;
+    }
+    if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+      styles.set('fg', `\x1b[${code}m`);
+      continue;
+    }
+    if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+      styles.set('bg', `\x1b[${code}m`);
+      continue;
+    }
+    if (code === 38 || code === 48) {
+      const slot: SgrSlot = code === 38 ? 'fg' : 'bg';
+      const mode = parseInt(parts[i + 1] ?? '', 10);
+      if (mode === 5 && i + 2 < parts.length) {
+        styles.set(slot, `\x1b[${code};5;${parts[i + 2]}m`);
+        i += 2;
+      } else if (mode === 2 && i + 4 < parts.length) {
+        styles.set(slot, `\x1b[${code};2;${parts[i + 2]};${parts[i + 3]};${parts[i + 4]}m`);
+        i += 4;
+      }
+    }
+  }
+}
+
+const WORD_CHAR = /^(?:[\w./:@-]|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{N}])/u;
+const KINSOKU_LEAD = /^[，。、！？；：）】》」”]/u;
+const KINSOKU_TRAIL = /^[（【《「“]/u;
+const SGR_SPLIT = /(\x1b\[[0-9;]*m)/;
+
 // Measure grapheme cells once. Prefer keeping identifiers intact and split long paths at a slash.
 // Reapply only the active SGR attributes on a soft break, since each row is rendered separately.
 function wrapParagraph(input: string, width: number): WrappedRow[] {
   if (widthOf(input) <= width) return [{text: input.trim(), continued: false}];
   const cells: {text: string; size: number; prefix: string; style: string}[] = [];
-  const styles = new Map<number, string>();
+  const styles = new Map<SgrSlot, string>();
   let prefix = '';
-  for (const piece of input.split(/(\x1b\[[0-9;]*m)/)) {
+  for (const piece of input.split(SGR_SPLIT)) {
     if (!piece) continue;
     if (piece.startsWith('\x1b[')) {
-      const code = parseInt(piece.slice(2), 10) || 0;
-      const reset = new Map([[22,1],[23,3],[24,4],[29,9],[39,38],[49,48]]);
-      if (code === 0) styles.clear();
-      else if (reset.has(code)) styles.delete(reset.get(code)!);
-      else styles.set(code, piece);
+      applySgr(styles, piece);
       prefix += piece;
       continue;
     }
-    const style = [...styles.values()].join('');
+    const style = styles.size ? [...styles.values()].join('') : '';
     for (const {segment} of segmenter.segment(piece)) {
       cells.push({text: segment, size: widthOf(segment), prefix, style});
       prefix = '';
     }
   }
   const output: WrappedRow[] = [];
-  const isWord = (c: string) => /[\w./:@-]/.test(c);
   let start = 0, previousEnd = 0;
   while (start < cells.length) {
     if (cells[start]!.text === ' ') { start++; continue; }
@@ -125,8 +218,8 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       used += cells[end]!.size;
       end++;
       const next = cells[end]?.text ?? '';
-      if (/^[，。、！？；：）】》」”]/u.test(next) || /^[（【《「“]/u.test(c)) continue;
-      if (!isWord(c) || !isWord(next)) normal = end;
+      if (KINSOKU_LEAD.test(next) || KINSOKU_TRAIL.test(c)) continue;
+      if (!WORD_CHAR.test(c) || !WORD_CHAR.test(next)) normal = end;
       if (c === '/') slash = end;
     }
     if (end < cells.length) {
@@ -204,8 +297,9 @@ function unwrapErrorPayload(raw: string, depth = 0): {code?: string | number; st
   if (depth < 4 && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        const obj = parsed as Record<string, unknown>;
+      const candidate = Array.isArray(parsed) ? parsed[0] : parsed;
+      if (candidate && typeof candidate === 'object') {
+        const obj = candidate as Record<string, unknown>;
         const root = (obj.error && typeof obj.error === 'object' ? obj.error : obj) as Record<string, unknown>;
         const code = typeof root.code === 'number' || typeof root.code === 'string' ? root.code : undefined;
         const status = typeof root.status === 'string' ? root.status : undefined;
@@ -274,23 +368,15 @@ export function relativeTime(timestampMs: number, now = Date.now()): string {
   return `${Math.floor(days / 30)} 月前`;
 }
 
-export function shortRelativeTime(timestampMs: number, now = Date.now()): string {
-  if (!timestampMs || timestampMs <= 0) return '';
-  const diff = Math.max(0, Math.floor((now - timestampMs) / 1000));
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return `${Math.floor(diff / 60)}分`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}小时`;
-  const days = Math.floor(diff / 86400);
-  return `${days}天`;
-}
-
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
   if (ms < 1000) return `${Math.round(ms)}ms`;
   const sec = ms / 1000;
-  if (sec < 60) return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)}s`;
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+  if (sec < 9.95) return `${sec.toFixed(1)}s`;
+  const totalSec = Math.round(sec);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
   return `${min}m${rem}s`;
 }
 
