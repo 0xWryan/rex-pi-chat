@@ -299,7 +299,7 @@ test('leave the composer at the bottom and render only available reply statistic
   transcript.message({role: 'assistant', content: '旧会话也能复制。', model: 'older', stopReason: 'stop'});
   const rows = chatRows(transcript.snapshot(), 70, new Set(), undefined, {id: 'local', name: '本地模型', provider: 'fixture'});
   assert.match(rows[0].text, /\x1b\[48;2;.*src\/app\.tsx.*\x1b\[49m/);
-  assert.deepEqual(rows.filter(row => row.copy).map(row => row.text), ['本地模型 · 1.5s', 'older']);
+  assert.deepEqual(rows.filter(row => row.copy).map(row => row.text), ['本地模型 · 1.5s · 40.0 tok/s', 'older']);
   assert.equal(rows.find(row => row.copy).reply.output, 60);
 });
 
@@ -411,14 +411,14 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
   const rows = chatRows(transcript.snapshot(), 80, new Set());
   const footers = rows.filter(r => r.copy);
   assert.deepEqual(footers.map(r => [r.forkTurn, r.text]), [
-    [0, 'deepseek · 2.1s'],
-    [1, 'deepseek · 1.0s'],
+    [0, 'deepseek · 2.1s · 100.0 tok/s'],
+    [1, 'deepseek · 1.0s · 100.0 tok/s'],
   ]);
   const footer = (row, done) => cleanText(renderToString(createElement(TranscriptRow, {width: 80, row, done}), {columns: 80})).trim();
   for (const row of footers) {
-    assert.equal(footer(row), '⧉   ⤨   ···');
-    assert.equal(footer(row, 'copy'), '✓   ⤨   ···');
-    assert.equal(footer(row, 'fork'), '⧉   ✓   ···');
+    assert.equal(footer(row), '⧉   ⤨   ' + row.text);
+    assert.equal(footer(row, 'copy'), '✓   ⤨   ' + row.text);
+    assert.equal(footer(row, 'fork'), '⧉   ✓   ' + row.text);
   }
 });
 
@@ -440,17 +440,20 @@ test('Retry belongs to the failed prompt, including after reload and automatic r
   assert.deepEqual(retries().map(row => row.retryTurn), [0]);
 });
 
-test('reply menu keeps usage below the actions and within the viewport', () => {
-  for (const y of [1, 13, 23]) {
-    const layout = layoutFor(80, 24, 1, 0);
-    const panel = {options: [{icon: 'copy', label: 'Copy'}, {icon: 'fork', label: 'Fork'}],
-      reply: {y, lines: ['model · 1.0s', '99 tok/s', '2 in · 99 out']}};
-    const metrics = measurePanel(layout, panel, 0);
-    assert.ok(metrics.y >= 0 && metrics.y + metrics.height <= layout.rows);
-    assert.equal(metrics.count, 2);
-    assert.equal(metrics.height, 8);
-    assert.deepEqual(metrics.details, panel.reply.lines);
+test('reply actions and statistics share one line even with long model names', () => {
+  const reply = {model:'DeepSeek V4.1 Flash', durationMs:2000, output:325, turnIndex:0};
+  const item = {kind:'assistant', id:'one', text:'你好', reply};
+  for (const width of [20, 32, 42, 80]) {
+    const row = chatRows([item], width, new Set()).find(r => r.copy);
+    const line = cleanText(renderToString(createElement(TranscriptRow, {row, width}), {columns:width}));
+    assert.match(line, /⧉ +⤨ +Deep/);
+    assert.doesNotMatch(line, /···|\n/);
+    assert.ok(widthOf(line) <= width);
+    if (width >= 32) assert.match(line, /2\.0s.*162\.5 tok\/s$/);
+    if (width === 80) assert.ok(line.endsWith('DeepSeek V4.1 Flash · 2.0s · 162.5 tok/s'));
   }
+  const missing = {...item, reply:{...reply, durationMs:0}};
+  assert.equal(chatRows([missing], 80, new Set()).find(r => r.copy).text, reply.model);
 });
 
 test('layout and render collapsible left session sidebar', () => {

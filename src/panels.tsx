@@ -5,7 +5,6 @@ import {memo} from 'react';
 
 import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
-import {Icon, type IconName} from './icons.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
@@ -14,10 +13,9 @@ import {rexContext} from './workspace.js';
 
 const IS_REX = Boolean(rexContext());
 
-export type Choice = {label: string; icon?: IconName; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
+export type Choice = {label: string; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
 export type ChoicePanel = {
   title?: string;
-  reply?: {y: number; lines: string[]};
   groupLabel?: string;
   description?: string;
   search?: Draft;
@@ -298,7 +296,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const atHeader = panel.placement === 'header' || panel.placement === 'headerRight';
   const alignRight = panel.placement === 'headerRight';
   const compact = Boolean(panel.compact);
-  const width = panel.reply ? Math.min(layout.lane, 40) : panel.codeOffset !== undefined ? layout.lane : compact
+  const width = panel.codeOffset !== undefined ? layout.lane : compact
     ? Math.min(layout.lane, 24)
     : Math.min(layout.lane, alignRight ? 46 : atComposer ? 64 : 66);
   const padX = width >= 22 ? 2 : 1;
@@ -321,9 +319,8 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
     + description.length + stats.length
     + (hasGroup ? 1 : 0);
   const hasFooter = Boolean(panel.readonly || panel.field);
-  const bottomPad = hasFooter || panel.reply || maxHeight <= leading + 2 ? 0 : 1;
-  const details = panel.reply?.lines.slice(0, Math.max(0, maxHeight - leading - 4)) ?? [];
-  const footerRows = details.length ? details.length + 1 : hasFooter ? 1 : 0;
+  const bottomPad = hasFooter || maxHeight <= leading + 2 ? 0 : 1;
+  const footerRows = hasFooter ? 1 : 0;
   const available = Math.max(1, maxHeight - leading - bottomPad - footerRows - 1);
   const fieldRows = panel.field ? Math.min(panel.fieldRows ?? 1, available) : 0;
   const total = panel.options?.length ?? 0;
@@ -339,16 +336,14 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const listHeight = panel.field ? fieldRows : Math.max(1, spaced ? count * 2 - 1 : count);
   const height = leading + listHeight + bottomPad + footerRows + 1;
   const maxOffset = Math.max(0, layout.lane - width);
-  const x = layout.laneLeft + (panel.reply ? Math.min(maxOffset, 9) : alignRight ? maxOffset : atComposer || atHeader
+  const x = layout.laneLeft + (alignRight ? maxOffset : atComposer || atHeader
     ? Math.min(maxOffset, Math.max(0, panel.anchorOffset ?? 0))
     : Math.floor((layout.lane - width) / 2));
-  const y = panel.reply
-    ? Math.max(0, Math.min(layout.rows - height, panel.reply.y >= height ? panel.reply.y - height : panel.reply.y + 1))
-    : atHeader ? Math.max(0, Math.min(layout.headerY + 1, layout.rows - height))
+  const y = atHeader ? Math.max(0, Math.min(layout.headerY + 1, layout.rows - height))
     : Math.max(0, atComposer ? layout.formY - height : Math.floor((layout.rows - height) / 3));
   return {
     width, padX, bodyWidth, height, x, y, leading, description, fieldRows, count, first,
-    stats, details, searchY, hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced,
+    stats, searchY, hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced,
     scrollOnly, maxSelect,
   };
 }
@@ -427,13 +422,12 @@ export const DialogPanel = memo(function DialogPanel({
           aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
           <Between
             left={<Box>
-              {option.icon && <Box marginRight={1}><Icon name={option.icon}/></Box>}
               {panel.codeOffset !== undefined ? <Text color={color[option.tone ?? 'text']}>{cellWindow(option.label, panel.codeOffset, bodyWidth)}</Text> : hasDetailCol ? <>
                 <Box width={labelCol}>
                   <Cut text={option.label} width={Math.max(1, labelCol - 2)} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>
                 </Box>
                 {detail && <Cut text={detail} width={detailBudget} tone={color.muted}/>}
-              </> : <Cut text={option.label} width={Math.max(1, bodyWidth - checkReserve - (option.icon ? 3 : 0) - (panel.readonly && detail ? widthOf(detail) + 2 : 0))}
+              </> : <Cut text={option.label} width={Math.max(1, bodyWidth - checkReserve - (panel.readonly && detail ? widthOf(detail) + 2 : 0))}
                 tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
             </Box>}
             right={<Box>
@@ -448,12 +442,6 @@ export const DialogPanel = memo(function DialogPanel({
     {!field && !options.length && <Row width={inner} padding={padX} background={color.surface}>
       <Cut text={panel.options ? '没有匹配项' : '正在读取…'} width={bodyWidth} tone={color.muted}/>
     </Row>}
-    {metrics.details.length > 0 && <Row width={inner} padding={padX} background={color.surface}>
-      <Cut text={'─'.repeat(bodyWidth)} width={bodyWidth} tone={color.line}/>
-    </Row>}
-    {metrics.details.map((text, index) => <Row key={index} width={inner} padding={padX} background={color.surface}>
-      <Cut text={text} width={bodyWidth} tone={color.muted}/>
-    </Row>)}
     {bottomPad > 0 && <Row width={inner} background={color.surface}/>}
     {hasFooter && <Row width={inner} padding={padX} background={color.surface}>
       <Between left={<Cut text={hint} width={bodyWidth - 8} tone={color.muted}/>}

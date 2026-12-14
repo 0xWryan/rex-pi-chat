@@ -407,8 +407,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         ? layout.sidebarWidth ? 2 : 6
         : menu.kind === 'models' ? triggers.modelOffset : 0;
     panel = {
-      title: menu.reply ? undefined : MENU_NAMES[menu.kind],
-      reply: menu.reply,
+      title: MENU_NAMES[menu.kind],
       metrics: menu.kind === 'context' && state.stats ? [
         ['Input', state.stats.tokens.input.toLocaleString('en-US')],
         ['Output', state.stats.tokens.output.toLocaleString('en-US')],
@@ -497,8 +496,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
   }
 
-  function showOptions(kind: MenuKind, options: Choice[], description?: string, reply?: ChoicePanel['reply']) {
-    setMenu({id: ++serial.current, kind, options, description, reply});
+  function showOptions(kind: MenuKind, options: Choice[], description?: string) {
+    setMenu({id: ++serial.current, kind, options, description});
     setSelection(0);
     setQuery(draft());
   }
@@ -1541,18 +1540,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         setCodeOffset(0);
         return showOptions('code', row.code.source.split('\n').map(label => ({label})), row.code.language + ' · ' + row.code.lines + ' 行');
       }
-      const reply = row.reply;
-      const options: Choice[] = [{label: 'Copy', icon: 'copy', action: copy}];
-      if (row.forkTurn !== undefined) options.push({label: 'Fork', icon: 'fork', action: fork});
-      const speed = reply?.durationMs && reply.output ? (reply.output * 1000 / reply.durationMs).toFixed(1) + ' tok/s' : '';
-      const usage = [reply?.input != null ? reply.input + ' in' : '',
-        reply?.output != null ? reply.output + ' out' : '',
-        reply?.cost != null ? '$' + Number(reply.cost.toPrecision(4)) : '',
-      ].filter(Boolean).join(' · ');
-      showOptions('reply', options, undefined, {
-        y: layout.chatY + index - top,
-        lines: [row.text, speed, usage].filter(Boolean),
-      });
     };
     const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
     return <TranscriptRow width={width} row={row} theme={palette}

@@ -357,10 +357,22 @@ function noticeRows(item: Item & {text: string}, width: number): ChatRow[] {
 
 type ActiveModel = NonNullable<Snapshot['state']>['model'];
 
-function replyCaption(reply: ReplyDetails, model?: ActiveModel): string {
+function replyCaption(reply: ReplyDetails, width: number, model?: ActiveModel): string {
   const name = reply.model && reply.model !== 'unknown' ? oneLine(reply.model) : '';
   const display = model && model.id === reply.model && model.provider === reply.provider ? modelName(model) : name;
-  return [display, reply.durationMs ? formatDuration(reply.durationMs) : ''].filter(Boolean).join(' · ');
+  const ms = reply.durationMs ?? 0;
+  const duration = ms > 0 ? formatDuration(ms) : '';
+  const rate = duration && reply.output != null && reply.output >= 0 ? reply.output * 1000 / ms : NaN;
+  const speed = Number.isFinite(rate) ? rate.toFixed(1) + ' tok/s' : '';
+  const available = width - (reply.turnIndex === undefined ? 4 : 8);
+  const stats = [duration, speed].filter(Boolean);
+  for (const separator of [' · ', ' ']) {
+    const room = available - widthOf(stats.join(separator)) - (stats.length ? separator.length : 0);
+    if (!display || room >= Math.min(5, widthOf(display))) {
+      return [clip(display, room), ...stats].filter(Boolean).join(separator);
+    }
+  }
+  return [clip(display, available - widthOf(duration) - 1), duration].filter(Boolean).join(' ');
 }
 
 type Step = Extract<Item, {kind: 'thinking' | 'tool'}>;
@@ -484,7 +496,7 @@ export function chatRows(
         for (const line of assistantRows(item, width, expanded)) rows.push({...line});
         if (item.reply) {
           if (rows.at(-1)?.text) rows.push({text: ''});
-          rows.push({text: replyCaption(item.reply, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex, continued: false});
+          rows.push({text: replyCaption(item.reply, width, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex, continued: false});
         }
         break;
       case 'tool':
@@ -566,9 +578,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       {row.forkTurn !== undefined && <HitBox width={4} height={1} aria-role="button" aria-label="从此回复分叉会话" onPress={onFork}>
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
-      <Box>
-        <Action label="···" ariaLabel="回复详情" tone={color.faint} padding={0} onPress={onInfo}/>
-      </Box>
+      <Text color={color.muted} wrap="truncate-end">{row.text}</Text>
     </Row>;
   }
   const prefix = row.marker ? 3 : 0;
