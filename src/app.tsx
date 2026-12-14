@@ -14,13 +14,13 @@ import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor
 import {gitReview} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {
-  Composer, DialogPanel, measurePanel, Sidebar, sidebarLines,
+  CHANGELOG, Composer, DialogPanel, measurePanel, Sidebar, sidebarLines, Welcome,
   slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
-import {readLocal, searchHistory, writeLocal, type Session} from './sessions.js';
+import {readLocal, searchHistory, type Session} from './sessions.js';
 import {ActivityLine} from './spinner.js';
 import {copyToClipboard, mouseOff, mouseOn, schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
 import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
@@ -28,7 +28,7 @@ import {applyScheme} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
-  Action, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows,
+  Action, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut,
   type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
@@ -58,12 +58,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   attachmentsRef.current = attachments;
   const picking = useRef(false);
   const [focus, setFocus] = useState<'draft' | 'tools'>('draft');
-  const sidebarKey = 'sidebar:' + chat.options.cwd;
-  const [sidebarOpen, setSidebarOpen] = useState(() => readLocal(sidebarKey) === 'open');
-  function toggleSidebar(open: boolean) {
-    setSidebarOpen(open);
-    if (!writeLocal(sidebarKey, open ? 'open' : 'closed')) showFeedback('无法保存侧栏偏好', 'warning');
-  }
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarOffset, setSidebarOffset] = useState(0);
   const [offset, setOffset] = useState<number>();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -147,15 +142,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   const searching = Boolean(find?.text.trim());
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
-  const transcriptRows = useMemo(
+  const content = useMemo(
     () => items.length ? chatRows(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel) : [],
     [items, layout.lane, visibleExpanded, focus, toolFocus, activeModel, palette],
   );
-  const emptyRows = useMemo(
-    () => items.length ? [] : emptyStateRows(layout.lane - 4, layout.chatRows),
-    [items.length, layout.lane, layout.chatRows, palette],
-  );
-  const content = items.length ? transcriptRows : emptyRows;
 
   const toggleables = useMemo(() => content.flatMap(row => row.tool ? [row.tool] : []), [content]);
   const allSteps = useMemo(() => content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []), [content]);
@@ -411,7 +401,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       description: menu.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
       placeholder: searchLabel,
-      readonly: menu.kind === 'help' || menu.kind === 'code' || menu.kind === 'diff',
+      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'diff',
       codeOffset: menu.kind === 'code' || menu.kind === 'diff' ? codeOffset : undefined,
       variant: menu.kind === 'context' || menu.kind === 'actions' ? menu.kind : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
@@ -575,6 +565,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function openMenu(kind: MenuKind) {
+    if (kind === 'changelog') return showOptions(kind, CHANGELOG);
     if (kind === 'queue') {
       const queue = state.queue;
       const labels = [...(queue?.steering ?? []), ...(queue?.followUp ?? [])].map(userText);
@@ -827,6 +818,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       case '/branch': openMenu('branches'); return;
       case '/fork': openMenu('fork'); return;
       case '/help': openMenu('help'); return;
+      case '/changelog': openMenu('changelog'); return;
       case '/copy': copyLastAssistant(); return;
       case '/expand': toggleAllExpand(); return;
       case '/diff': {
@@ -1172,7 +1164,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       switch (input.toLowerCase()) {
         case 'v': void pickAttachment('clipboard'); return;
         case 'g': manageAttachments(); return;
-        case 'b': columns >= 90 ? toggleSidebar(!sidebarOpen) : openMenu('sessions'); return;
+        case 'b': columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'); return;
         case 'k': openMenu('commands'); return;
         case 'l': openMenu('models'); return;
         case 'n': newSession(); return;
@@ -1360,7 +1352,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onArchive: () => openMenu('archive'),
     onActions: () => openMenu('actions'),
     onNew: newSession,
-    onCollapse: () => toggleSidebar(false),
+    onCollapse: () => setSidebarOpen(false),
     onSelectSession: (session: Session) => {
       if (session.id === sessionId) showFeedback('已在当前会话');
       else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
@@ -1419,7 +1411,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   lane.set(layout.footerY, <Between
     left={<Box>
       <Action label={sidebarIcon + '  '} padding={0} ariaLabel={layout.sidebarWidth ? '收起会话' : '打开会话'}
-        onPress={() => columns >= 90 ? toggleSidebar(!layout.sidebarWidth) : openMenu('sessions')}
+        onPress={() => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions')}
         tone={color.secondary}/>
       <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
         branch={state.branch} git={state.git} onBranch={ui.onBranch} onProject={workspace ? pickWorkspace : undefined}/>
@@ -1546,6 +1538,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   for (let y = 0; y < height; y++) {
     if ((hideComposer && y >= layout.formY && y < layout.footerY) || (modal && y === layout.statusY)) {
       main.push(<Row key={y} width={w}/>);
+    } else if (y === layout.chatY && layout.chatRows >= 4 && !items.length && !value.text && !files.length
+      && !panel && !slashOpen && !find && !busy && !switching) {
+      main.push(<Welcome key="welcome" width={w} height={layout.chatRows}
+        onResume={ui.onSearchSessions} onChangelog={() => openMenu('changelog')} onQuit={() => exit()}/>);
+      y += layout.chatRows - 1;
     } else if (y === layout.formY) {
       main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
         model={model} thinking={thinking}

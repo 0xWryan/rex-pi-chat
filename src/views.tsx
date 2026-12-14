@@ -508,15 +508,6 @@ export function chatRows(
   return rows;
 }
 
-export function emptyStateRows(width: number, height: number): ChatRow[] {
-  if (height < 5) return [];
-  const center = (text: string) => ' '.repeat(Math.max(0, Math.floor((width - widthOf(text)) / 2))) + text;
-  return [
-    ...Array.from({length: Math.max(0, Math.floor(height / 2) - 1)}, () => ({text: ''})),
-    {text: center('今天想做点什么？'), tone: color.secondary, continued: false},
-  ];
-}
-
 export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done}: {
   highlight?: ReturnType<typeof lineSelection>;
   row: ChatRow; width: number;

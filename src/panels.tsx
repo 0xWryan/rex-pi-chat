@@ -2,6 +2,7 @@ import {Box, Text} from 'ink';
 import {homedir} from 'node:os';
 import {sep} from 'node:path';
 import {memo} from 'react';
+import pkg from '../package.json' with {type: 'json'};
 
 import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
@@ -12,6 +13,49 @@ import {Action, Between, color, Cut, Row, type ContextGauge, type Layout} from '
 import {rexContext} from './workspace.js';
 
 const IS_REX = Boolean(rexContext());
+
+// Four logical pixels across, with half blocks to compensate for tall terminal cells.
+const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
+
+export function Welcome({width, height, onResume, onChangelog, onQuit}: {
+  width: number; height: number; onResume: () => void; onChangelog: () => void; onQuit: () => void;
+}) {
+  const frame = height >= 8;
+  const logo = height >= 10 && width >= 52;
+  const gap = height >= 9;
+  const actions = [
+    ['Resume session', 'Ctrl+R', onResume],
+    ['Changelog', '', onChangelog],
+    ['Quit', 'Ctrl+Q', onQuit],
+  ] as const;
+  return <Box width={width} height={height} justifyContent="center" alignItems="center">
+    {height >= 4 && <Box width={Math.min(68, width)} alignItems="center"
+      borderStyle={frame ? 'round' : undefined} borderColor={color.border}
+      paddingY={frame ? 1 : 0} paddingX={logo ? 4 : 2}>
+      {logo && <Box marginRight={5}><Text color={color.secondary}>{PI_MARK.join('\n')}</Text></Box>}
+      <Box flexDirection="column" flexGrow={1}>
+        <Box marginBottom={gap ? 1 : 0}>
+          <Text color={color.text} bold>Pi Chat</Text>
+          <Text color={color.muted}>{'  v' + pkg.version}</Text>
+        </Box>
+        {actions.map(([label, shortcut, onPress]) =>
+          <HitBox key={label} height={1} onPress={onPress} aria-role="button" aria-label={label}>
+            <Between left={<Text color={color.brand}>{label}</Text>}
+              right={<Text color={color.muted}>{shortcut}</Text>}/>
+          </HitBox>)}
+      </Box>
+    </Box>}
+  </Box>;
+}
+
+export const CHANGELOG = [
+  {label: 'Pi Chat v' + pkg.version},
+  {label: '新增启动页与更新记录'},
+  {label: '底栏显示分支和用量'},
+  {label: '弹窗沿用终端底色'},
+  {label: '回复显示耗时和速率'},
+  {label: '支持中文后输入 / 补全'},
+];
 
 export type Choice = {label: string; group?: string; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
 export type ChoicePanel = {

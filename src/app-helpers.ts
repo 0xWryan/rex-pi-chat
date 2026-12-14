@@ -9,7 +9,7 @@ import type {Layout} from './views.js';
 export type MenuKind =
   | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
   | 'branches' | 'sessions' | 'fork' | 'help' | 'archive' | 'actions' | 'rename'
-  | 'context' | 'files' | 'commands' | 'code' | 'attachments';
+  | 'context' | 'files' | 'commands' | 'code' | 'attachments' | 'changelog';
 
 export type Menu = {
   id: number;
@@ -20,6 +20,7 @@ export type Menu = {
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
+  changelog: 'Changelog',
   diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
   actions: '更多操作', archive: '已归档', rename: '重命名会话', context: 'Context',
   files: '引用项目路径', commands: '命令', code: '代码',
@@ -84,17 +85,18 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
     {command: '/expand', description: '展开或折叠全部工具与思考'},
     ...(hasWorkspace ? [{command: '/split', description: '在 Rex 中打开右侧分屏终端', badge: 'Rex'}] : []),
     {command: '/help', description: '查看快捷键与会话用量'},
+    {command: '/changelog', description: '查看 Pi Chat 更新记录'},
   ];
 }
 
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
-  '/new', '/archive', '/context', '/resume', '/model', '/thinking', '/branch',
+  '/new', '/archive', '/context', '/resume', '/model', '/thinking', '/branch', '/changelog',
   '/compact', '/fork', '/name', '/diff', '/status', '/copy', '/export', '/expand', '/split', '/help',
 ]);
 
 // Read-only UI commands that are safe to run while Pi is busy streaming/working.
 export const BUSY_SAFE_COMMANDS: ReadonlySet<string> = new Set([
-  '/help', '/copy', '/expand', '/diff', '/status', '/context', '/archive', '/resume', '/split',
+  '/help', '/copy', '/expand', '/diff', '/status', '/context', '/archive', '/resume', '/split', '/changelog',
 ]);
 
 export function isBuiltinOrBash(text: string): boolean {

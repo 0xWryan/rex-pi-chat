@@ -12,7 +12,8 @@ import {
   mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, setBounded, setBoundedMap,
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
-import {DialogPanel, measurePanel, SlashPopup, slashBounds} from '../dist/panels.js';
+import {CHANGELOG, DialogPanel, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
+import pkg from '../package.json' with {type: 'json'};
 import {LAYER, Pointer} from '../dist/pointer.js';
 import {findMatches, lineSelection, range} from '../dist/selection.js';
 import {readLocal} from '../dist/sessions.js';
@@ -20,7 +21,26 @@ import {ActivityLine, Spinner} from '../dist/spinner.js';
 import {cleanText, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {writeLocalAsync} from '../dist/use-drafts.js';
-import {chatRows, emptyStateRows, layoutFor, TranscriptRow} from '../dist/views.js';
+import {chatRows, layoutFor, TranscriptRow} from '../dist/views.js';
+
+test('center the welcome panel and keep its actions visible on short or narrow screens', () => {
+  for (const [width, height] of [[28, 4], [28, 9], [52, 8], [52, 10], [108, 30]]) {
+    const screen = cleanText(renderToString(createElement(Welcome, {width, height}), {columns: width}));
+    assert.ok(screen.includes('Pi Chat  v' + pkg.version));
+    assert.match(screen, /Resume session +Ctrl\+R/);
+    assert.match(screen, /Changelog/);
+    assert.match(screen, /Quit +Ctrl\+Q/);
+    assert.equal(screen.includes('███'), height >= 10 && width >= 52);
+    const lines = screen.split('\n');
+    assert.ok(lines.length <= height && lines.every(line => widthOf(line) <= width));
+    if (width === 108) {
+      assert.equal(lines[10].indexOf('╭'), 20);
+      assert.equal(lines[19].indexOf('╰'), 20);
+    }
+  }
+  assert.ok(BUILTIN_COMMANDS.has('/changelog') && BUSY_SAFE_COMMANDS.has('/changelog'));
+  assert.ok(CHANGELOG.every(entry => widthOf(entry.label) <= 22));
+});
 
 const mockNode = (left, top, width, height, parentNode) => ({
   parentNode,
@@ -183,9 +203,7 @@ test('views.tsx caches items independently of unrelated expanded IDs, caps diff 
   const r2 = chatRows([assistant], 60, new Set(['unrelated-tool']));
   assert.deepEqual(r1, r2);
 
-  // 4. Empty state and Spinner / ActivityLine leaf rendering
-  assert.equal(emptyStateRows(60, 4).length, 0);
-  assert.ok(emptyStateRows(60, 12).some(r => r.text.includes('今天想做点什么')));
+  // 4. Spinner / ActivityLine leaf rendering
   assert.equal(cleanText(renderToString(createElement(Spinner, {prefix: ' ', suffix: '!', active: false}), {columns: 20})), ' ⠋!');
   const act = cleanText(renderToString(createElement(ActivityLine, {text: '等待 Pi…', width: 30, animating: true}), {columns: 30}));
   assert.match(act, /⠋ 等待 Pi…/);
