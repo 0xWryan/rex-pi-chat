@@ -95,12 +95,15 @@ export function insert(value: Draft, incoming: string): Draft {
   };
 }
 
-function lines(text: string, width: number): VisualLine[] {
+function lines(text: string, width: number, prefix: VisualLine[] = []): VisualLine[] {
   const limit = Math.max(1, width);
-  const result: VisualLine[] = [];
-  let start = 0;
+  const result = prefix;
+  const last = prefix.at(-1);
+  const offset = last ? last.end + Number(!last.softWrap) : 0;
+  let start = offset;
   let used = 0;
-  for (const {segment, index} of segmenter.segment(text)) {
+  for (const {segment, index: local} of segmenter.segment(text.slice(offset))) {
+    const index = offset + local;
     if (segment === '\n') {
       result.push({start, end: index, text: text.slice(start, index), softWrap: false});
       start = index + 1;
@@ -168,7 +171,26 @@ function wordAfter(text: string, cursor: number): number {
   return cursor + prev.index + prev.segment.length;
 }
 
-export function editorView(value: Draft, width: number, height: number): {
+// Retain only this composer's previous draft. Reflow the preceding row as
+// well: a combining mark or deletion can change the last soft break.
+export function createEditorLayout() {
+  let previous: {text: string; width: number; visual: VisualLine[]} | undefined;
+  return (value: Draft, width: number, height: number) => {
+    if (value.fold) {
+      previous = undefined;
+      return editorView(value, width, height);
+    }
+    const old = previous?.width === width ? previous : undefined;
+    if (old?.text === value.text) return editorView(value, width, height, old.visual);
+    const unchanged = old?.visual.at(-1)?.start ?? 0;
+    const prefix = old && old.visual.length > 2 && value.text.startsWith(old.text.slice(0, unchanged))
+      ? old.visual.slice(0, -2) : [];
+    previous = {text: value.text, width, visual: lines(value.text, width, prefix)};
+    return editorView(value, width, height, previous.visual);
+  };
+}
+
+export function editorView(value: Draft, width: number, height: number, cached?: VisualLine[]): {
   lineCount: number; activeLine: number; rows: string[]; cursor: {x: number; y: number}; clicked(x: number, y: number): Draft;
 } {
   if (value.fold) {
@@ -180,7 +202,7 @@ export function editorView(value: Draft, width: number, height: number): {
       return {...value, cursor: pos < start ? pos : pos - label.length + end - start};
     }};
   }
-  const visual = lines(value.text, width);
+  const visual = cached ?? lines(value.text, width);
   const active = Math.max(0, visual.findLastIndex(line => line.start <= value.cursor));
   const line = visual[active]!;
   const top = Math.max(0, active - height + 1);
@@ -246,13 +268,15 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
     return deleteRange(value, fold.start, fold.end);
   }
 
-  const before = segmenter.segment(text).containing(cursor - 1)?.index ?? 0;
-  const after = segmenter.segment(text).containing(cursor);
-  const next = after ? after.index + after.segment.length : text.length;
-  if (key.leftArrow) return {...value, cursor: before};
-  if (key.rightArrow) return {...value, cursor: next};
-  if (key.backspace) return deleteRange(value, before, cursor);
-  if (key.delete) return deleteRange(value, cursor, next);
+  if (key.leftArrow || key.backspace) {
+    const before = segmenter.segment(text).containing(cursor - 1)?.index ?? 0;
+    return key.leftArrow ? {...value, cursor: before} : deleteRange(value, before, cursor);
+  }
+  if (key.rightArrow || key.delete) {
+    const after = segmenter.segment(text).containing(cursor);
+    const next = after ? after.index + after.segment.length : text.length;
+    return key.rightArrow ? {...value, cursor: next} : deleteRange(value, cursor, next);
+  }
 
   if (key.home || key.end || key.upArrow || key.downArrow || key.ctrl) {
     if (key.ctrl && lower === 'k') {

@@ -2,7 +2,7 @@ import {Box, Text} from 'ink';
 import {memo, type ReactNode} from 'react';
 
 import type {Snapshot} from './chat.js';
-import {renderDiffLines, renderMarkdown, type RenderedRow} from './markdown.js';
+import {renderDiffLines, renderHistoryMarkdown, renderMarkdown, type RenderedRow} from './markdown.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
@@ -126,7 +126,9 @@ function assistantRows(item: Item & {text: string}, width: number, expanded: Rea
   const expandKey = codeExpandKey(item.id, expanded);
   const cached = markdownCache.get(item);
   if (cached?.width === width && cached.expandKey === expandKey && cached.palette === color) return cached.rows;
-  const rows = renderMarkdown(item.text, width, item.id, expanded).map(line =>
+  const rendered = item.id === 'stream' ? renderMarkdown(item.text, width, item.id, expanded)
+    : renderHistoryMarkdown(item, width, expanded);
+  const rows = rendered.map(line =>
     line.continued === undefined ? {...line, continued: false} : line,
   );
   markdownCache.set(item, {width, expandKey, palette: color, rows});
@@ -434,6 +436,41 @@ function modelChanges(items: Item[], width: number, model?: ActiveModel) {
   return changes;
 }
 
+// Keep one laid-out prefix per chat. Final replies need a full pass because
+// a model change can insert a separator before the preceding user prompt.
+export function createChatLayout() {
+  let cache: {
+    items: Item[]; rows: ChatRow[]; width: number; expanded: ReadonlySet<string>;
+    focused?: string; model?: ActiveModel; palette: typeof color;
+  } | undefined;
+  return (items: Item[], width: number, expanded: ReadonlySet<string>, focused?: string, model?: ActiveModel) => {
+    const tail = items.at(-1);
+    const liveAnswer = tail?.kind === 'assistant' && tail.id === 'stream' && !tail.reply;
+    const liveThinking = tail?.kind === 'thinking' && tail.id === 'stream-thinking';
+    const liveTool = tail?.kind === 'tool' && (tail.status === 'waiting' || tail.status === 'running');
+    if (!liveAnswer && !liveThinking && !liveTool) {
+      cache = undefined;
+      return chatRows(items, width, expanded, focused, model);
+    }
+    let anchor = items.length - 1;
+    // A snapshot may recreate the thinking item with every text delta.
+    // Lay out its whole step group together so folding and counts stay intact.
+    if (isStep(tail) || items[anchor - 1]?.id === 'stream-thinking') {
+      while (anchor > 0 && isStep(items[anchor - 1])) anchor--;
+    }
+    if (!cache || cache.width !== width || cache.palette !== color || cache.model !== model
+      || cache.expanded !== expanded || cache.focused !== focused || cache.items.length !== anchor
+      || !cache.items.every((item, i) => item === items[i])) {
+      const prefix = items.slice(0, anchor);
+      cache = {items: prefix, rows: chatRows(prefix, width, expanded, focused, model),
+        width, expanded, focused, model, palette: color};
+    }
+    const live = chatRows(items.slice(anchor), width, expanded, focused, model);
+    for (const row of live) if (row.anchor !== undefined) row.anchor += anchor;
+    return cache.rows.concat(live);
+  };
+}
+
 export function chatRows(
   items: Item[],
   width: number,
@@ -520,6 +557,8 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
   if (row.bubble) {
+    if (row.bubble.edge) return <HitBox width={width} height={1} onPress={onInfo}
+      aria-role="button" aria-label="消息操作"/>;
     const {textWidth, first, time} = row.bubble;
     return <HitBox width={width} height={1}
       onPress={onInfo} aria-role="button" aria-label="消息操作">
@@ -558,6 +597,11 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       </HitBox>}
       <Text color={color.muted} wrap="truncate-end">{row.text}</Text>
     </Row>;
+  }
+  // Plain text and spacers need neither a pointer target nor a status column.
+  if (!onPress && !row.marker && !row.status && !row.surface) {
+    if (!row.text) return null;
+    return highlighted ?? <Cut text={row.text} width={width} tone={row.tone} bold={row.bold} italic={row.italic}/>;
   }
   const prefix = row.marker ? 3 : 0;
   const suffix = row.status ? widthOf(row.status.text) + 4 : 0;

@@ -65,7 +65,15 @@ export class IconLayer {
   }
 
   // Ink commits refs before the microtask runs. Measure the same cells as hit testing.
-  onRender = () => queueMicrotask(() => {
+  private scheduled = false;
+  onRender = () => {
+    if (this.closed || this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(this.paint);
+  };
+
+  private paint = () => {
+    this.scheduled = false;
     if (this.closed) return;
     let frame = '';
     let placement = 0;
@@ -91,8 +99,9 @@ export class IconLayer {
       }
     }
     this.frame = frame;
-    this.output.write(output + (frame ? '\x1b7' + frame + '\x1b8' : ''));
-  });
+    // Keep removal and placement together so scrolling can't expose a blank icon row.
+    this.output.write('\x1b[?2026h' + output + (frame ? '\x1b7' + frame + '\x1b8' : '') + '\x1b[?2026l');
+  };
 
   close() {
     this.closed = true;

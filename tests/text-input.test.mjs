@@ -7,11 +7,44 @@ import {join} from 'node:path';
 import test from 'node:test';
 
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
-import {draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
-import {highlightCodeLine, renderDiffLines, renderMarkdown} from '../dist/markdown.js';
+import {createEditorLayout, draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
+import {highlightCodeLine, renderDiffLines, renderHistoryMarkdown, renderMarkdown} from '../dist/markdown.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from '../dist/references.js';
 import {MAX_OSC52_BYTES, osc52Sequence, TerminalInput} from '../dist/terminal.js';
 import * as textMod from '../dist/text.js';
+
+test('incremental typing, deletion, folds and resizing match fresh grapheme layout', () => {
+  const layout = createEditorLayout();
+  const check = (value, width) => {
+    const {clicked, ...actual} = layout(value, width, 5);
+    const {clicked: freshClick, ...expected} = editorView(value, width, 5);
+    assert.deepEqual(actual, expected);
+    for (let y = 0; y < actual.rows.length; y++) assert.deepEqual(clicked(2, y), freshClick(2, y));
+  };
+  let value = draft('多行草稿\nabcdef1234567890\n中文输入框');
+  for (const char of '文本👩‍💻abcdef\ne\u0301中文') {
+    value = insert(value, char);
+    check(value, 5);
+  }
+  for (let i = 0; i < 9; i++) {
+    value = edit(value, '', {backspace: true}, 5);
+    check(value, 5);
+  }
+  check(insert({...value, cursor: 1}, '开头'), 5);
+  check(value, 11);
+  check(pasteDraft(value, 'long\n'.repeat(80)), 11);
+  check(value, 11);
+});
+
+test('cached history and streaming markdown agree on wide tables and wrapped code', () => {
+  const message = {id: 'history', text: '| 名称 | 说明 |\n|---|---|\n| 中文 | **测试** |\n\n~~~ts\n' +
+    'const x = "👩‍💻"; // 一行代码\n'.repeat(70) + '~~~'};
+  for (const width of [10, 40, 88, 16]) {
+    for (const expanded of [new Set(), new Set(['search:code'])]) {
+      assert.deepEqual(renderHistoryMarkdown(message, width, expanded), renderMarkdown(message.text, width, message.id, expanded));
+    }
+  }
+});
 import {cleanText, clip, formatDuration, parseError, widthOf, wrap} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {Transcript} from '../dist/transcript.js';

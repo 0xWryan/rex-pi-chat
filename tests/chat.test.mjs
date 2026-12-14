@@ -183,6 +183,19 @@ test('switch cached Markdown and inline code colors without changing text or lay
   assert.deepEqual(draw(),darkRows);
 });
 
+test('coalesce trackpad drift by region but preserve boundaries, reversals and clicks', t => {
+  const raw = new EventEmitter();
+  raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
+  const input = new TerminalInput(raw);
+  input.setRawMode(true);
+  t.after(() => input.setRawMode(false));
+  const events = [];
+  input.listen(e => events.push(e), x => x < 20 ? 'sidebar' : 'chat');
+  const swipe = Array.from({length: 100}, (_, i) => '\x1b[<64;' + (30 + i % 5) + ';' + (5 + i % 7) + 'M').join('');
+  raw.emit('data', Buffer.from(swipe + '\x1b[<64;2;3M\x1b[<65;3;3M\x1b[<0;3;3M'));
+  assert.deepEqual(events.map(e => e.delta ?? e.kind), [-100, -1, 1, 'click']);
+});
+
 test('coalesce bursts across reads, keep direction and ignore horizontal trackpad motion', async t => {
   const raw = new EventEmitter();
   raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
@@ -232,6 +245,7 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   const remove = layer.add(node(9, 7, 2, 1), 'copy');
   layer.add(node(13, 7, 2, 1), 'fork');
   const first = await render();
+  assert.ok(first.startsWith('\x1b[?2026h') && first.endsWith('\x1b[?2026l'));
   const icons = [...first.matchAll(/a=t,[^;]+;([A-Za-z0-9+/=]+)/g)].map(m => m[1]);
   assert.equal(icons.length, 2);
   assert.notEqual(icons[0], icons[1]);

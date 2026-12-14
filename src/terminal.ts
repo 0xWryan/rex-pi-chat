@@ -37,16 +37,19 @@ export class TerminalInput extends PassThrough {
   private wheel?: Extract<TerminalEvent, {kind: 'wheel'}>;
   private raw = false;
   private listener?: (event: TerminalEvent) => void;
+  private wheelRegion?: (x: number) => string;
 
   constructor(private readonly terminal: ReadStream) {
     super();
   }
 
-  listen(listener: (event: TerminalEvent) => void): () => void {
+  listen(listener: (event: TerminalEvent) => void, wheelRegion?: (x: number) => string): () => void {
     this.listener = listener;
+    this.wheelRegion = wheelRegion;
     return () => {
       if (this.listener === listener) {
         this.listener = undefined;
+        this.wheelRegion = undefined;
         this.cancelWheel();
       }
     };
@@ -110,7 +113,10 @@ export class TerminalInput extends PassThrough {
   // different target so bounds and clicks are applied in input order.
   private queueWheel(x: number, y: number, delta: number) {
     if (this.wheel) {
-      if (this.wheel.x === x && this.wheel.y === y && this.wheel.delta * delta > 0) {
+      const sameTarget = this.wheelRegion
+        ? this.wheelRegion(this.wheel.x) === this.wheelRegion(x)
+        : this.wheel.x === x && this.wheel.y === y;
+      if (sameTarget && this.wheel.delta * delta > 0) {
         this.wheel.delta += delta;
         return;
       }

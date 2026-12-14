@@ -9,7 +9,7 @@ import {createElement} from 'react';
 
 import {
   BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, clampDragPoint, HELP_CHOICES, isBuiltinOrBash,
-  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, setBounded, setBoundedMap,
+  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, setBounded, setBoundedMap,
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
 import {CHANGELOG, DialogPanel, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
@@ -21,7 +21,53 @@ import {ActivityLine, Spinner} from '../dist/spinner.js';
 import {cleanText, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {writeLocalAsync} from '../dist/use-drafts.js';
-import {chatRows, layoutFor, TranscriptRow} from '../dist/views.js';
+import {chatRows, createChatLayout, layoutFor, TranscriptRow} from '../dist/views.js';
+
+test('resize keeps the reading position inside the same message or its leading gap', () => {
+  const rows = ids => ids.map(anchor => ({anchor, text: ''}));
+  const before = rows([0, undefined, 1, 1, 1, 1, undefined, 2]);
+  const after = rows([0, 0, 0, undefined, 1, 1, undefined, 2]);
+  assert.equal(reflowOffset(before, after, 1, 7), 3);
+  assert.equal(reflowOffset(before, after, 2, 7), 4);
+  assert.equal(reflowOffset(before, after, 5, 7), 5);
+  assert.equal(reflowOffset(before, after, 7, 4), 4);
+  assert.equal(reflowOffset(before, [], 6, 0), 0);
+});
+
+test('reuse stable history during streaming without changing grouping, anchors or model separators', t => {
+  t.after(() => applyScheme('dark'));
+  const layout = createChatLayout();
+  const history = [
+    {kind: 'user', id: 'u', text: '第一轮'},
+    {kind: 'assistant', id: 'a', text: '已完成', reply: {model: 'a', turnIndex: 0}},
+    {kind: 'user', id: 'v', text: '第二轮'},
+    {kind: 'tool', id: 't', name: 'read', status: 'done', output: 'ok'},
+  ];
+  const thinking = {kind: 'thinking', id: 'stream-thinking', text: '分析中', streaming: true};
+  const answer = {kind: 'assistant', id: 'stream', text: '回复'};
+  const open = new Set(['steps:t', 'stream-thinking']);
+  const check = (tail, width = 60, expanded = open, focus) => {
+    const items = history.concat(tail);
+    const rows = layout(items, width, expanded, focus);
+    assert.deepEqual(rows, chatRows(items, width, expanded, focus));
+    return rows;
+  };
+  const initial = check([thinking]);
+  const tool = {kind: 'tool', id: 't2', name: 'bash', status: 'running', output: 'running'};
+  assert.equal(check([tool])[0], initial[0]);
+  check([{...tool, output: 'running 2'}]);
+  const next = check([{...thinking, streaming: false}, answer]);
+  assert.equal(initial[0], next[0]);
+  check([{...thinking, streaming: false}, {...answer, text: '回复内容'}], 36);
+  check([thinking], 36, new Set(), 'steps:t');
+  check([answer]);
+  applyScheme('light');
+  check([answer]);
+  history[0] = {...history[0], text: '更新后的提问'};
+  check([answer]);
+  check([{...answer, id: 'final', reply: {model: 'b', turnIndex: 1}}]);
+  assert.deepEqual(layout([], 60, open), []);
+});
 
 test('center the welcome panel and keep its actions visible on short or narrow screens', () => {
   for (const [width, height] of [[28, 4], [28, 9], [52, 8], [52, 10], [108, 30]]) {

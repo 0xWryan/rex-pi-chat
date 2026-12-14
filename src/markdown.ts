@@ -225,9 +225,9 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   if (!cols) return [];
   const headerStyle: InlineStyle = {bold: true, fg: ansi.fgText};
   const headers = table.header.map(cell => inline(cell.tokens, headerStyle) || decodeEntities(cleanText(cell.text)));
-  const plainHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
   const body = table.rows.map(row => row.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text))));
   if (cols * 6 + 1 > maxWidth) {
+    const plainHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
     if (!body.length) return [
       ...plainHeaders.flatMap(h => wrap(h, maxWidth).map(text => ({text, bold: true}))),
     ];
@@ -239,7 +239,9 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   const natural = Array.from({length: cols}, (_, c) => {
     let w = Math.max(...(headers[c] ?? '').split('\n').map(line => widthOf(line)), 0);
     for (const row of body) {
-      w = Math.max(w, ...(row[c] ?? '').split('\n').map(line => widthOf(line)));
+      const cell = row[c] ?? '';
+      if (!cell.includes('\n')) w = Math.max(w, widthOf(cell));
+      else for (const line of cell.split('\n')) w = Math.max(w, widthOf(line));
     }
     return Math.max(3, w);
   });
@@ -261,7 +263,7 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   const formatRow = (cells: string[], isHeader = false): RenderedRow[] => {
     const wrapped = cells.map((cell, c) => {
       const colWidth = widths[c] ?? 3;
-      if (!isHeader) return wrap(cell, colWidth);
+      if (!isHeader) return !cell.includes('\n') && widthOf(cell) <= colWidth ? [cell.trim()] : wrap(cell, colWidth);
       return wrap(ansi.boldOn + ansi.fgText + cell + ansi.fgReset + ansi.boldOff, colWidth);
     });
     const height = Math.max(1, ...wrapped.map(lines => lines.length));
@@ -302,7 +304,8 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
   for (const rawLine of long && !open ? lines.slice(0, 6) : lines) {
     const highlighted = highlightCodeLine(rawLine, rawLang);
-    for (const [index, wrapped] of wrap(highlighted, innerWidth, true).entries()) {
+    const parts = widthOf(rawLine) <= innerWidth ? [highlighted.normalize()] : wrap(highlighted, innerWidth, true);
+    for (const [index, wrapped] of parts.entries()) {
       output.push({
         text: '  ' + wrapped,
         surface: color.surface, codeLine: cleanText(wrapped), continued: index > 0,
@@ -547,6 +550,18 @@ function canFreezePrefix(tokens: Token[]): number {
   // Do not split right inside trailing space after a list if another list item could follow.
   while (freezeEnd > 0 && tokens[freezeEnd - 1]!.type === 'space') freezeEnd--;
   return freezeEnd;
+}
+
+// Immutable history can be reflowed at another width without lexing it again.
+// Weak keys let a closed session release its parse trees.
+const parsedMessages = new WeakMap<object, Token[]>();
+export function renderHistoryMarkdown(message: {text: string; id: string}, width: number, expanded: ReadonlySet<string>) {
+  let tokens = parsedMessages.get(message);
+  if (!tokens) {
+    tokens = marked.lexer(cleanText(message.text));
+    if (message.text.length <= 32_768) parsedMessages.set(message, tokens);
+  }
+  return renderTokens(tokens, width, {messageId: message.id, expanded, block: 0});
 }
 
 export function renderMarkdown(source: string, width: number, messageId = '', expanded?: ReadonlySet<string>): RenderedRow[] {

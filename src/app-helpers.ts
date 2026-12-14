@@ -4,7 +4,7 @@ import type {Choice, SlashItem} from './panels.js';
 import type {Point} from './pointer.js';
 import {oneLine} from './text.js';
 import type {Item} from './transcript.js';
-import type {Layout} from './views.js';
+import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
   | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
@@ -113,6 +113,26 @@ export const clamp = (value: number, low: number, high: number) => Math.max(low,
 export function normalizeOffset(next: number | undefined, bottom: number): number | undefined {
   if (next === undefined || next >= bottom) return undefined;
   return Math.max(0, next);
+}
+
+// Keep the same message visible even when the viewport starts on a blank separator.
+export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, bottom: number): number {
+  let start = top;
+  while (start < before.length && before[start]?.anchor === undefined) start++;
+  const anchor = before[start]?.anchor;
+  if (anchor === undefined) return clamp(top, 0, bottom);
+  const next = after.findIndex(row => row.anchor === anchor);
+  if (next < 0) return clamp(top, 0, bottom);
+  if (start > top) return clamp(next - (start - top), 0, bottom);
+  while (start > 0 && before[start - 1]?.anchor === anchor) start--;
+  const length = (rows: ChatRow[], i: number) => {
+    let end = i + 1;
+    while (rows[end]?.anchor === anchor) end++;
+    return end - i;
+  };
+  const size = length(after, next);
+  const relative = Math.round((top - start) * size / length(before, start));
+  return clamp(next + Math.min(size - 1, relative), 0, bottom);
 }
 
 export function clampDragPoint(eventX: number, eventY: number, layout: Layout, top: number): Point {

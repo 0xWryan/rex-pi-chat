@@ -1,16 +1,16 @@
 import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Key} from 'ink';
 import {basename, dirname} from 'node:path';
-import {useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
+import {memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 
 import {
   BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp, clampDragPoint, extensionChoices,
   HELP_CHOICES, isBuiltinOrBash, MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES,
-  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, SEARCH_LABELS,
+  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, SEARCH_LABELS,
   setBounded, setBoundedMap, SOURCE_BADGES, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
 import type {Chat} from './chat.js';
-import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
+import {createEditorLayout, draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {gitReview} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {
@@ -28,10 +28,30 @@ import {applyScheme} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
-  Action, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut,
+  Action, Between, type ChatRow, createChatLayout, color, contextDetails, contextGauge, Cut,
   type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
+
+type RowAction = 'copy' | 'fork' | 'info' | 'retry' | 'press';
+
+const ChatLine = memo(function ChatLine({row, width, theme, done, highlight, onAction, onModel}: {
+  row: ChatRow; width: number; theme: typeof color; done?: IconName;
+  highlight: ReturnType<typeof lineSelection>;
+  onAction: (row: ChatRow, action: RowAction, x?: number) => void;
+  onModel?: () => void;
+}) {
+  const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
+  // TranscriptRow already bounds its text and interactive controls. Avoid
+  // applying a second clipping region for every visible terminal line.
+  return <Box width={width} height={1} flexShrink={0} paddingX={2}>
+    <TranscriptRow width={width - 4} row={row} theme={theme} done={done} highlight={highlight}
+      onPress={row.tool || linked ? ({x}) => onAction(row, 'press', x) : undefined}
+      onCopy={() => onAction(row, 'copy')} onFork={() => onAction(row, 'fork')}
+      onInfo={() => onAction(row, 'info')} onModel={onModel}
+      onRetry={() => onAction(row, 'retry')}/>
+  </Box>;
+});
 
 export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
@@ -97,11 +117,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const requestedSidebar = sidebarOpen && columns >= 90 ? clamp(Math.floor(columns * 0.22), 26, 30) : 0;
   const effectiveMainWidth = columns - (requestedSidebar > 0 && columns - requestedSidebar - 1 >= 34 ? requestedSidebar + 1 : 0);
   const draftWidth = Math.max(4, laneWidth(effectiveMainWidth) - 6);
-  const fullEditor = useMemo(() => editorView(value, draftWidth, 5), [value, draftWidth]);
+  const [layoutEditor] = useState(createEditorLayout);
+  const fullEditor = useMemo(() => layoutEditor(value, draftWidth, 5), [layoutEditor, value, draftWidth]);
   const sessionId = state.state?.sessionId;
-  const hasConversation = state.items.some(item => item.kind === 'user');
+  const firstQuestion = state.items.find(item => item.kind === 'user');
+  const hasConversation = Boolean(firstQuestion);
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
-  const files = attachments.get(sessionId ?? '') ?? [];
+  const files = useMemo(() => attachments.get(sessionId ?? '') ?? [], [attachments, sessionId]);
   const filenames = useMemo(() => files.map(file => file.name), [files]);
   const layout = useMemo(
     () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0),
@@ -110,7 +132,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const namedSession = oneLine(state.state?.sessionName ?? '');
-  const sessionTitle = namedSession || titleOf(state.items);
+  const sessionTitle = useMemo(() => namedSession || titleOf(firstQuestion ? [firstQuestion] : []), [namedSession, firstQuestion]);
   const sessions = useMemo(() => {
     const list = state.sessions.map(session => session.id === sessionId ? {...session, title: sessionTitle} : session);
     if (sessionId && !list.some(session => session.id === sessionId)) {
@@ -118,11 +140,12 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
     return list;
   }, [sessionId, sessionTitle, state.sessions, state.state?.sessionFile]);
-  const activeSession = sessions.find(s => s.id === sessionId);
-  const sideLines = useMemo(() => sidebarLines(sessions, sessionId), [sessions, sessionId]);
+  const activeSession = useMemo(() => sessions.find(s => s.id === sessionId), [sessions, sessionId]);
+  const sideLines = useMemo(() => layout.sidebarWidth ? sidebarLines(sessions, sessionId) : [],
+    [layout.sidebarWidth, sessions, sessionId]);
   const sidebarCapacity = Math.max(1, height - layout.chatY - 5);
   const sideMax = Math.max(0, sideLines.length - sidebarCapacity);
-  const sideActive = sideLines.findIndex(line => line.session?.id === sessionId);
+  const sideActive = useMemo(() => sideLines.findIndex(line => line.session?.id === sessionId), [sideLines, sessionId]);
   useEffect(() => {
     if (sideActive < 0) return;
     setSidebarOffset(old => clamp(old, Math.max(0, sideActive - sidebarCapacity + 1), Math.min(sideActive, sideMax)));
@@ -142,42 +165,33 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   const searching = Boolean(find?.text.trim());
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
+  const [layoutChat] = useState(createChatLayout);
   const content = useMemo(
-    () => items.length ? chatRows(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel) : [],
-    [items, layout.lane, visibleExpanded, focus, toolFocus, activeModel, palette],
+    () => layoutChat(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel),
+    [layoutChat, items, layout.lane, visibleExpanded, focus, toolFocus, activeModel, palette],
   );
 
-  const toggleables = useMemo(() => content.flatMap(row => row.tool ? [row.tool] : []), [content]);
-  const allSteps = useMemo(() => content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []), [content]);
   const findWidth = Math.max(6, layout.lane - 22);
   const findView = useMemo(() => find ? editorView(find, findWidth, 1) : undefined, [find, findWidth]);
   const matches = useMemo(() => find && items.length ? findMatches(content, layout.lane - 4, find.text) : [],
     [find, content, layout.lane, items.length]);
   const currentMatch = matches.length ? matches[matchIndex % matches.length] : undefined;
   const bottom = Math.max(0, content.length - layout.chatRows);
+  const scrollState = useRef({sessionId, content, top: 0, width: layout.lane});
+  const old = scrollState.current;
+  const reflow = !currentMatch && offset !== undefined && old.sessionId === sessionId && old.width !== layout.lane;
   const top = currentMatch ? clamp(currentMatch.start.y - Math.floor(layout.chatRows / 3), 0, bottom)
+    : reflow ? reflowOffset(old.content, content, old.top, bottom)
     : offset === undefined ? bottom : clamp(offset, 0, bottom);
-  const scrollState = useRef({sessionId, content, top, width: layout.lane});
-  useEffect(() => {
-    const old = scrollState.current;
-    if (old.sessionId === sessionId && old.width !== layout.lane && offset !== undefined) {
-      const anchor = old.content[old.top]?.anchor;
-      if (anchor !== undefined) {
-        const first = old.content.findIndex(r => r.anchor === anchor);
-        const next = content.findIndex(r => r.anchor === anchor);
-        if (next >= 0) {
-          const scaled = next + Math.round((old.top - first) * old.width / layout.lane);
-          setOffset(normalizeOffset(clamp(scaled, 0, bottom), bottom));
-        }
-      }
-    }
+  useLayoutEffect(() => {
     scrollState.current = {sessionId, content, top, width: layout.lane};
-  }, [content, sessionId, top, offset, bottom, layout.lane]);
+    if (reflow) setOffset(normalizeOffset(top, bottom));
+  }, [content, sessionId, top, reflow, bottom, layout.lane]);
 
   const editor = useMemo(
     () => fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
-      ? fullEditor : editorView(value, draftWidth, layout.inputRows),
-    [fullEditor, layout.inputRows, value, draftWidth],
+      ? fullEditor : layoutEditor(value, draftWidth, layout.inputRows),
+    [layoutEditor, fullEditor, layout.inputRows, value, draftWidth],
   );
   const extension = state.dialog;
 
@@ -747,6 +761,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function toggleAllExpand() {
+    const allSteps = content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []);
     const targets = [...new Set([...allSteps, ...items.flatMap(i => i.kind === 'tool' ? [i.id] : [])])];
     if (!targets.length) {
       showFeedback('暂无可展开的工具或思考块');
@@ -1025,7 +1040,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function selectTool(delta: number) {
-    if (!toggleables.length) return;
+    const toggleables: string[] = [];
+    for (const line of content) if (line.tool) toggleables.push(line.tool);
+    if (!toggleables.length) return false;
     const index = toggleables.indexOf(toolFocus ?? '');
     const id = toggleables[clamp((index < 0 ? toggleables.length - 1 : index) + delta, 0, toggleables.length - 1)];
     setToolFocus(id);
@@ -1033,6 +1050,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (row >= 0 && (row < top || row >= top + layout.chatRows)) {
       setOffset(normalizeOffset(clamp(row, 0, bottom), bottom));
     }
+    return true;
   }
 
   function toggleTool(id: string) {
@@ -1185,8 +1203,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
     if (key.tab) {
-      if (focus === 'draft' && toggleables.length) {
-        selectTool(0);
+      if (focus === 'draft' && selectTool(0)) {
         setFocus('tools');
       } else {
         setFocus('draft');
@@ -1326,8 +1343,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
   });
 
+  // Trackpad gestures can drift across cells without changing the scroll target.
+  const wheelRegion = useEffectEvent((x: number) =>
+    panel || slashOpen ? 'menu' : x < layout.sidebarWidth ? 'sidebar' : 'chat');
   useEffect(() => {
-    const unsubscribe = terminal.listen(terminalEvent);
+    const unsubscribe = terminal.listen(terminalEvent, wheelRegion);
     if (process.stdout.isTTY) process.stdout.write(schemeOn);
     return () => {
       if (process.stdout.isTTY) process.stdout.write(schemeOff);
@@ -1337,6 +1357,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   // Stable callback bridge so React.memo subtrees (Composer, Sidebar, DialogPanel, SlashPopup, Toast) skip unrelated re-renders.
   const callbacks = {
+    onRowAction,
     insertQuote,
     onEdit: ({x, y}: Point) => {
       setFocus('draft');
@@ -1371,6 +1392,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
   const ui = useMemo(() => ({
+    onRowAction: (row: ChatRow, action: RowAction, x?: number) => callbacksRef.current.onRowAction(row, action, x),
     insertQuote: (text: string) => callbacksRef.current.insertQuote(text),
     onEdit: (pt: Point) => callbacksRef.current.onEdit(pt),
     onBranch: () => callbacksRef.current.onBranch(),
@@ -1460,23 +1482,21 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     ], '用当前模型重发，保留原会话。文件修改不会撤销，命令和工具可能再次执行。');
   }
 
-  function renderRow(row: ChatRow, width: number, index: number) {
-    const id = row.code?.id ?? items[row.anchor ?? -1]?.id;
-    const retryTurn = row.retryTurn;
-    const copy = () => {
+  async function onRowAction(row: ChatRow, action: RowAction, x = 0) {
+    if (action === 'retry' && row.retryTurn !== undefined) return retry(row.retryTurn);
+    if (action === 'copy') {
+      const id = row.code?.id ?? items[row.anchor ?? -1]?.id;
       copyText(row.code?.source ?? row.copy ?? '', () => {
         if (id) setCheck({id, action: 'copy'});
       });
-    };
-    const fork = async () => {
+    } else if (action === 'fork') {
       const turn = row.forkTurn;
       if (turn === undefined || !guardReady('分叉会话')) return;
       if (!await chat.forkFromTurn(turn)) return;
       // Loading a fork rebuilds the transcript with new message IDs.
       const item = chat.snapshot().items.findLast(i => i.kind === 'assistant' && i.reply?.turnIndex === turn);
       if (item) setCheck({id: item.id, action: 'fork'});
-    };
-    const info = () => {
+    } else if (action === 'info') {
       if (row.bubble) {
         const turn = row.bubble.turn;
         const item = items[row.anchor ?? -1];
@@ -1509,25 +1529,18 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         setCodeOffset(0);
         return showOptions('code', row.code.source.split('\n').map(label => ({label})), row.code.language + ' · ' + row.code.lines + ' 行');
       }
-    };
-    const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
-    return <TranscriptRow width={width} row={row} theme={palette}
-      done={check && check.id === id ? check.action : undefined}
-      highlight={lineSelection(row, index, width, highlight ?? currentMatch)}
-      onPress={row.tool ? () => {
+    } else if (action === 'press') {
+      if (row.tool) {
         setToolFocus(row.tool);
-        toggleTool(row.tool!);
-      } : linked ? ({x}) => {
-        const target = targetAt(row.text, x - (row.marker ? 3 : 0));
-        if (!target) return;
-        const action = /^https?:/.test(target)
-          ? workspace ? openInRex(workspace, target) : undefined
-          : openProjectFile(chat.options.cwd, target);
-        if (action) void action.catch(() => showFeedback('无法打开 ' + target, 'warning'));
-      } : undefined}
-      onCopy={copy} onFork={fork} onInfo={info}
-      onModel={ready ? ui.onModel : undefined}
-      onRetry={retryTurn === undefined ? undefined : () => retry(retryTurn)}/>;
+        return toggleTool(row.tool);
+      }
+      const target = targetAt(row.text, x - (row.marker ? 3 : 0));
+      if (!target) return;
+      const opening = /^https?:/.test(target)
+        ? workspace ? openInRex(workspace, target) : undefined
+        : openProjectFile(chat.options.cwd, target);
+      if (opening) void opening.catch(() => showFeedback('无法打开 ' + target, 'warning'));
+    }
   }
 
   const main: ReactNode[] = [];
@@ -1551,7 +1564,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         filenames={filenames} onManage={ui.onManage}/>);
       y += layout.formHeight - 1;
     } else {
-      const row = content[top + y - layout.chatY];
+      const index = top + y - layout.chatY;
+      const row = content[index];
       const inChat = y >= layout.chatY && y < layout.statusY;
       const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
       if (inChat && (modal || masked)) {
@@ -1568,9 +1582,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         continue;
       }
       main.push(inChat && row && !lane.has(y)
-        ? <Row key={y} width={w} padding={2}>
-          {renderRow(row, w - 4, top + y - layout.chatY)}
-        </Row>
+        ? <ChatLine key={'chat:' + index} width={w} row={row} theme={palette}
+          done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
+          highlight={lineSelection(row, index, w - 4, highlight ?? currentMatch)}
+          onAction={ui.onRowAction} onModel={row.errorAction && ready ? ui.onModel : undefined}/>
         : <Row key={y} width={w} padding={y === layout.footerY ? 0 : 2}>{lane.get(y)}</Row>);
     }
   }
