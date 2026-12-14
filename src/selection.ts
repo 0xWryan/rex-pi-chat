@@ -1,6 +1,6 @@
 import type {Point} from './pointer.js';
 import type {ChatRow} from './views.js';
-import {cleanText, clip, widthOf} from './text.js';
+import {cleanText, clip, DISPLAY_GAP, stripDisplayGap, widthOf} from './text.js';
 
 const segments = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
@@ -12,8 +12,8 @@ export function range(a: Point, b: Point): Range {
 }
 
 function rowDisplayGeometry(row: ChatRow, width: number) {
-  const prefix = row.bubble ? 2 : row.marker ? 3 : 0;
-  const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
+  const prefix = row.bubble ? 4 : row.codeLine !== undefined ? 1 : row.marker ? 3 : 0;
+  const suffix = row.codeLine !== undefined ? 1 : row.status ? widthOf(row.status.text) + 4 : 0;
   const budget = row.bubble?.textWidth ?? Math.max(1, width - prefix - suffix);
   const shift = row.codeLine !== undefined ? 2 : row.indent ?? 0;
   return {prefix, budget, shift};
@@ -48,8 +48,9 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
   for (let i = Math.max(0, span.start.y); i <= Math.min(span.end.y, rows.length - 1); i++) {
     const row = rows[i]!;
     const part = lineSelection(row, i, width, span);
-    if (part && row.continued && fragments.length) fragments[fragments.length - 1] += (row.joiner ?? '') + part.selected;
-    else if (part) fragments.push(part.selected);
+    const selected = part && (row.codeLine !== undefined ? part.selected : stripDisplayGap(part.selected));
+    if (part && row.continued && fragments.length) fragments[fragments.length - 1] += (row.joiner ?? '') + selected;
+    else if (part) fragments.push(selected!);
     else if (!row.skipSelection && (row.codeLine === '' || !row.text)) fragments.push('');
   }
   return fragments.join('\n').replace(/^\n+|\n+$/g, '');
@@ -86,6 +87,10 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
       for (let i = 0; i < row.joiner.length; i++) cells.push({x,y});
     }
     for (const {segment} of segments.segment(body)) {
+      if (segment === DISPLAY_GAP && row.codeLine === undefined) {
+        x += 1;
+        continue;
+      }
       const token = segment.toLowerCase();
       haystack += token;
       for (let i = 0; i < token.length; i++) cells.push({x,y});

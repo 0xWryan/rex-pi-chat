@@ -348,15 +348,17 @@ test('align prompt bands and composer frames across wrapped Chinese and emoji', 
     assert.ok(rows.length >= 4);
     const bubbles = rows.map((row, index) => createElement(TranscriptRow, {key: index, width, row}));
     const rendered = renderToString(createElement(Box, {flexDirection: 'column'}, bubbles), {columns});
-    assert.doesNotMatch(rendered, /\x1b\[[0-9;]*48;[25];/);
+    if (rendered.includes('\x1b[')) {
+      for (const line of rendered.split('\n')) assert.match(line, /\x1b\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];)/);
+    }
     const bubble = cleanText(rendered);
     assert.doesNotMatch(bubble, /[│╭╰]/);
     const lines = bubble.split('\n').filter(line => line.trim());
-    assert.match(lines[0], /^❯ 中文/);
+    assert.match(lines[0], /^  ❯ 中文/);
     assert.equal(bubble.includes('09:07'), width >= 48);
     assert.equal(selectedText(rows,width,range({x:0,y:0},{x:width-1,y:rows.length-1})),value.text);
     for (const line of lines.slice(1)) {
-      assert.ok(line.startsWith('  '));
+      assert.ok(line.startsWith('    '));
       assert.ok(widthOf(line) <= width);
     }
 
@@ -460,22 +462,26 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
   }
 });
 
-test('Retry belongs to the failed prompt, including after reload and automatic recovery', () => {
+test('failed state belongs to the failed prompt without rendering an inline retry row', () => {
   const transcript = new Transcript();
   const messages = [
     {role: 'user', content: '失败的问题'},
     {role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Unauthorized'},
   ];
-  const retries = () => chatRows(transcript.snapshot(), 48, new Set()).filter(row => row.retryTurn !== undefined);
+  const failedTurns = () => transcript.snapshot()
+    .filter(item => item.kind === 'user')
+    .map((item, turn) => item.failed ? turn : -1)
+    .filter(turn => turn >= 0);
   transcript.reset(messages);
   const failed = transcript.snapshot();
-  assert.deepEqual(retries().map(row => [row.text, row.retryTurn, row.anchor]), [['Retry', 0, 0]]);
+  assert.deepEqual(failedTurns(), [0]);
+  assert.equal(chatRows(failed, 48, new Set()).some(row => row.text === 'Retry'), false);
   transcript.message({role: 'assistant', content: '恢复了', stopReason: 'stop'});
   assert.equal(failed[0].failed, true);
-  assert.equal(retries().length, 0);
+  assert.deepEqual(failedTurns(), []);
   transcript.reset([...messages, {role: 'user', content: '第二个问题'}, {role: 'assistant', content: [], stopReason: 'aborted'}]);
   transcript.add('error', 'unrelated failure');
-  assert.deepEqual(retries().map(row => row.retryTurn), [0]);
+  assert.deepEqual(failedTurns(), [0]);
 });
 
 test('reply actions and statistics share one line even with long model names', () => {
@@ -588,7 +594,7 @@ test('render rich markdown tables, aligned code frames, checklists, and ANSI-saf
   const rows = renderMarkdown(md, 60);
   const plain = rows.map(r => cleanText(r.text));
   assert.ok(plain.some(line => line.includes('☑ 完成重构') && !line.includes('[x]')));
-  assert.ok(plain.some(line => /列A +列B/.test(line)));
+  assert.ok(plain.some(line => /列\u2009?A +列\u2009?B/.test(line)));
   assert.ok(rows.some(row => row.code?.language === 'ts'));
   assert.ok(rows.some(row => row.codeLine === 'const x = 1;'));
   assert.ok(plain.every(line => !/[┌┐╭╰]/.test(line)));
@@ -804,8 +810,23 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   const open = chatRows([item], 36, new Set([header.code.id]));
   assert.ok(open.some(r => r.text.includes('value21')));
   const rendered = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:header}),{columns:36}));
-  assert.equal(widthOf(rendered.trimEnd()),32);
-  assert.match(rendered, /^  ts +view  ⧉/);
+  assert.equal(widthOf(rendered),36);
+  assert.match(rendered, /^╭─ ts ─+ view  ⧉  ─╮$/);
+  const bodyRow = rows.find(r => r.codeLine !== undefined);
+  const renderedBody = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:bodyRow}),{columns:36}));
+  assert.equal(widthOf(renderedBody), 36);
+  assert.match(renderedBody, /^│  const value0 .*│$/);
+  const footer = rows.find(r => r.codeEnd);
+  const renderedFooter = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:footer}),{columns:36}));
+  assert.equal(widthOf(renderedFooter), 36);
+  assert.match(renderedFooter, /^╰─ ▸ 展开其余 16 行 ─+╯$/);
+  const plainBlock = chatRows([{kind:'assistant', id:'plain', text:'```\ndist\n```'}], 36, new Set());
+  const plainHeader = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:plainBlock.find(r => r.code)}),{columns:36}));
+  assert.equal(widthOf(plainHeader), 36);
+  assert.match(plainHeader, /^╭─+ view  ⧉  ─╮$/);
+  assert.doesNotMatch(plainHeader, /text/);
+  const plainFooter = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:plainBlock.find(r => r.codeEnd)}),{columns:36}));
+  assert.equal(plainFooter, '╰' + '─'.repeat(34) + '╯');
 });
 
 test('composer stays compact without a permanent toolbar', () => {
@@ -883,7 +904,7 @@ test('select whole graphemes across terminal cells in either direction without c
   assert.equal(selectedText(rows, 20, range(a,b)), selectedText(rows, 20, range(b,a)));
   assert.deepEqual(lineSelection(rows[0], 0, 20, range({x:5,y:0},{x:5,y:0})),
     {before:'前文',selected:'👩‍💻',after:'e\u0301'});
-  assert.equal(selectedText(rows, 20, range({x:3,y:3},{x:4,y:3})), '内容');
+  assert.equal(selectedText(rows, 20, range({x:4,y:3},{x:5,y:3})), '内容');
   const code = 'if (true) {\n\n  const name = "这是一个很长的测试";\n}';
   const rendered = renderMarkdown('~~~ts\n' + code + '\n~~~', 22);
   assert.equal(selectedText(rendered,22,range({x:0,y:0},{x:21,y:rendered.length-1})),code);
@@ -944,7 +965,7 @@ test('quiet transcript groups real tools, deduplicates files and marks model tra
   assert.ok(separator>0);
   assert.equal(rows[separator+2].bubble.turn,1);
   assert.equal(rows[separator+2].anchor,6);
-  const x = 2;
+  const x = 4;
   assert.equal(selectedText(rows,72,range({x,y:1},{x:x+1,y:1})),'你');
 });
 
@@ -952,7 +973,7 @@ test('short prompts have blank padding without including decoration in selection
   for (const text of ['你好哇','A','👩‍💻']) {
     const rows = chatRows([{kind:'user',id:'one',text}],48,new Set()).filter(r=>r.bubble);
     assert.deepEqual(rows.map(r=>r.bubble.edge),['top',undefined,'bottom']);
-    assert.ok(rows.every(r=>r.bubble.textWidth === 44 && r.bubble.turn===0 && r.anchor===0));
+    assert.ok(rows.every(r=>r.bubble.textWidth === 42 && r.bubble.turn===0 && r.anchor===0));
     assert.equal(selectedText(rows,48,range({x:0,y:0},{x:47,y:2})), text);
     assert.equal(findMatches(rows,48,text)[0].start.y,1);
     assert.deepEqual(findMatches(rows,48,'▀'),[]);
@@ -1049,4 +1070,63 @@ test('match file paths with line ranges, locate clicked cells and review Git sec
   assert.deepEqual(matchPaths(files,'pnls:14-19'),['panels.tsx:14-19']);
   assert.equal(targetAt('入口 src/panels.tsx:31。',7),'src/panels.tsx:31');
   assert.equal(targetAt('入口 src/panels.tsx:31。',2),undefined);
+});
+
+test('typography: emphasis, CJK gap, code wrap marker, links, rules and plain user text', () => {
+  applyScheme('dark');
+  const width = 40;
+
+  // Strong is brighter than body text; CJK emphasis gains an underline, Latin keeps plain italic.
+  const strong = renderMarkdown('**重点**', width)[0].text;
+  assert.ok(strong.includes(ansi.boldOn + ansi.fgAccent), JSON.stringify(strong));
+  const cjkEm = renderMarkdown('*强调*', width)[0].text;
+  assert.ok(cjkEm.includes(ansi.underlineOn) && !cjkEm.includes(ansi.fgSecondary), JSON.stringify(cjkEm));
+  const latinEm = renderMarkdown('*stress*', width)[0].text;
+  assert.ok(latinEm.includes(ansi.italicOn) && !latinEm.includes(ansi.underlineOn), JSON.stringify(latinEm));
+  // Emphasis inside a link must not cut the link underline short.
+  const linkEm = renderMarkdown('[看 *这里* 吧](https://a.dev/x)', 60)[0].text;
+  assert.equal(linkEm.split(ansi.underlineOff).length - 1, 1, JSON.stringify(linkEm));
+
+  // CJK/Latin gap is shown but never copied or required by search.
+  const source = '使用React和Node22渲染，`npm`不变';
+  const rows = renderMarkdown(source, width);
+  assert.equal(cleanText(rows[0].text).replace(/\u00a0/g, ' '), '使用\u2009React\u2009和\u2009Node22\u2009渲染，npm\u2009不变');
+  // Gaps also apply across style boundaries, but stay outside the styled span and never enter inline code.
+  const bold = renderMarkdown('使用**React**和`a中b`', width)[0].text;
+  assert.equal(cleanText(bold), '使用\u2009React\u2009和\u2009a中b');
+  assert.ok(bold.includes('使用\u2009' + ansi.boldOn), JSON.stringify(bold));
+  assert.equal(selectedText(rows, width, range({x: 0, y: 0}, {x: width, y: rows.length - 1})), '使用React和Node22渲染，npm不变');
+  const hit = findMatches(rows, width, 'React和Node22');
+  assert.equal(hit.length, 1);
+  assert.equal(selectedText(rows, width, hit[0]), 'React和Node22');
+  // A wrap at the gap neither starts a row with it nor copies it as a space.
+  for (const w of [6, 7, 8, 9, 10]) {
+    const narrow = renderMarkdown('中文中文English单词', w);
+    assert.ok(narrow.every(r => !cleanText(r.text).startsWith('\u2009')), JSON.stringify(narrow.map(r => r.text)));
+    assert.equal(selectedText(narrow, w, range({x: 0, y: 0}, {x: w, y: narrow.length - 1})), '中文中文English单词');
+  }
+
+  // Wrapped code continuations carry a marker, but copies keep the original source.
+  const code = 'const message = "a long line that must wrap";';
+  const codeRows = renderMarkdown('```ts\n' + code + '\n```', 24);
+  const lines = codeRows.filter(r => r.codeLine !== undefined);
+  assert.ok(lines.length > 1 && lines.slice(1).every(r => cleanText(r.text).startsWith('↪ ')));
+  assert.ok(cleanText(lines[0].text).startsWith('  '));
+  assert.equal(selectedText(codeRows, 24, range({x: 0, y: 0}, {x: 23, y: codeRows.length - 1})), code);
+
+  // A label that restates its URL shows the clickable URL once.
+  const dup = cleanText(renderMarkdown('[github.com/a/b](https://github.com/a/b/)', 60)[0].text);
+  assert.equal(dup, 'https://github.com/a/b/');
+  assert.equal(targetAt(dup, 3), 'https://github.com/a/b/');
+  const named = cleanText(renderMarkdown('[文档](https://a.dev)', 60)[0].text);
+  assert.equal(named, '文档 (https://a.dev)');
+
+  // Horizontal rules span the prose measure and stay out of copies.
+  const hr = renderMarkdown('a\n\n---\n\nb', width).find(r => r.text.startsWith('─'));
+  assert.equal(hr.text, '─'.repeat(width));
+  assert.equal(hr.skipSelection, true);
+
+  // User messages are not bolded wholesale.
+  const user = chatRows([{kind: 'user', id: 'u', text: '你好\n第二行'}], width, new Set());
+  assert.ok(user.filter(r => r.bubble && r.text).every(r => !r.bold));
 });

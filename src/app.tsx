@@ -33,7 +33,7 @@ import {
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
 
-type RowAction = 'copy' | 'fork' | 'info' | 'retry' | 'press';
+type RowAction = 'copy' | 'fork' | 'info' | 'press';
 
 const ChatLine = memo(function ChatLine({row, width, theme, done, highlight, onAction, onModel}: {
   row: ChatRow; width: number; theme: typeof color; done?: IconName;
@@ -48,8 +48,7 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, highlight, onA
     <TranscriptRow width={width - 4} row={row} theme={theme} done={done} highlight={highlight}
       onPress={row.tool || linked ? ({x}) => onAction(row, 'press', x) : undefined}
       onCopy={() => onAction(row, 'copy')} onFork={() => onAction(row, 'fork')}
-      onInfo={() => onAction(row, 'info')} onModel={onModel}
-      onRetry={() => onAction(row, 'retry')}/>
+      onInfo={() => onAction(row, 'info')} onModel={onModel}/>
   </Box>;
 });
 
@@ -1483,7 +1482,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   async function onRowAction(row: ChatRow, action: RowAction, x = 0) {
-    if (action === 'retry' && row.retryTurn !== undefined) return retry(row.retryTurn);
     if (action === 'copy') {
       const id = row.code?.id ?? items[row.anchor ?? -1]?.id;
       copyText(row.code?.source ?? row.copy ?? '', () => {
@@ -1502,10 +1500,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         const item = items[row.anchor ?? -1];
         if (item?.kind !== 'user') return;
         const options: Choice[] = [
-          {label: 'Copy', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
+          {label: 'copy', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
         ];
         if (ready) options.unshift({label: 'edit', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
-        if (item.failed) options.unshift({label: 'Retry', action: () => retry(turn)});
+        if (item.failed) options.unshift({label: 'retry', action: () => retry(turn)});
         if (item.text.includes('[图片]') && item.id !== 'pending-prompt') {
           options.push({label: '预览图片', action: () => {
             const reqId = ++serial.current;
@@ -1527,7 +1525,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       }
       if (row.code) {
         setCodeOffset(0);
-        return showOptions('code', row.code.source.split('\n').map(label => ({label})), row.code.language + ' · ' + row.code.lines + ' 行');
+        const subtitle = (row.code.language || 'text') + ' · ' + row.code.lines + ' 行';
+        return showOptions('code', row.code.source.split('\n').map(label => ({label})), subtitle);
       }
     } else if (action === 'press') {
       if (row.tool) {
@@ -1570,7 +1569,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
       if (inChat && (modal || masked)) {
         const text = row && !row.copy && !row.skipSelection
-          ? (row.bubble ? '  ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
+          ? (row.bubble ? '    ' : row.codeLine !== undefined ? ' ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
         const leftWidth = masked ? Math.max(0, overlayRect.x - layout.laneLeft - 4) : w - 4;
         const rightStart = masked ? overlayRect.x - layout.laneLeft + overlayRect.width : w - 4;
         main.push(<Row key={y} width={w} padding={2}>

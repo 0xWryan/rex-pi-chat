@@ -6,6 +6,11 @@ const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 const widthCache = new Map<string, number>();
 const MAX_WIDTH_CACHE = 4096;
 
+// A one-cell space inserted for display only (CJK/Latin gap). Copy and search remove it.
+export const DISPLAY_GAP = '\u2009';
+export const stripDisplayGap = (value: string) => value.replaceAll(DISPLAY_GAP, '');
+const isGap = (value: string) => value === ' ' || value === DISPLAY_GAP;
+
 export function widthOf(value: string): number {
   const len = value.length;
   if (len === 0) return 0;
@@ -184,8 +189,11 @@ function applySgr(styles: Map<SgrSlot, string>, sequence: string): void {
 }
 
 const WORD_CHAR = /^(?:[\w./:@-]|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{N}])/u;
-const KINSOKU_LEAD = /^[，。、！？；：）】》」”]/u;
-const KINSOKU_TRAIL = /^[（【《「“]/u;
+// Lines must not start with closing punctuation, nor end with opening punctuation.
+const KINSOKU_LEAD = /^[，。、！？；：）】》」』〕’”…%,.;:!?)\]}]/u;
+const KINSOKU_TRAIL = /^[（【《「『〔‘“(\[{]/u;
+// Doubled ellipsis and em dash are a single mark and must not split.
+const INSEPARABLE = new Set(['…', '—']);
 const SGR_SPLIT = /(\x1b\[[0-9;]*m)/;
 
 // Measure grapheme cells once. Prefer keeping identifiers intact and split long paths at a slash.
@@ -211,14 +219,16 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
   const output: WrappedRow[] = [];
   let start = 0, previousEnd = 0;
   while (start < cells.length) {
-    if (cells[start]!.text === ' ') { start++; continue; }
+    if (isGap(cells[start]!.text)) { start++; continue; }
     let end = start, used = 0, normal = start, slash = start;
     while (end < cells.length && used + cells[end]!.size <= width) {
       const c = cells[end]!.text;
       used += cells[end]!.size;
       end++;
       const next = cells[end]?.text ?? '';
-      if (KINSOKU_LEAD.test(next) || KINSOKU_TRAIL.test(c)) continue;
+      // After a space, a leading '.' or ')' starts a new token (e.g. `.env`), so allow the break.
+      if ((c !== ' ' && KINSOKU_LEAD.test(next)) || KINSOKU_TRAIL.test(c)) continue;
+      if (c === next && INSEPARABLE.has(c)) continue;
       if (!WORD_CHAR.test(c) || !WORD_CHAR.test(next)) normal = end;
       if (c === '/') slash = end;
     }
@@ -227,13 +237,13 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       else if (slash > start) end = slash;
     }
     end = Math.max(start + 1, end);
-    while (end > start + 1 && cells[end - 1]!.text === ' ') end--;
+    while (end > start + 1 && isGap(cells[end - 1]!.text)) end--;
     let line = cells[start]!.style + cells[start]!.text;
     for (let i = start + 1; i < end; i++) line += cells[i]!.prefix + cells[i]!.text;
     output.push({
       text: line + (line.includes('\x1b') ? '\x1b[0m' : ''),
       continued: output.length > 0,
-      joiner: previousEnd ? ' '.repeat(start - previousEnd) : '',
+      joiner: previousEnd ? stripDisplayGap(cells.slice(previousEnd, start).map(cell => cell.text).join('')) : '',
     });
     previousEnd = start = end;
   }

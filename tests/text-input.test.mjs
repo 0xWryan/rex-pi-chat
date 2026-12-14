@@ -570,3 +570,36 @@ test('references keep special-space filenames, match empty needles, parse rich t
   await assert.rejects(openProjectFile(proj, '../outside.txt'), /仅可打开项目内的文件/);
   await assert.rejects(openProjectFile(root, 'src'), /仅可打开项目内的文件/);
 });
+
+test('typography: prose measure, heading hierarchy, kinsoku and ordered list alignment', () => {
+  const plain = rows => rows.map(r => textMod.cleanText(r.text));
+
+  // Prose caps at the reading measure; code blocks still use the full lane.
+  const long = '中文'.repeat(80);
+  const proseRows = renderMarkdown(long + '\n\n```txt\n' + 'x'.repeat(100) + '\n```', 108);
+  assert.ok(proseRows.filter(r => r.codeLine === undefined).every(r => textMod.widthOf(r.text) <= 84));
+  assert.ok(proseRows.some(r => r.codeLine !== undefined && textMod.widthOf(r.text) > 84));
+
+  // h1 gets a rule; headings bind to the next block; h1/h2 open with an extra blank line.
+  const doc = plain(renderMarkdown('Intro\n\n# Title\n\nBody\n\n## Section\n\nMore\n\n### Sub\n\nEnd', 60));
+  assert.deepEqual(doc, ['Intro', '', '', 'Title', '─────', 'Body', '', '', 'Section', 'More', '', 'Sub', 'End']);
+  const h2 = renderMarkdown('## A', 60)[0];
+  const h4 = renderMarkdown('#### A', 60)[0];
+  assert.notEqual(h2.tone, h4.tone);
+
+  // No line may begin with closing punctuation, ASCII or full-width; ellipses never split.
+  for (const width of [6, 7, 8, 9, 10, 11]) {
+    for (const source of ['abcde, fghij; klmno!', '中文中文中文，中文。', '这是50%的数据', '等等……然后', '前——后面的字']) {
+      const lines = textMod.wrap(source, width);
+      assert.ok(lines.slice(1).every(l => !/^[,;!，。%]/.test(l)), JSON.stringify(lines));
+      assert.ok(!/…\n…|—\n—/.test(lines.join('\n')), JSON.stringify(lines));
+    }
+  }
+  assert.deepEqual(textMod.wrap('see .env file', 5), ['see', '.env', 'file']);
+
+  // Ordered list numbers are right-aligned so bodies share one column.
+  const items = Array.from({length: 10}, (_, i) => `${i + 1}. item`).join('\n');
+  const listRows = plain(renderMarkdown(items, 40));
+  assert.equal(listRows[0], ' 1. item');
+  assert.equal(listRows.at(-1), '10. item');
+});

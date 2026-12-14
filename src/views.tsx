@@ -93,7 +93,6 @@ export type ChatRow = RenderedRow & {
   copy?: string;
   reply?: ReplyDetails;
   errorAction?: boolean;
-  retryTurn?: number;
   children?: string[];
   anchor?: number;
   running?: boolean;
@@ -140,7 +139,7 @@ function userRows(item: Item & {text: string}, width: number) {
   if (cached?.width === width) return cached;
   const date = width >= 48 && item.kind === 'user' && item.timestamp ? new Date(item.timestamp) : undefined;
   const time = date && Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 5) : undefined;
-  const textWidth = Math.max(4, width - 4 - (time ? 7 : 0));
+  const textWidth = Math.max(4, width - 6 - (time ? 7 : 0));
   const entry = {width, lines: wrapRows(item.text, textWidth), textWidth, time};
   userCache.set(item, entry);
   return entry;
@@ -508,9 +507,8 @@ export function chatRows(
         const {lines, textWidth, time} = userRows(item, width);
         const bubble = {turn, textWidth, time};
         rows.push({text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true});
-        lines.forEach((row, index) => rows.push({...row, bold: true, bubble: {...bubble, first: index === 0}}));
+        lines.forEach((row, index) => rows.push({...row, bubble: {...bubble, first: index === 0}}));
         rows.push({text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true});
-        if (item.failed) rows.push({text: 'Retry', retryTurn: turn, skipSelection: true, continued: false});
         break;
       }
       case 'thinking':
@@ -519,7 +517,7 @@ export function chatRows(
       case 'assistant':
         for (const line of assistantRows(item, width, expanded)) rows.push({...line});
         if (item.reply) {
-          if (rows.at(-1)?.text) rows.push({text: ''});
+          if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push({text: ''});
           rows.push({text: replyCaption(item.reply, width, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex, continued: false});
         }
         break;
@@ -540,16 +538,16 @@ export function chatRows(
     }
     if (i + 1 < endOfGroup) continue;
     const last = rows.at(-1);
-    if (last?.text || last?.bubble || last?.copy || last?.surface) rows.push({text: ''});
+    if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push({text: ''});
   }
   return rows;
 }
 
-export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done}: {
+export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onModel, done}: {
   highlight?: ReturnType<typeof lineSelection>;
   row: ChatRow; width: number;
   onPress?: (point: {x: number; y: number}) => void;
-  onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onRetry?: () => void; onModel?: () => void;
+  onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onModel?: () => void;
   done?: IconName;
   theme?: typeof color;
 }) {
@@ -557,29 +555,62 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
   if (row.bubble) {
-    if (row.bubble.edge) return <HitBox width={width} height={1} onPress={onInfo}
-      aria-role="button" aria-label="消息操作"/>;
+    if (row.bubble.edge) return <HitBox width={width} height={1} backgroundColor={color.bubble}
+      onPress={onInfo} aria-role="button" aria-label="消息操作"/>;
     const {textWidth, first, time} = row.bubble;
-    return <HitBox width={width} height={1}
+    return <HitBox width={width} height={1} backgroundColor={color.bubble}
       onPress={onInfo} aria-role="button" aria-label="消息操作">
-      <Text color={color.brand}>{first ? '❯ ' : '  '}</Text>
+      <Text color={color.brand}>{first ? '  ❯ ' : '    '}</Text>
       <Box flexGrow={1}>{highlighted ?? <Cut text={row.text} width={textWidth} bold={row.bold}/>}</Box>
       {first && time && <Text color={color.muted}>{time}  </Text>}
     </HitBox>;
   }
-  if (row.retryTurn !== undefined) {
-    return <Row width={width}><Box flexGrow={1}/><Action label="Retry" tone={color.secondary} onPress={onRetry}/></Row>;
-  }
   if (row.code) {
-    return <Row width={width} padding={2} background={color.surface}>
-      <Between left={<Cut text={row.code.language} width={Math.max(2, width - 18)} tone={color.muted}/>}
-        right={<Box columnGap={2}>
-          <Action label="view" padding={0} tone={color.muted} onPress={onInfo} ariaLabel="查看完整代码"/>
-          <HitBox width={3} height={1} onPress={onCopy} aria-role="button" aria-label="复制代码">
-            <Icon name="copy" done={done === 'copy'}/>
-          </HitBox>
-        </Box>}/>
+    const border = color.border;
+    const showView = width >= 15;
+    const rightWidth = showView ? 12 : 6;
+    const maxLang = Math.max(0, width - rightWidth - 5);
+    const lang = row.code.language && maxLang >= 2 ? clip(row.code.language, maxLang) : '';
+    const leftWidth = lang ? widthOf(lang) + 4 : 1;
+    const fill = Math.max(0, width - leftWidth - rightWidth);
+    return <Row width={width}>
+      <Text color={border}>{lang ? '╭─ ' : '╭'}</Text>
+      {lang && <Text color={color.muted}>{lang}</Text>}
+      <Text color={border}>{(lang ? ' ' : '') + '─'.repeat(fill) + ' '}</Text>
+      {showView && <Action label="view" padding={0} tone={color.muted} onPress={onInfo} ariaLabel="查看完整代码"/>}
+      <HitBox width={showView ? 5 : 3} height={1} paddingLeft={showView ? 2 : 0} paddingRight={1}
+        onPress={onCopy} aria-role="button" aria-label="复制代码">
+        <Icon name="copy" done={done === 'copy'}/>
+      </HitBox>
+      <Text color={border}>─╮</Text>
     </Row>;
+  }
+  if (row.codeLine !== undefined) {
+    const inner = Math.max(1, width - 2);
+    return <Row width={width}>
+      <Text color={color.border}>│</Text>
+      <Box width={inner} flexShrink={0} overflow="hidden">
+        {highlighted ?? <Cut text={row.text} width={inner} tone={row.tone} bold={row.bold} italic={row.italic}/>}
+      </Box>
+      <Text color={color.border}>│</Text>
+    </Row>;
+  }
+  if (row.codeEnd) {
+    const border = row.surface ? color.borderActive : color.border;
+    if (!row.tool) {
+      return <Row width={width}>
+        <Text color={border}>{'╰' + '─'.repeat(Math.max(0, width - 2)) + '╯'}</Text>
+      </Row>;
+    }
+    const raw = (row.marker ? row.marker + ' ' : '') + row.text;
+    const label = clip(raw, Math.max(1, width - 6));
+    const fill = Math.max(0, width - widthOf(label) - 5);
+    return <HitBox width={width} height={1} flexShrink={0} overflow="hidden" onPress={onPress}
+      aria-role="button" aria-label={row.text}>
+      <Text color={border}>╰─ </Text>
+      <Text color={row.surface ? color.text : color.secondary} backgroundColor={row.surface}>{label}</Text>
+      <Text color={border}>{' ' + '─'.repeat(fill) + '╯'}</Text>
+    </HitBox>;
   }
   if (row.errorAction) {
     return <Row width={width} background={row.surface || color.errorBg} padding={1}>

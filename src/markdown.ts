@@ -1,6 +1,6 @@
 import {marked, type Token, type Tokens} from 'marked';
 
-import {cleanText, clip, oneLine, widthOf, wrap, wrapRows} from './text.js';
+import {cleanText, clip, DISPLAY_GAP, oneLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color} from './theme.js';
 
 export type RenderedRow = {
@@ -13,12 +13,18 @@ export type RenderedRow = {
   markerTone?: string;
   code?: {source: string; language: string; id: string; lines: number};
   codeLine?: string;
+  codeEnd?: boolean;
   continued?: boolean;
   joiner?: string;
   indent?: number;
   skipSelection?: boolean;
   tool?: string;
+  heading?: number;
 };
+
+// Prose reads best at roughly 35-42 CJK glyphs per line; code and tables still use the full lane.
+export const PROSE_MAX = 84;
+const prose = (width: number) => Math.min(width, PROSE_MAX);
 
 type InlineStyle = {
   fg?: string;
@@ -168,9 +174,48 @@ function wrapStyle(outer: InlineStyle, delta: InlineStyle, renderBody: (inner: I
   return open + body + close;
 }
 
+const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}';
+const CJK_TEXT = new RegExp('[' + CJK + ']', 'u');
+const CJK_CHAR = new RegExp('^[' + CJK + ']$', 'u');
+const LATIN_CHAR = /^[A-Za-z0-9]$/;
+const CJK_THEN_LATIN = new RegExp('([' + CJK + '])([A-Za-z0-9])', 'gu');
+const LATIN_THEN_CJK = new RegExp('([A-Za-z0-9])([' + CJK + '])', 'gu');
+const SGR_ALL = /\x1b\[[0-9;]*m/g;
+
+// Display-only gap between CJK and Latin text. Selection and search drop it again.
+function spaceCjk(value: string): string {
+  if (!CJK_TEXT.test(value)) return value;
+  return value.replace(CJK_THEN_LATIN, '$1' + DISPLAY_GAP + '$2').replace(LATIN_THEN_CJK, '$1' + DISPLAY_GAP + '$2');
+}
+
+// Join inline pieces, adding the gap where one piece ends in CJK and the next starts in Latin (or the reverse).
+// The gap lands between pieces, outside any style span, and never inside inline code.
+function joinInline(parts: string[]): string {
+  let out = '';
+  let last = '';
+  for (const part of parts) {
+    const visible = part.replace(SGR_ALL, '');
+    if (!visible) {
+      out += part;
+      continue;
+    }
+    const first = String.fromCodePoint(visible.codePointAt(0)!);
+    if ((CJK_CHAR.test(last) && LATIN_CHAR.test(first)) || (LATIN_CHAR.test(last) && CJK_CHAR.test(first))) out += DISPLAY_GAP;
+    out += part;
+    last = [...visible].at(-1)!;
+  }
+  return out;
+}
+
+function sameAddress(label: string, href: string): boolean {
+  const bare = (value: string) => value.trim().toLowerCase()
+    .replace(/^(?:https?:\/\/|mailto:)/, '').replace(/^www\./, '').replace(/\/+$/, '');
+  return bare(label) === bare(href);
+}
+
 function inline(tokens?: Token[], style: InlineStyle = {}): string {
   if (!tokens) return '';
-  return tokens.map(token => {
+  return joinInline(tokens.map(token => {
     switch (token.type) {
       case 'br':
         return '\n';
@@ -180,9 +225,13 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         return cleanText(token.raw);
       }
       case 'strong':
-        return wrapStyle(style, {bold: true, fg: ansi.fgText}, inner => inline((token as Tokens.Strong).tokens, inner));
-      case 'em':
-        return wrapStyle(style, {italic: true, fg: ansi.fgSecondary}, inner => inline((token as Tokens.Em).tokens, inner));
+        return wrapStyle(style, {bold: true, fg: ansi.fgAccent}, inner => inline((token as Tokens.Strong).tokens, inner));
+      case 'em': {
+        // Terminal fonts rarely slant CJK glyphs, so add an underline there to keep the emphasis visible.
+        const em = token as Tokens.Em;
+        const delta: InlineStyle = {italic: true, fg: ansi.fgText, ...(CJK_TEXT.test(em.text) ? {underline: true} : {})};
+        return wrapStyle(style, delta, inner => inline(em.tokens, inner));
+      }
       case 'del':
         return wrapStyle(style, {strike: true, fg: ansi.fgMuted}, inner => inline((token as Tokens.Del).tokens, inner));
       case 'codespan': {
@@ -196,6 +245,12 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         const plainLabel = cleanText(label);
         const target = cleanText(link.href);
         if (!target || plainLabel === target) return label;
+        // A label that only restates the URL is shown once. Keep the full URL visible so clicks can open it.
+        if (sameAddress(plainLabel, target)) {
+          return /^https?:\/\//i.test(target)
+            ? wrapStyle(style, {underline: true, fg: ansi.fgText}, () => target)
+            : label;
+        }
         return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
       }
       case 'image':
@@ -204,9 +259,9 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         return cleanText((token as Tokens.Escape).text);
       default:
         if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[], style);
-        return decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw));
+        return spaceCjk(decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw)));
     }
-  }).join('');
+  }));
 }
 
 function padCell(text: string, width: number, align?: 'left' | 'center' | 'right' | null): string {
@@ -291,14 +346,15 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
 
 function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): RenderedRow[] {
   const output: RenderedRow[] = [];
-  const rawLang = oneLine(code.lang ?? '').split(' ')[0] || 'text';
-  const lang = clip(rawLang, Math.max(2, width - 12));
+  const explicitLang = oneLine(code.lang ?? '').split(' ')[0] || '';
+  const rawLang = explicitLang || 'text';
+  const lang = explicitLang ? clip(explicitLang, Math.max(2, width - 16)) : '';
   const id = 'code:' + ctx.messageId + ':' + ctx.block++;
   const lines = code.text.split('\n');
-  const innerWidth = Math.max(2, width - 4);
+  const innerWidth = Math.max(2, width - 6);
   output.push({
     text: lang, skipSelection: true,
-    code: {source: code.text, language: lang, id, lines: lines.length}, surface: color.surface,
+    code: {source: code.text, language: lang, id, lines: lines.length},
   });
   const long = lines.length > 14;
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
@@ -307,22 +363,25 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
     const parts = widthOf(rawLine) <= innerWidth ? [highlighted.normalize()] : wrap(highlighted, innerWidth, true);
     for (const [index, wrapped] of parts.entries()) {
       output.push({
-        text: '  ' + wrapped,
-        surface: color.surface, codeLine: cleanText(wrapped), continued: index > 0,
+        // Mark soft-wrapped continuations so they are not mistaken for new source lines.
+        text: (index > 0 ? ansi.fgMuted + '↪' + ansi.fgReset + ' ' : '  ') + wrapped,
+        codeLine: cleanText(wrapped), continued: index > 0,
       });
     }
   }
   if (long && !ctx.expanded?.has('search:code')) output.push({
     text: open ? '收起代码' : '展开其余 ' + (lines.length - 6) + ' 行',
-    tool: id, marker: open ? '▾' : '▸', markerTone: color.muted, tone: color.secondary, surface: color.surface, skipSelection: true,
+    tool: id, marker: open ? '▾' : '▸', codeEnd: true, skipSelection: true,
   });
-  output.push({text: '', surface: color.surface, skipSelection: true});
+  else output.push({text: '', codeEnd: true, skipSelection: true});
   return output;
 }
 
 function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth = 0, baseStyle: InlineStyle = {}): RenderedRow[] {
   const output: RenderedRow[] = [];
   const startNum = list.ordered ? (list.start === '' || list.start == null ? 1 : Number(list.start)) : 1;
+  // Pad numbers to the widest one so hanging indents stay aligned past item 9.
+  const numberWidth = list.ordered ? String(startNum + Math.max(0, list.items.length - 1)).length : 0;
   let previousLong = false;
   list.items.forEach((item, index) => {
     let bullet: string;
@@ -331,7 +390,7 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
         ? wrapStyle(baseStyle, {fg: ansi.fgSuccess}, () => '☑ ')
         : wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => '☐ ');
     } else if (list.ordered) {
-      bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => String(startNum + index) + '. ');
+      bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => String(startNum + index).padStart(numberWidth) + '. ');
     } else {
       bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => (depth === 0 ? '• ' : '◦ '));
     }
@@ -340,6 +399,7 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
     const indent = ' '.repeat(Math.min(depth * 2, maxIndent));
     const prefixWidth = indent.length + bulletWidth;
     const bodyWidth = Math.max(2, width - prefixWidth);
+    const textWidth = Math.max(2, prose(width) - prefixWidth);
     const pad = ' '.repeat(prefixWidth);
 
     const children = (item.tokens ?? []).filter(child => child.type !== 'checkbox');
@@ -348,8 +408,8 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
 
     const pushParagraphText = (rawText: string) => {
       const cleaned = item.task && !usedBullet ? rawText.replace(/^\[[ xX]\]\s*/, '') : rawText;
-      const wrapped = wrapRows(cleaned, bodyWidth);
-      if (usedBullet && itemRows.length > 0 && itemRows.at(-1)?.text !== '') itemRows.push({text: ''});
+      const wrapped = wrapRows(cleaned, textWidth);
+      if (usedBullet && itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd)) itemRows.push({text: ''});
       wrapped.forEach((line, lineIndex) => {
         const isFirst = !usedBullet && lineIndex === 0;
         const lead = isFirst ? indent + bullet : pad;
@@ -384,7 +444,7 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
             if (!usedBullet) {
               itemRows.push({text: indent + bullet.trimEnd()});
               usedBullet = true;
-            } else if (itemRows.length > 0 && itemRows.at(-1)?.text !== '') {
+            } else if (itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd)) {
               itemRows.push({text: ''});
             }
             itemRows.push(...renderCodeBlock(child as Tokens.Code, width, ctx));
@@ -394,12 +454,12 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
             if (!usedBullet) {
               itemRows.push({text: indent + bullet.trimEnd()});
               usedBullet = true;
-            } else if (itemRows.length > 0 && itemRows.at(-1)?.text !== '') {
+            } else if (itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd)) {
               itemRows.push({text: ''});
             }
             const subRows = renderBlockToken(child, bodyWidth, ctx, baseStyle);
             for (const sub of subRows) {
-              if (sub.marker || sub.code || sub.codeLine !== undefined) {
+              if (sub.marker || sub.code || sub.codeLine !== undefined || sub.codeEnd) {
                 itemRows.push(sub);
               } else {
                 itemRows.push({...sub, text: sub.text ? pad + sub.text : '', indent: sub.continued ? prefixWidth : 0});
@@ -428,7 +488,7 @@ function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderCo
   const rawRows = renderTokens(innerTokens, quoteWidth, ctx, quoteStyle);
   const out: RenderedRow[] = [];
   for (const row of rawRows) {
-    if (row.code || row.codeLine !== undefined || row.tool) {
+    if (row.code || row.codeLine !== undefined || row.codeEnd || row.tool) {
       out.push(row);
     } else if (row.marker) {
       out.push({
@@ -452,15 +512,24 @@ function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderCo
 
 function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseStyle: InlineStyle = {}): RenderedRow[] {
   const add = (value: string, tone?: string, bold?: boolean, italic?: boolean): RenderedRow[] =>
-    wrapRows(value, width).map(row => ({...row, tone, bold, italic}));
+    wrapRows(value, prose(width)).map(row => ({...row, tone, bold, italic}));
 
   switch (token.type) {
     case 'code':
       return renderCodeBlock(token as Tokens.Code, width, ctx);
     case 'heading': {
       const heading = token as Tokens.Heading;
-      const headingStyle: InlineStyle = {...baseStyle, bold: true, fg: ansi.fgText};
-      return add(inline(heading.tokens, headingStyle), color.text, true);
+      const level = heading.depth;
+      const fg = level <= 2 ? ansi.fgAccent : level === 3 ? ansi.fgText : ansi.fgSecondary;
+      const tone = level <= 2 ? color.accent : level === 3 ? color.text : color.secondary;
+      const headingStyle: InlineStyle = {...baseStyle, bold: true, fg};
+      const rows: RenderedRow[] = add(inline(heading.tokens, headingStyle), tone, true)
+        .map(row => ({...row, heading: level}));
+      if (level === 1) {
+        const ruleWidth = Math.min(prose(width), Math.max(...rows.map(row => widthOf(row.text)), 1));
+        rows.push({text: '─'.repeat(ruleWidth), tone: color.borderActive, skipSelection: true, heading: level});
+      }
+      return rows;
     }
     case 'paragraph':
       return add(inline((token as Tokens.Paragraph).tokens, baseStyle));
@@ -469,7 +538,7 @@ function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseS
     case 'table':
       return renderTable(token as Tokens.Table, width);
     case 'hr':
-      return [{text: '─'.repeat(Math.min(width, 40)), tone: color.line}];
+      return [{text: '─'.repeat(prose(width)), tone: color.border, skipSelection: true}];
     case 'space':
       return [];
     case 'blockquote':
@@ -491,15 +560,21 @@ function renderTokens(
   initialRows?: RenderedRow[],
 ): RenderedRow[] {
   const output: RenderedRow[] = initialRows ? [...initialRows] : [];
+  const isSpacer = (row?: RenderedRow) => Boolean(row && row.text === '' && !row.surface && !row.codeEnd);
+  // A heading binds to the block below it; derive that from rows so frozen stream prefixes agree.
   const blank = () => {
-    if (output.length > 0 && (output.at(-1)?.text !== '' || output.at(-1)?.surface)) output.push({text: ''});
+    const last = output.at(-1);
+    if (last && !last.heading && !isSpacer(last)) output.push({text: ''});
   };
   for (const token of tokens) {
     if (token.type === 'def') continue;
-    if (token.type !== 'space') blank();
-    if (token.type === 'space') {
-      blank();
-      continue;
+    blank();
+    if (token.type === 'space') continue;
+    // Major headings get an extra blank line before them to open a new section.
+    if (token.type === 'heading' && (token as Tokens.Heading).depth <= 2) {
+      const last = output.at(-1);
+      const beforeLast = output.at(-2);
+      if (isSpacer(last) && beforeLast && !beforeLast.heading && !isSpacer(beforeLast)) output.push({text: ''});
     }
     output.push(...renderBlockToken(token, width, ctx, baseStyle));
   }

@@ -351,12 +351,13 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const searchY = 1 + topPad;
   const searchRows = panel.search ? 1 + topPad : 0;
   const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, panel.variant === 'context' ? 1 : 2) : [];
+  const stats = panel.metrics ?? [];
+  const descriptionGap = description.length > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
   const hasGroup = Boolean(panel.groupLabel && roomy);
-  const leadingBase = searchY + searchRows + description.length + Number(hasGroup);
+  const leadingBase = searchY + searchRows + description.length + descriptionGap + Number(hasGroup);
   const footerRows = bottomPad + (hasFooter ? 2 : 0) + 1;
   const showMeter = maxHeight >= 9;
   const gaugeRows = panel.gauge ? 1 + Number(showMeter) + 2 * topPad : 0;
-  const stats = panel.metrics ?? [];
   const statsHeading = stats.length > 0 && maxHeight >= 10;
   const leading = leadingBase + gaugeRows + stats.length + Number(statsHeading) + (stats.length ? topPad : 0);
   const available = Math.max(1, maxHeight - leading - footerRows);
@@ -368,7 +369,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   return {
-    width, padX, bodyWidth, height, x, y, leading, description, fieldRows, ...window,
+    width, padX, bodyWidth, height, x, y, leading, description, descriptionGap, fieldRows, ...window,
     stats, statsHeading, showMeter, searchY, hasGroup, hasFooter, topPad, bottomPad, scrollOnly, groupGap: available >= 12,
   };
 }
@@ -465,6 +466,7 @@ export const DialogPanel = memo(function DialogPanel({
       {description.map((text, index) => <Row width={bodyWidth} key={index}>
         <Cut text={text} width={bodyWidth} tone={color.muted}/>
       </Row>)}
+      {metrics.descriptionGap > 0 && blank}
       {panel.gauge && <>
         {topPad > 0 && <GroupRule label="Context window" width={bodyWidth}/>}
         <ContextMeter gauge={panel.gauge} width={bodyWidth} showMeter={metrics.showMeter}/>
