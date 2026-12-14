@@ -115,6 +115,17 @@ async function main(): Promise<void> {
         exitOnCtrlC: false, kittyKeyboard: {mode: 'auto'},
       },
     );
+    // Ink can paint the previous, wider layout before useWindowSize updates.
+    // Discard its wrapped rows before the next incremental frame in the alternate screen.
+    let previousColumns = process.stdout.columns;
+    const onResize = () => {
+      if (process.stdout.columns < previousColumns) {
+        app.clear();
+        safeStdoutWrite('\x1b[H\x1b[2J');
+      }
+      previousColumns = process.stdout.columns;
+    };
+    process.stdout.on('resize', onResize);
     const onSignal = (signal: keyof typeof SIGNAL_EXIT_CODE) => {
       if (!exitSignal) exitSignal = signal;
       if (signal === 'SIGHUP') process.stdout.on('error', ignoreStdoutError);
@@ -144,6 +155,7 @@ async function main(): Promise<void> {
       void chat.start();
       await app.waitUntilExit();
     } finally {
+      process.stdout.off('resize', onResize);
       process.off('SIGINT', onSigint);
       process.off('SIGTERM', onSigterm);
       process.off('SIGHUP', onSighup);

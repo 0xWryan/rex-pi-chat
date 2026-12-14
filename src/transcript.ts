@@ -3,7 +3,7 @@ import type {PiMessage} from './sessions.js';
 import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type ReplyDetails = {model?: string; provider?: string; durationMs?: number; input?: number; output?: number; cost?: number; turnIndex?: number};
-type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; failed?: boolean; reply?: ReplyDetails};
+type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; reply?: ReplyDetails};
 export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean};
 export type ToolItem = {
   kind: 'tool'; id: string; name: string; args?: unknown;
@@ -175,6 +175,7 @@ export class Transcript {
       case 'user': {
         const item = this.add('user', userText(message.content));
         if (item) {
+          item.timestamp = message.timestamp;
           this.userTurns++;
           this.lastUser = this.entries.length - 1;
         }

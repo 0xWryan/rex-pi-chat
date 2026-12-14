@@ -15,7 +15,7 @@ import {gitReview} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {
   Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines,
-  slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem,
+  slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
@@ -379,8 +379,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     [searchLabel, filter, choices]);
 
   const triggers = useMemo(
-    () => composerTriggerLayout(layout.lane, model, thinking, state.branch, state.git),
-    [layout.lane, model, thinking, state.branch, state.git],
+    () => composerTriggerLayout(layout.lane, model, thinking),
+    [layout.lane, model, thinking],
   );
 
   let panel: ChoicePanel | undefined;
@@ -404,7 +404,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const anchorOffset = menu.kind === 'levels'
       ? triggers.levelOffset
       : menu.kind === 'branches'
-        ? triggers.branchOffset
+        ? layout.sidebarWidth ? 2 : 6
         : menu.kind === 'models' ? triggers.modelOffset : 0;
     panel = {
       title: menu.reply ? undefined : MENU_NAMES[menu.kind],
@@ -423,7 +423,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       placeholder: searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'code' || menu.kind === 'diff',
       codeOffset: menu.kind === 'code' || menu.kind === 'diff' ? codeOffset : undefined,
-      placement: menu.kind === 'context' ? 'composerRight' : quickPicker ? 'composer' : undefined,
+      placement: menu.kind === 'context' ? 'headerRight' : menu.kind === 'branches' ? 'header' : quickPicker ? 'composer' : undefined,
       compact: menu.kind === 'levels',
       anchorOffset,
     };
@@ -454,7 +454,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   } else if (!small && !panel && findView) {
     cursor = {x: layout.laneLeft + 4 + findView.cursor.x, y: layout.statusY};
   } else if (!small && !panel && focus === 'draft') {
-    cursor = {x: layout.laneLeft + 3 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
+    cursor = {x: layout.laneLeft + 4 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
   setCursorPosition(cursor);
 
@@ -1354,7 +1354,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     insertQuote,
     onEdit: ({x, y}: Point) => {
       setFocus('draft');
-      setValue(editor.clicked(Math.max(0, x - 2), y));
+      setValue(editor.clicked(Math.max(0, x - 3), y));
     },
     onBranch: () => openMenu('branches'),
     onModel: () => openMenu('models'),
@@ -1367,6 +1367,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       else submit();
     },
     onStop: stop,
+    onCommands: () => openMenu('commands'),
     onSearchSessions: () => openMenu('sessions'),
     onArchive: () => openMenu('archive'),
     onActions: () => openMenu('actions'),
@@ -1400,6 +1401,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onContext: () => callbacksRef.current.onContext(),
     onSend: () => callbacksRef.current.onSend(),
     onStop: () => callbacksRef.current.onStop(),
+    onCommands: () => callbacksRef.current.onCommands(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
     onArchive: () => callbacksRef.current.onArchive(),
     onActions: () => callbacksRef.current.onActions(),
@@ -1425,12 +1427,24 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const lane = new Map<number, ReactNode>();
   const w = layout.lane;
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
+  const switching = state.phase === 'switching';
+  const usage = ctxGauge && (w >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
+  const workspaceWidth = w - 9 - (layout.sidebarWidth ? 0 : 4) - (usage ? widthOf(usage) + 5 : 0);
   lane.set(layout.headerY, <Between
-    left={layout.sidebarWidth === 0 && <Action label="»" ariaLabel="打开会话"
-      onPress={() => columns >= 90 ? toggleSidebar(true) : openMenu('sessions')} tone={color.secondary}/>}
+    left={<Box columnGap={1}>
+      {layout.sidebarWidth === 0 && <Action label="»" ariaLabel="打开会话"
+        onPress={() => columns >= 90 ? toggleSidebar(true) : openMenu('sessions')} tone={color.secondary}/>}
+      {!toast && !switching && workspaceWidth >= 4 && <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
+        branch={state.branch} git={state.git} onBranch={ui.onBranch} onProject={workspace ? pickWorkspace : undefined}/>}
+    </Box>}
     right={<Box columnGap={2}>
       {toast ? <Toast feedback={toast} width={w - 12} onQuote={ui.insertQuote} theme={palette}/>
-        : state.phase === 'switching' && <ActivityLine text={state.activity} width={w - 12} tone={color.muted} animating/>}
+        : switching ? <ActivityLine text={state.activity} width={w - 12} tone={color.muted} animating/>
+        : usage && ctxGauge && <>
+          <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
+            tone={ctxGauge.tone} onPress={ui.onContext}/>
+          <Text color={color.borderActive}>│</Text>
+        </>}
       <Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={ui.onActions} tone={color.muted}/>
     </Box>}/>);
 
@@ -1543,7 +1557,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
     return <TranscriptRow width={width} row={row} theme={palette}
       done={check && check.id === id ? check.action : undefined}
-      nativeSelect={nativeSelect}
       highlight={lineSelection(row, index, width, highlight ?? currentMatch)}
       onPress={row.tool ? () => {
         setToolFocus(row.tool);
@@ -1565,16 +1578,17 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   for (let y = 0; y < height; y++) {
     if (y === layout.formY) {
       main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
-        model={model} thinking={thinking} branch={state.branch} git={state.git} triggers={triggers}
-        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} context={ctxGauge} theme={palette}
-        onEdit={ui.onEdit} onBranch={ui.onBranch} onModel={ui.onModel} onThinking={ui.onThinking}
-        filenames={filenames} onManage={ui.onManage} onAdd={ui.onAdd} onContext={ui.onContext}
+        model={model} thinking={thinking} triggers={triggers}
+        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} theme={palette}
+        onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
+        filenames={filenames} onManage={ui.onManage} onAdd={ui.onAdd}
+        onCommands={ui.onCommands} onSessions={ui.onSearchSessions}
         onSend={ui.onSend} onStop={ui.onStop}/>);
       y += layout.formHeight - 1;
     } else {
       const row = content[top + y - layout.chatY];
       main.push(y >= layout.chatY && y < layout.chatY + layout.chatRows && row && !lane.has(y)
-        ? <Row key={y} width={w} padding={2}>
+        ? <Row key={y} width={w} padding={2} background={row.bubble ? color.bubble : undefined}>
           {renderRow(row, w - 4, top + y - layout.chatY)}
         </Row>
         : <Row key={y} width={w} padding={2}>{lane.get(y)}</Row>);

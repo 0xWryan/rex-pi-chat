@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 
@@ -15,7 +15,7 @@ import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
 import {checkoutBranch, gitHead, gitReview, gitStatus, localBranches} from '../dist/git.js';
 import {renderMarkdown} from '../dist/markdown.js';
-import {Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines} from '../dist/panels.js';
+import {Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines, WorkspaceLabel} from '../dist/panels.js';
 import {matchPaths, projectFiles, targetAt} from '../dist/references.js';
 import {IconLayer} from '../dist/icons.js';
 import {Pointer} from '../dist/pointer.js';
@@ -303,7 +303,7 @@ test('leave the composer at the bottom and render only available reply statistic
   assert.equal(rows.find(row => row.copy).reply.output, 60);
 });
 
-test('align right-hand user bubbles and composer frames across wrapped Chinese and emoji', () => {
+test('align prompt bands and composer frames across wrapped Chinese and emoji', () => {
   function assertFrame(screen, expectedWidth) {
     const [top, ...body] = cleanText(screen).trimEnd().split('\n');
     const left = top.indexOf('╭');
@@ -311,7 +311,10 @@ test('align right-hand user bubbles and composer frames across wrapped Chinese a
     const padding = ' '.repeat(left);
     const rule = '─'.repeat(expectedWidth - 2);
     assert.equal(top, padding + '╭' + rule + '╮');
-    assert.equal(body.pop(), padding + '╰' + rule + '╯');
+    const bottom = body.findIndex(line => line.startsWith(padding + '╰'));
+    assert.match(body[bottom], /─ 预览模型 · 中 ──╯$/);
+    assert.equal(widthOf(body[bottom]), left + expectedWidth);
+    body.splice(bottom);
     for (const line of body) {
       assert.ok(line.startsWith(padding + '│') && line.endsWith('│'));
       assert.equal(widthOf(line), left + expectedWidth);
@@ -322,17 +325,19 @@ test('align right-hand user bubbles and composer frames across wrapped Chinese a
   for (const columns of [36, 132]) {
     const layout = layoutFor(columns, 25, 4);
     const width = layout.lane - 4;
-    const rows = chatRows([{kind: 'user', id: 'user', text: value.text}], width, new Set()).filter(row => row.bubble);
+    const transcript = new Transcript();
+    transcript.message({role: 'user', content: value.text, timestamp: new Date(2026, 0, 1, 9, 7).getTime()});
+    const rows = chatRows(transcript.snapshot(), width, new Set()).filter(row => row.bubble);
     assert.ok(rows.length >= 4);
     const bubbles = rows.map((row, index) => createElement(TranscriptRow, {key: index, width, row}));
     const bubble = cleanText(renderToString(createElement(Box, {flexDirection: 'column'}, bubbles), {columns}));
     assert.doesNotMatch(bubble, /[│╭╰]/);
-    const lines = bubble.split('\n');
-    const size = rows[0].bubble.width;
-    assert.equal(lines.shift(), ' '.repeat(width-size) + '▄'.repeat(size));
-    assert.equal(lines.pop(), ' '.repeat(width-size) + '▀'.repeat(size));
-    for (const line of lines.filter(s => s.trim())) {
-      assert.equal(line.search(/\S/), width - rows[0].bubble.width + 2);
+    const lines = bubble.split('\n').filter(line => line.trim());
+    assert.match(lines[0], /^❯ 中文/);
+    assert.equal(bubble.includes('09:07'), width >= 48);
+    assert.equal(selectedText(rows,width,range({x:0,y:0},{x:width-1,y:rows.length-1})),value.text);
+    for (const line of lines.slice(1)) {
+      assert.ok(line.startsWith('  '));
       assert.ok(widthOf(line) <= width);
     }
 
@@ -767,33 +772,45 @@ test('composer fits the narrowest window and retains send and stop targets', () 
     for (const busy of [false,true]) {
       const layout = layoutFor(columns,24);
       const props = {layout, value:'内容', view:editorView(draft('内容'), layout.lane - 6,1),
-        model:'DeepSeek very long name', thinking:'Medium', branch:{name:'feature/very-long-branch-name'},
-        ready:!busy, busy, context:{icon:'●',label:'100%',tone:'#eee'}, onStop:()=>{}};
+        model:'DeepSeek very long name', thinking:'Medium', ready:!busy, busy, onStop:()=>{}};
       const screen = cleanText(renderToString(createElement(Composer,props),{columns}));
       const toolbar = screen.split('\n').find(l => /[\uf4fb📎]/u.test(l));
-      assert.equal(widthOf(toolbar),layout.lane);
-      assert.doesNotMatch(toolbar, /[+⌄]|上下文|附件/);
-      if (!busy && layout.lane >= 58) assert.match(toolbar, /● 100% {4,}↑/);
-      assert.ok(toolbar.includes(busy ? '■' : '↑'),toolbar);
-      assert.ok(toolbar.endsWith('│'));
+      assert.ok(widthOf(toolbar) <= layout.lane);
+      assert.doesNotMatch(toolbar, /\s\+\s|⌄|上下文|附件/);
+      assert.match(toolbar, busy ? /Esc Stop.*↳ Steer/ : /↑ Send/);
+      assert.equal(screen.split('\n').length,layout.formHeight);
     }
   }
 });
 
-test('paperclip, branch and picker anchors share the same cell geometry', () => {
-  for (const branch of [undefined, {name: 'main', detached: false}]) {
-    const layout = layoutFor(136, 34);
-    const model = 'Gemini 4 Argon';
+test('workspace header shortens only the home directory and preserves trailing path segments', () => {
+  const label = (cwd, width = 80, branch) => cleanText(renderToString(
+    createElement(WorkspaceLabel, {cwd, width, branch}), {columns: width}));
+  const home = homedir();
+  assert.equal(label(home), '~');
+  assert.equal(label(join(home, 'Downloads')), '~/Downloads');
+  assert.equal(label(home + '-other'), home + '-other');
+  const cwd = join(home, 'workspace', 'repo', 'rex-pi-chat');
+  assert.equal(label(cwd, 60, {name:'main'}), 'main · ~/workspace/repo/rex-pi-chat');
+  assert.equal(label(cwd, 25, {name:'main'}), 'main · …/repo/rex-pi-chat');
+  assert.equal(label(join(home, 'workspace', '中文项目'), 10), '…/中文项目');
+});
+
+test('model and thinking anchors follow the bottom border at every width', () => {
+  for (const columns of [32, 44, 65, 136]) {
+    const layout = layoutFor(columns, 34);
+    const model = '测试模型 Gemini 4 Argon';
     const props = {layout, value:'', view:editorView(draft(), layout.lane - 6, 1),
-      model, thinking:'High', branch, ready:true, busy:false};
-    const line = cleanText(renderToString(createElement(Composer, props), {columns:136}))
-      .split('\n').find(row => /[\uf4fb📎]/u.test(row));
-    assert.match(line, /Gemini 4 Argon ▾ +High ▾/);
-    const anchors = composerTriggerLayout(layout.lane, model, 'High', branch);
+      model, thinking:'High', ready:true, busy:false};
+    const screen = cleanText(renderToString(createElement(Composer, props), {columns}));
+    const line = screen.split('\n')[2];
+    assert.match(line, /^╰─+ .* · High ──╯$/);
+    assert.equal(widthOf(line),layout.lane);
+    assert.doesNotMatch(screen, /Send|Steer|Stop/);
+    const anchors = composerTriggerLayout(layout.lane, model, 'High');
     const column = label => widthOf(line.slice(0, line.indexOf(label)));
-    assert.equal(column(model), anchors.modelOffset);
+    assert.equal(column(anchors.modelLabel), anchors.modelOffset);
     assert.equal(column('High'), anchors.levelOffset);
-    if (branch) assert.equal(column('main ▾'), anchors.branchOffset);
   }
 });
 
@@ -801,14 +818,15 @@ test('context gauge represents used window tokens independently of session total
   const state = percent => ({stats: {tokens:{total:99999}, contextUsage: {percent,tokens:8000,contextWindow:32000}}});
   assert.deepEqual([0,25,50,75,100].map(n => contextGauge(state(n)).icon), ['○','◔','◑','◕','●']);
   assert.equal(contextDetails(state(25)), '25% used · 8,000 / 32,000 tokens');
+  assert.equal(contextGauge(state(25)).tokens, '8k / 32k');
   assert.equal(contextGauge(state(null)), undefined);
   assert.match(contextDetails(state(null)), /unavailable/);
   for (const columns of [38,136]) {
     const layout = layoutFor(columns, 32);
-    const menu = measurePanel(layout, {placement:'composerRight',title:'Context window',
+    const menu = measurePanel(layout, {placement:'headerRight',title:'Context window',
       description:contextDetails(state(25)),options:[{label:'Compact context'}]}, 0);
     assert.equal(menu.x + menu.width, layout.laneLeft + layout.lane);
-    assert.equal(menu.y + menu.height, layout.formY);
+    assert.equal(menu.y, layout.headerY + 1);
   }
 });
 
@@ -887,15 +905,15 @@ test('quiet transcript groups real tools, deduplicates files and marks model tra
   assert.ok(separator>0);
   assert.equal(rows[separator+2].bubble.turn,1);
   assert.equal(rows[separator+2].anchor,6);
-  const x = 72 - rows[0].bubble.width + 2;
+  const x = 2;
   assert.equal(selectedText(rows,72,range({x,y:1},{x:x+1,y:1})),'你');
 });
 
-test('short prompts have half-cell padding without including decoration in selection or search', () => {
+test('short prompts have blank padding without including decoration in selection or search', () => {
   for (const text of ['你好哇','A','👩‍💻']) {
     const rows = chatRows([{kind:'user',id:'one',text}],48,new Set()).filter(r=>r.bubble);
     assert.deepEqual(rows.map(r=>r.bubble.edge),['top',undefined,'bottom']);
-    assert.ok(rows.every(r=>r.bubble.width === rows[1].bubble.width && r.bubble.turn===0 && r.anchor===0));
+    assert.ok(rows.every(r=>r.bubble.textWidth === 44 && r.bubble.turn===0 && r.anchor===0));
     assert.equal(selectedText(rows,48,range({x:0,y:0},{x:47,y:2})), text);
     assert.equal(findMatches(rows,48,text)[0].start.y,1);
     assert.deepEqual(findMatches(rows,48,'▀'),[]);

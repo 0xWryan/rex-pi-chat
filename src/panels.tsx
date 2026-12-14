@@ -1,4 +1,6 @@
 import {Box, Text} from 'ink';
+import {homedir} from 'node:os';
+import {sep} from 'node:path';
 import {memo} from 'react';
 
 import {editorView, type Draft} from './editor.js';
@@ -6,8 +8,8 @@ import type {GitHead, GitStatus} from './git.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
-import {cellWindow, clip, widthOf, wrap} from './text.js';
-import {Action, Between, color, Cut, Row, type ContextGauge, type Layout} from './views.js';
+import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
+import {Action, Between, color, Cut, Row, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
 
 const IS_REX = Boolean(rexContext());
@@ -25,7 +27,7 @@ export type ChoicePanel = {
   placeholder?: string;
   readonly?: boolean;
   metrics?: [string, string][];
-  placement?: 'composer' | 'composerRight';
+  placement?: 'composer' | 'header' | 'headerRight';
   compact?: boolean;
   anchorOffset?: number;
   codeOffset?: number;
@@ -38,112 +40,136 @@ export type SlashItem = {
   fromPi?: boolean;
 };
 
-export function composerTriggerLayout(width: number, model: string, thinking: string, branch?: GitHead, git?: GitStatus, isRex = IS_REX) {
-  const compact = width < 58;
-  const gap = compact ? 1 : width < 72 ? 2 : 3;
-  // Rex ships the Nerd Fonts oct-paperclip. Keep Unicode for other terminals.
-  const paperclip = isRex ? '\uf4fb' : '📎';
-  const choose = (label: string) => label + (compact ? '' : ' ▾');
-  const branchLabel = branch && width >= 40
-    ? choose(clip((branch.detached ? 'HEAD ' : '') + branch.name, Math.min(18, Math.floor(width / 5))) + (git?.dirty ? '*' : ''))
+function workspacePath(cwd: string, width: number) {
+  const home = homedir();
+  const path = oneLine(cwd === home || cwd.startsWith(home + sep) ? '~' + cwd.slice(home.length) : cwd);
+  if (widthOf(path) <= width) return path;
+
+  // Keep complete trailing directories, including the project name, whenever possible.
+  const parts = path.split(sep);
+  let tail = parts.pop()!;
+  if (widthOf(tail) + 2 > width) return clip(tail, width);
+  while (parts.length > 1) {
+    const next = parts.pop() + sep + tail;
+    if (widthOf(next) + 2 > width) break;
+    tail = next;
+  }
+  return '…' + sep + tail;
+}
+
+export function WorkspaceLabel({width, cwd, branch, git, onBranch, onProject}: {
+  width: number; cwd: string; branch?: GitHead; git?: GitStatus; onBranch: () => void; onProject?: () => void;
+}) {
+  const name = branch && width >= 14
+    ? clip((branch.detached ? 'HEAD ' : '') + branch.name, Math.min(24, Math.floor(width / 2) - 1)) + (git?.dirty ? '*' : '')
     : '';
-  const levelLabel = choose(clip(thinking, width < 38 ? 3 : 7));
-  const branchOffset = 3 + widthOf(paperclip) + 2 + gap;
-  const modelOffset = branchOffset + (branchLabel ? widthOf(branchLabel) + gap : 0);
-  // Allow for the widest gauge, the gap before Stop and the toolbar gutter.
-  const right = compact ? 6 : width < 72 ? 14 : 18;
-  const room = width - modelOffset - gap - widthOf(levelLabel) - right - 3;
-  const modelLabel = choose(clip(model, Math.max(3, room - (compact ? 0 : 2))));
-  const levelOffset = modelOffset + widthOf(modelLabel) + gap;
-  return {paperclip, modelLabel, levelLabel, branchLabel, levelOffset, branchOffset, modelOffset, gap};
+  const folder = workspacePath(cwd, width - (name ? widthOf(name) + 3 : 0));
+  return <Box>
+    {name && <>
+      <Action label={name} ariaLabel="切换 Git 分支" padding={0} tone={color.muted} onPress={onBranch}/>
+      <Text color={color.faint}> · </Text>
+    </>}
+    {onProject ? <Action label={folder} ariaLabel="切换 Rex 工作区" padding={0} onPress={onProject}/>
+      : <Text color={color.secondary}>{folder}</Text>}
+  </Box>;
+}
+
+export function composerTriggerLayout(width: number, model: string, thinking: string) {
+  // The picker anchors and the bottom rule share the same terminal cell offsets.
+  const levelLabel = clip(thinking, 8);
+  const levelOffset = width - 4 - widthOf(levelLabel);
+  const modelLabel = clip(model, levelOffset - 8);
+  const modelOffset = levelOffset - 3 - widthOf(modelLabel);
+  return {modelLabel, levelLabel, levelOffset, modelOffset};
+}
+
+function Shortcut({keys, label, onPress}: {keys: string; label: string; onPress?: () => void}) {
+  return <HitBox height={1} onPress={onPress} aria-role="button" aria-label={label}>
+    <Text color={color.secondary}>{keys}<Text color={color.muted}> {label}</Text></Text>
+  </HitBox>;
 }
 
 export const Composer = memo(function Composer({
-  layout, value, view, branch, git, model, thinking, busy, ready, offline, focused = true, context,
-  triggers, onEdit, onAdd, onBranch, onModel, onThinking, onContext, onSend, onStop, filenames = [], onManage,
+  layout, value, view, model, thinking, busy, ready, offline, focused = true,
+  triggers, onEdit, onAdd, onModel, onThinking, onSend, onStop, filenames = [], onManage, onCommands, onSessions,
 }: {
   layout: Layout;
   value: string;
   view: ReturnType<typeof editorView>;
-  branch?: GitHead;
-  git?: GitStatus;
   model: string;
   thinking: string;
   busy: boolean;
   ready: boolean;
   offline?: boolean;
   focused?: boolean;
-  context?: ContextGauge;
   triggers?: ReturnType<typeof composerTriggerLayout>;
   theme?: typeof color;
   onEdit: (point: Point) => void;
   onAdd: () => void;
   filenames?: string[];
   onManage?: () => void;
-  onBranch: () => void;
   onModel: () => void;
   onThinking: () => void;
-  onContext?: () => void;
+  onCommands: () => void;
+  onSessions: () => void;
   onSend: () => void;
-  onStop?: () => void;
+  onStop: () => void;
 }) {
   const width = layout.lane;
   const inner = width - 2;
-  const textWidth = Math.max(4, inner - 4);
-  const {paperclip, modelLabel, levelLabel, branchLabel, gap} = triggers ?? composerTriggerLayout(width, model, thinking, branch, git);
+  const textWidth = inner - 4;
+  const {modelLabel, levelLabel, modelOffset} = triggers ?? composerTriggerLayout(width, model, thinking);
   const hasDraft = Boolean(value.trim() || filenames.length);
-  const showSteer = busy && hasDraft;
-  const canSend = busy || (ready && hasDraft);
-  const sendLabel = showSteer
-    ? (width >= 72 ? '↳ 引导' : '↳')
-    : busy
-      ? (width >= 72 ? '■ 停止' : '■')
-      : '↑';
-  const showContext = context && width >= 58 && !showSteer;
-  const placeholder = busy
-    ? ' 输入内容实时引导，Alt+Enter 排队…'
-    : ready
-      ? filenames.length ? ' 添加说明或直接发送…' : width >= 62 ? ' 想问点什么？  @ 引用文件，/ 查看命令' : ' 想问点什么？'
-      : offline ? ' 可继续编辑草稿' : '正在连接…';
+  const rule = focused ? color.borderActive : color.border;
+  const hint = offline ? ' 可继续编辑草稿' : !ready && !busy ? ' 正在连接…' : filenames.length ? ' 添加说明或直接发送…' : '';
+  const side = <Text color={rule}>│</Text>;
+  const paperclip = IS_REX ? '\uf4fb' : '📎';
 
-  return <Box width={width} height={layout.formHeight} flexDirection="column" backgroundColor={color.field}
-    borderStyle="round" borderColor={focused ? color.borderActive : color.border} borderBackgroundColor={color.field}>
-    <HitBox width={inner} height={layout.inputRows} paddingX={2} flexDirection="column" onPress={onEdit}
-      aria-role="textbox" aria-label="消息" aria-state={{multiline: true}}>
-      {Array.from({length: layout.inputRows}, (_, index) => <Row key={index} width={textWidth}>
-        <Cut text={index === 0 && !value ? placeholder : view.rows[index] ?? ''}
-          width={textWidth} tone={value ? color.text : color.muted}/>
-      </Row>)}
-    </HitBox>
-    {filenames.length > 0 ? <Row width={inner} padding={2}>
-      <Action label={clip(filenames.length + ' 个附件 · ' + filenames.join('  '), textWidth - 7)}
-        padding={0} onPress={onManage} tone={color.text}/>
-      <Action label="管理" padding={1} onPress={onManage}/>
-    </Row> : layout.roomy && <Row width={inner}/>}
-    <Row width={inner} padding={2}>
-      <Between
-        left={<Box columnGap={gap}>
-          <Action label={paperclip} ariaLabel="从磁盘选择文件" tone={color.secondary} onPress={onAdd}/>
-          {branchLabel && <Action label={branchLabel} ariaLabel="切换 Git 分支" padding={0}
-            tone={!ready ? color.muted : git?.dirty ? color.warning : color.secondary} onPress={onBranch}/>}
-          <Action label={modelLabel} ariaLabel="选择模型" padding={0}
-            tone={ready ? color.text : color.muted} onPress={onModel}/>
-          <Action label={levelLabel} ariaLabel="推理级别" padding={0}
-            tone={ready ? color.secondary : color.muted} onPress={onThinking}/>
-        </Box>}
-        right={<Box columnGap={showContext ? 4 : 1}>
-          {showContext && <Action label={context.icon + ' ' + context.label}
-            ariaLabel={'Context window · ' + context.label + ' used'} padding={0}
-            tone={context.tone} onPress={onContext}/>}
-          {showSteer && onStop && <Action label="■" ariaLabel="停止生成" padding={0}
-            tone={color.error} onPress={onStop}/>}
-          <Action label={sendLabel} ariaLabel={showSteer ? '立即引导' : busy ? '停止生成' : '发送消息'}
-            disabled={!canSend} onPress={canSend ? onSend : undefined} bold={canSend}
-            padding={busy ? 0 : 1}
-            tone={showSteer ? color.canvas : busy ? color.error : canSend ? color.canvas : color.faint}
-            background={busy ? (showSteer ? color.send : undefined) : canSend ? color.send : color.pill}/>
-        </Box>}
-      />
+  return <Box width={width} height={layout.formHeight} flexDirection="column">
+    <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
+    <Box height={layout.inputRows}>
+      <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
+      <HitBox width={inner} height={layout.inputRows} flexDirection="column" onPress={onEdit}
+        aria-role="textbox" aria-label="消息" aria-state={{multiline: true}}>
+        {Array.from({length: layout.inputRows}, (_, index) => <Row key={index} width={inner}>
+          <Text color={focused ? color.brand : color.muted}>{index === 0 ? ' ❯ ' : '   '}</Text>
+          <Cut text={index === 0 && !value ? hint : view.rows[index] ?? ''}
+            width={textWidth} tone={value ? color.text : color.muted}/>
+        </Row>)}
+      </HitBox>
+      <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
+    </Box>
+    {filenames.length > 0 && <Row width={width}>
+      {side}
+      <Row width={inner} padding={2}>
+        <Action label={clip(filenames.length + ' 个附件 · ' + filenames.join('  '), textWidth - 7)}
+          padding={0} onPress={onManage} tone={color.text}/>
+        <Action label="管理" onPress={onManage}/>
+      </Row>
+      {side}
+    </Row>}
+    <Row width={width}>
+      <Text color={rule}>{'╰' + '─'.repeat(modelOffset - 2) + ' '}</Text>
+      <Action label={modelLabel} ariaLabel="选择模型" padding={0}
+        tone={ready ? color.secondary : color.muted} onPress={onModel}/>
+      <Text color={color.faint}> · </Text>
+      <Action label={levelLabel} ariaLabel="推理级别" padding={0} tone={color.muted} onPress={onThinking}/>
+      <Text color={rule}> ──╯</Text>
+    </Row>
+    {layout.roomy && <Row width={width}/>}
+    <Row width={width} padding={1}>
+      <Between left={<Box columnGap={2}>
+        <Action label={paperclip} ariaLabel="从磁盘选择文件" tone={color.secondary} onPress={onAdd}/>
+        {width >= (busy ? 48 : 32) && <Shortcut keys="Ctrl+K" label="Commands" onPress={onCommands}/>}
+        {width >= (busy ? 66 : 54) && <>
+          <Text color={color.borderActive}>│</Text>
+          <Shortcut keys="Ctrl+R" label="Sessions" onPress={onSessions}/>
+        </>}
+      </Box>} right={<Box columnGap={2}>
+        {busy && <Shortcut keys="Esc" label="Stop" onPress={onStop}/>}
+        {hasDraft && <Action label={busy ? '↳ Steer' : '↑ Send'} ariaLabel={busy ? '立即引导' : '发送消息'}
+          disabled={!busy && !ready} onPress={onSend} tone={color.accent}/>}
+      </Box>}/>
     </Row>
   </Box>;
 });
@@ -268,15 +294,16 @@ export const SlashPopup = memo(function SlashPopup({
 });
 
 export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number) {
-  const atComposer = panel.placement !== undefined;
-  const alignRight = panel.placement === 'composerRight';
+  const atComposer = panel.placement === 'composer';
+  const atHeader = panel.placement === 'header' || panel.placement === 'headerRight';
+  const alignRight = panel.placement === 'headerRight';
   const compact = Boolean(panel.compact);
   const width = panel.reply ? Math.min(layout.lane, 40) : panel.codeOffset !== undefined ? layout.lane : compact
     ? Math.min(layout.lane, 24)
     : Math.min(layout.lane, alignRight ? 46 : atComposer ? 64 : 66);
   const padX = width >= 22 ? 2 : 1;
   const bodyWidth = width - 2 - padX * 2;
-  const maxHeight = atComposer ? Math.max(4, layout.formY) : layout.rows;
+  const maxHeight = atComposer ? Math.max(4, layout.formY) : atHeader ? layout.rows - layout.headerY - 1 : layout.rows;
   const hasHeader = Boolean(panel.title && !panel.search && !compact);
   const description = panel.description
     ? wrap(panel.description, bodyWidth).slice(0, Math.max(0, Math.min(2, maxHeight - 7)))
@@ -312,11 +339,12 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const listHeight = panel.field ? fieldRows : Math.max(1, spaced ? count * 2 - 1 : count);
   const height = leading + listHeight + bottomPad + footerRows + 1;
   const maxOffset = Math.max(0, layout.lane - width);
-  const x = layout.laneLeft + (panel.reply ? Math.min(maxOffset, 9) : alignRight ? maxOffset : atComposer
+  const x = layout.laneLeft + (panel.reply ? Math.min(maxOffset, 9) : alignRight ? maxOffset : atComposer || atHeader
     ? Math.min(maxOffset, Math.max(0, panel.anchorOffset ?? 0))
     : Math.floor((layout.lane - width) / 2));
   const y = panel.reply
     ? Math.max(0, Math.min(layout.rows - height, panel.reply.y >= height ? panel.reply.y - height : panel.reply.y + 1))
+    : atHeader ? Math.max(0, Math.min(layout.headerY + 1, layout.rows - height))
     : Math.max(0, atComposer ? layout.formY - height : Math.floor((layout.rows - height) / 3));
   return {
     width, padX, bodyWidth, height, x, y, leading, description, fieldRows, count, first,

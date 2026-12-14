@@ -12,9 +12,9 @@ export function range(a: Point, b: Point): Range {
 }
 
 function rowDisplayGeometry(row: ChatRow, width: number) {
-  const prefix = row.bubble ? width - row.bubble.width + 2 : row.marker ? 3 : 0;
+  const prefix = row.bubble ? 2 : row.marker ? 3 : 0;
   const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
-  const budget = row.bubble ? Math.max(1, row.bubble.width - 4) : Math.max(1, width - prefix - suffix);
+  const budget = row.bubble?.textWidth ?? Math.max(1, width - prefix - suffix);
   const shift = row.codeLine !== undefined ? 2 : row.indent ?? 0;
   return {prefix, budget, shift};
 }

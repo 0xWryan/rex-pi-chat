@@ -30,8 +30,8 @@ export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth
   const mainWidth = columns - mainLeft;
   const lane = laneWidth(mainWidth);
   const inputRows = Math.min(Math.max(1, lines), rows >= 24 ? 5 : rows >= 15 ? 2 : 1);
-  const roomy = rows >= 22 || attachments;
-  const formHeight = inputRows + (roomy ? 4 : 3);
+  const roomy = rows >= 22;
+  const formHeight = inputRows + 3 + Number(roomy) + Number(attachments);
   const formY = rows - formHeight - (rows >= 15 ? 1 : 0);
   const headerY = rows >= 18 ? 1 : 0;
   const dividerY = headerY + 1;
@@ -101,7 +101,7 @@ export function activityRow(layout: Layout, content: ChatRow[], top: number, sto
 }
 
 export type ChatRow = RenderedRow & {
-  bubble?: {width: number; turn: number; edge?: 'top' | 'bottom'};
+  bubble?: {textWidth: number; turn: number; edge?: 'top' | 'bottom'; first?: boolean; time?: string};
   status?: {text: string; tone: string};
   copy?: string;
   reply?: ReplyDetails;
@@ -118,7 +118,7 @@ export type ChatRow = RenderedRow & {
 const MAX_TOOL_OUTPUT_LINES = 80;
 
 const markdownCache = new WeakMap<Item, {width: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
-const userCache = new WeakMap<Item, {width: number; lines: WrappedRow[]; bubbleWidth: number}>();
+const userCache = new WeakMap<Item, {width: number; lines: WrappedRow[]; textWidth: number; time?: string}>();
 const thinkingCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
 const toolCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
 const errorCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
@@ -149,9 +149,10 @@ function assistantRows(item: Item & {text: string}, width: number, expanded: Rea
 function userRows(item: Item & {text: string}, width: number) {
   const cached = userCache.get(item);
   if (cached?.width === width) return cached;
-  const lines = wrapRows(item.text, Math.max(4, Math.floor(width * 0.70) - 4));
-  const bubbleWidth = Math.min(width, lines.reduce((w, line) => Math.max(w, widthOf(line.text)), 2) + 4);
-  const entry = {width, lines, bubbleWidth};
+  const date = width >= 48 && item.kind === 'user' && item.timestamp ? new Date(item.timestamp) : undefined;
+  const time = date && Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 5) : undefined;
+  const textWidth = Math.max(4, width - 4 - (time ? 7 : 0));
+  const entry = {width, lines: wrapRows(item.text, textWidth), textWidth, time};
   userCache.set(item, entry);
   return entry;
 }
@@ -468,10 +469,10 @@ export function chatRows(
     switch (item.kind) {
       case 'user': {
         turn++;
-        const {lines, bubbleWidth} = userRows(item, width);
-        const bubble = {turn, width: bubbleWidth};
+        const {lines, textWidth, time} = userRows(item, width);
+        const bubble = {turn, textWidth, time};
         rows.push({text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true});
-        for (const row of lines) rows.push({...row, bubble});
+        lines.forEach((row, index) => rows.push({...row, bubble: {...bubble, first: index === 0}}));
         rows.push({text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true});
         if (item.failed) rows.push({text: 'Retry', retryTurn: turn, skipSelection: true, continued: false});
         break;
@@ -517,8 +518,7 @@ export function emptyStateRows(width: number, height: number): ChatRow[] {
   ];
 }
 
-export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done, nativeSelect}: {
-  nativeSelect?: boolean;
+export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onRetry, onModel, done}: {
   highlight?: ReturnType<typeof lineSelection>;
   row: ChatRow; width: number;
   onPress?: (point: {x: number; y: number}) => void;
@@ -530,17 +530,13 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
   if (row.bubble) {
-    const {width: w, edge} = row.bubble;
-    // Half-cell padding stays flush with the body, even on a one-line prompt.
-    const drawEdge = edge && !nativeSelect;
-    return <Row width={width}>
-      <Box flexGrow={1}/>
-      <HitBox width={w} height={1} paddingX={drawEdge ? 0 : 2} flexShrink={0} backgroundColor={drawEdge ? undefined : color.bubble}
-        onPress={onInfo} aria-role="button" aria-label="消息操作">
-        {drawEdge ? <Text color={color.bubble}>{(edge === 'top' ? '▄' : '▀').repeat(w)}</Text>
-          : highlighted ?? <Cut text={row.text} width={w - 4}/>}
-      </HitBox>
-    </Row>;
+    const {textWidth, first, time} = row.bubble;
+    return <HitBox width={width} height={1} backgroundColor={color.bubble}
+      onPress={onInfo} aria-role="button" aria-label="消息操作">
+      <Text color={color.brand}>{first ? '❯ ' : '  '}</Text>
+      <Box flexGrow={1}>{highlighted ?? <Cut text={row.text} width={textWidth}/>}</Box>
+      {first && time && <Text color={color.muted}>{time}  </Text>}
+    </HitBox>;
   }
   if (row.retryTurn !== undefined) {
     return <Row width={width}><Box flexGrow={1}/><Action label="Retry" tone={color.secondary} onPress={onRetry}/></Row>;
@@ -589,7 +585,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   </HitBox>;
 });
 
-export type ContextGauge = {icon: string; label: string; tone: string};
+export type ContextGauge = {icon: string; label: string; tone: string; tokens?: string};
 
 export function contextGauge(state: Snapshot): ContextGauge | undefined {
   const percent = state.stats?.contextUsage?.percent;
@@ -597,7 +593,10 @@ export function contextGauge(state: Snapshot): ContextGauge | undefined {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
   const tone = clamped >= 85 ? color.error : clamped >= 70 ? color.warning : color.muted;
   const icon = ['○', '◔', '◑', '◕', '●'][Math.round(clamped / 25)]!;
-  return {icon, label: `${clamped}%`, tone};
+  const usage = state.stats?.contextUsage;
+  const tokens = usage?.tokens != null && usage.contextWindow > 0
+    ? [usage.tokens, usage.contextWindow].map(n => shortTokens(n).replace(/\.0([kM])$/, '$1')).join(' / ') : undefined;
+  return {icon, label: `${clamped}%`, tone, tokens};
 }
 
 export function contextDetails(state: Snapshot): string {
