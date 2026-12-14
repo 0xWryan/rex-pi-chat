@@ -1418,7 +1418,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const sidebarIcon = layout.sidebarWidth ? '«' : '»';
   lane.set(layout.footerY, <Between
     left={<Box>
-      <Action label={sidebarIcon} padding={1} ariaLabel={layout.sidebarWidth ? '收起会话' : '打开会话'}
+      <Action label={sidebarIcon + '  '} padding={0} ariaLabel={layout.sidebarWidth ? '收起会话' : '打开会话'}
         onPress={() => columns >= 90 ? toggleSidebar(!layout.sidebarWidth) : openMenu('sessions')}
         tone={color.secondary}/>
       <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
