@@ -21,9 +21,9 @@ export type Menu = {
 
 export const MENU_NAMES: Record<MenuKind, string> = {
   diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
-  actions: '会话操作', archive: '已归档', rename: '重命名会话', context: 'Context window',
+  actions: '更多操作', archive: '已归档', rename: '重命名会话', context: 'Context',
   files: '引用项目路径', commands: '命令', code: '代码',
-  models: '选择模型', levels: '推理级别', branches: '切换分支', sessions: '会话历史', fork: '分叉会话', help: '快捷键与用量',
+  models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', fork: '分叉会话', help: '快捷键与用量',
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {

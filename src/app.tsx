@@ -14,7 +14,7 @@ import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor
 import {gitReview} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {
-  Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines,
+  Composer, DialogPanel, measurePanel, Sidebar, sidebarLines,
   slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
@@ -23,12 +23,12 @@ import {findMatches, lineSelection, range, selectedText, type Range} from './sel
 import {readLocal, searchHistory, writeLocal, type Session} from './sessions.js';
 import {ActivityLine} from './spinner.js';
 import {copyToClipboard, mouseOff, mouseOn, schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
-import {cleanText, errorText, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
+import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
 import {applyScheme} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
-  Action, activityRow, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows,
+  Action, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows,
   type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
@@ -125,7 +125,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }, [sessionId, sessionTitle, state.sessions, state.state?.sessionFile]);
   const activeSession = sessions.find(s => s.id === sessionId);
   const sideLines = useMemo(() => sidebarLines(sessions, sessionId), [sessions, sessionId]);
-  const sidebarCapacity = Math.max(1, height - layout.headerY - 5);
+  const sidebarCapacity = Math.max(1, height - layout.chatY - 5);
   const sideMax = Math.max(0, sideLines.length - sidebarCapacity);
   const sideActive = sideLines.findIndex(line => line.session?.id === sessionId);
   useEffect(() => {
@@ -378,11 +378,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? '')).toLocaleLowerCase().includes(filter)) : choices),
     [searchLabel, filter, choices]);
 
-  const triggers = useMemo(
-    () => composerTriggerLayout(layout.lane, model, thinking),
-    [layout.lane, model, thinking],
-  );
-
   let panel: ChoicePanel | undefined;
   if (extension) {
     panel = {
@@ -401,13 +396,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       sessions: '会话历史',
       fork: '选择分叉点',
     };
-    const anchorOffset = menu.kind === 'levels'
-      ? triggers.levelOffset
-      : menu.kind === 'branches'
-        ? layout.sidebarWidth ? 2 : 6
-        : menu.kind === 'models' ? triggers.modelOffset : 0;
     panel = {
       title: MENU_NAMES[menu.kind],
+      gauge: menu.kind === 'context' ? ctxGauge : undefined,
       metrics: menu.kind === 'context' && state.stats ? [
         ['Input', state.stats.tokens.input.toLocaleString('en-US')],
         ['Output', state.stats.tokens.output.toLocaleString('en-US')],
@@ -415,16 +406,15 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
       ] : undefined,
       field: menu.kind === 'rename' ? field : undefined,
-      groupLabel: groupLabels[menu.kind],
+      groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
       options: fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, action: () => addReference(path)})) : filtered,
-      description: menu.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : menu.description,
+      description: menu.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
       placeholder: searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'code' || menu.kind === 'diff',
       codeOffset: menu.kind === 'code' || menu.kind === 'diff' ? codeOffset : undefined,
-      placement: menu.kind === 'context' ? 'headerRight' : menu.kind === 'branches' ? 'header' : quickPicker ? 'composer' : undefined,
+      variant: menu.kind === 'context' || menu.kind === 'actions' ? menu.kind : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
-      anchorOffset,
     };
   }
 
@@ -619,9 +609,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           action: () => void changeArchive(activeSession.id, !activeSession.archived)});
       }
       options.push({label: '已归档', action: () => openMenu('archive')});
-      if (workspace) options.push({label: '切换 Rex 工作区', detail: '⌘K', action: pickWorkspace});
-      options.push({label: '命令面板', detail: 'Ctrl+K', action: () => openMenu('commands')},
-        {label: '快捷键', detail: 'F1', action: () => openMenu('help')});
+      for (const option of options) option.group = '会话';
+      if (workspace) options.push({group: '工作区', label: '切换 Rex 工作区', detail: '⌘K', action: pickWorkspace});
+      if (state.branch && workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
+      options.push({group: '工作区', label: files.length ? '管理文件' : '添加文件', detail: 'Ctrl+G', action: manageAttachments},
+        {group: '工作区', label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
+        {group: '工具', label: '命令面板', detail: 'Ctrl+K', action: () => openMenu('commands')},
+        {group: '工具', label: '快捷键', detail: 'F1', action: () => openMenu('help')});
       return showOptions(kind, options);
     }
     if (kind === 'rename') {
@@ -668,15 +662,16 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       void chat.models().then(models => {
         if (serial.current !== id) return;
         const currentModel = chat.snapshot().state?.model;
-        const options = models.map(item => ({
+        const ordered = [...models].sort((a, b) => a.provider.localeCompare(b.provider));
+        const options = ordered.map(item => ({
           label: modelName(item),
-          detail: oneLine(item.provider + '/' + item.id),
+          group: oneLine(item.provider),
           search: item.id + ' ' + item.provider,
           active: item.id === currentModel?.id && item.provider === currentModel?.provider,
           action: () => { if (guardReady('切换模型')) void chat.setModel(item.provider, item.id); },
         }));
         setMenu({id, kind, options, description: options.length ? undefined : '先在 Pi 中登录或配置模型。'});
-        setSelection(Math.max(0, models.findIndex(item => item.id === currentModel?.id && item.provider === currentModel?.provider)));
+        setSelection(Math.max(0, options.findIndex(item => item.active)));
       }).catch(error => menuError(error, id, kind));
     }
     if (kind === 'levels') {
@@ -1359,14 +1354,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onModel: () => openMenu('models'),
     onThinking: () => openMenu('levels'),
     onManage: manageAttachments,
-    onAdd: () => void pickAttachment('disk'),
     onContext: () => openMenu('context'),
-    onSend: () => {
-      if (busy && !value.text.trim() && !files.length) stop();
-      else submit();
-    },
     onStop: stop,
-    onCommands: () => openMenu('commands'),
     onSearchSessions: () => openMenu('sessions'),
     onArchive: () => openMenu('archive'),
     onActions: () => openMenu('actions'),
@@ -1381,10 +1370,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onCloseMenu: closeMenu,
     onChooseMenu: choose,
     onSearchClick: ({x}: Point) => {
-      if (panelSearchView && modal) setQuery(panelSearchView.clicked(Math.max(0, x - modal.padX - 2), 0));
+      if (panelSearchView && modal) setQuery(panelSearchView.clicked(Math.max(0, x - 2), 0));
     },
     onFieldClick: ({x, y}: Point) => {
-      if (panelFieldView && modal) setField(panelFieldView.clicked(Math.max(0, x - modal.padX), y));
+      if (panelFieldView && modal) setField(panelFieldView.clicked(Math.max(0, x), y));
     },
   };
   const callbacksRef = useRef(callbacks);
@@ -1396,11 +1385,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onModel: () => callbacksRef.current.onModel(),
     onThinking: () => callbacksRef.current.onThinking(),
     onManage: () => callbacksRef.current.onManage(),
-    onAdd: () => callbacksRef.current.onAdd(),
     onContext: () => callbacksRef.current.onContext(),
-    onSend: () => callbacksRef.current.onSend(),
     onStop: () => callbacksRef.current.onStop(),
-    onCommands: () => callbacksRef.current.onCommands(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
     onArchive: () => callbacksRef.current.onArchive(),
     onActions: () => callbacksRef.current.onActions(),
@@ -1428,53 +1414,44 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
   const switching = state.phase === 'switching';
   const usage = ctxGauge && (w >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
-  const workspaceWidth = w - 9 - (layout.sidebarWidth ? 0 : 4) - (usage ? widthOf(usage) + 5 : 0);
-  lane.set(layout.headerY, <Between
-    left={<Box columnGap={1}>
-      {layout.sidebarWidth === 0 && <Action label="»" ariaLabel="打开会话"
-        onPress={() => columns >= 90 ? toggleSidebar(true) : openMenu('sessions')} tone={color.secondary}/>}
-      {!toast && !switching && workspaceWidth >= 4 && <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
-        branch={state.branch} git={state.git} onBranch={ui.onBranch} onProject={workspace ? pickWorkspace : undefined}/>}
+  const workspaceWidth = w - 8 - (usage ? widthOf(usage) + 3 : 0);
+  const sidebarIcon = layout.sidebarWidth ? '«' : '»';
+  lane.set(layout.footerY, <Between
+    left={<Box>
+      <Action label={sidebarIcon} padding={1} ariaLabel={layout.sidebarWidth ? '收起会话' : '打开会话'}
+        onPress={() => columns >= 90 ? toggleSidebar(!layout.sidebarWidth) : openMenu('sessions')}
+        tone={color.secondary}/>
+      <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
+        branch={state.branch} git={state.git} onBranch={ui.onBranch} onProject={workspace ? pickWorkspace : undefined}/>
     </Box>}
-    right={<Box columnGap={2}>
-      {toast ? <Toast feedback={toast} width={w - 12} onQuote={ui.insertQuote} theme={palette}/>
-        : switching ? <ActivityLine text={state.activity} width={w - 12} tone={color.muted} animating/>
-        : usage && ctxGauge && <>
-          <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
-            tone={ctxGauge.tone} onPress={ui.onContext}/>
-          <Text color={color.borderActive}>│</Text>
-        </>}
-      <Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={ui.onActions} tone={color.muted}/>
+    right={<Box columnGap={1}>
+      {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
+        tone={ctxGauge.tone} onPress={ui.onContext}/>}
+      <Action label="  ···" padding={0} ariaLabel="会话操作与快捷键" onPress={ui.onActions} tone={color.muted}/>
     </Box>}/>);
 
-  const activityY = busy && state.activity ? activityRow(layout, content, top, state.phase === 'stopping') : undefined;
-  if (activityY !== undefined && activityY !== layout.statusY) {
-    lane.set(activityY, <ActivityLine text={state.activity} width={w - 4} tone={color.muted}
-      startedAt={state.turnStartedAt} animating={animating}/>);
-  }
   const offline = state.phase === 'offline';
-  const offlineY = layout.formY + layout.formHeight < height ? height - 1 : layout.statusY;
-  const disconnect = 'Pi 已断开 · Ctrl+Q 退出';
-  if (offline && offlineY !== layout.statusY) {
-    lane.set(offlineY, <Cut text={disconnect} width={w - 4} tone={color.error}/>);
-  }
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
-  const statusIsLiveActivity = !offline && !nativeSelect && !inputWarning && activityY === layout.statusY;
-  const statusText = offline && offlineY === layout.statusY ? disconnect
+  const statusIsLiveActivity = (busy || switching) && !nativeSelect && !inputWarning && state.activity;
+  const statusText = offline ? 'Pi 已断开 · Ctrl+Q 退出'
     : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
     : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
   const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
-  const rightStatusWidth = (queueBadge ? queueBadge.length + 3 : 0) + (top < bottom ? 9 : 0);
+  const showStop = busy && state.phase !== 'stopping';
+  const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
+  const rightStatusWidth = (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
   const statusWidth = Math.max(1, w - 4 - rightStatusWidth);
 
   lane.set(layout.statusY, <Between
-    left={statusIsLiveActivity
+    left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={ui.insertQuote} theme={palette}/>
+      : statusIsLiveActivity
       ? <ActivityLine text={state.activity} width={statusWidth} tone={statusTone} startedAt={state.turnStartedAt} animating={animating}/>
       : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
     right={<Box columnGap={1}>
       {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={() => openMenu('queue')}/>}
-      {top < bottom && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
+      {showLatest && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
+      {showStop && <Action label="Esc Stop" padding={0} onPress={ui.onStop} tone={color.secondary}/>}
     </Box>}/>);
 
   if (find && findView) {
@@ -1562,33 +1539,52 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   const main: ReactNode[] = [];
+  // Keep a clear gutter around dialogs. Never paint message styles or graphics under them.
+  const dialogBottom = modal ? modal.y + modal.height : 0;
+  const hideComposer = dialogBottom > layout.formY;
+
   for (let y = 0; y < height; y++) {
-    if (y === layout.formY) {
+    if ((hideComposer && y >= layout.formY && y < layout.footerY) || (modal && y === layout.statusY)) {
+      main.push(<Row key={y} width={w}/>);
+    } else if (y === layout.formY) {
       main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
-        model={model} thinking={thinking} triggers={triggers}
+        model={model} thinking={thinking}
         busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} theme={palette}
         onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
-        filenames={filenames} onManage={ui.onManage} onAdd={ui.onAdd}
-        onCommands={ui.onCommands} onSessions={ui.onSearchSessions}
-        onSend={ui.onSend} onStop={ui.onStop}/>);
+        filenames={filenames} onManage={ui.onManage}/>);
       y += layout.formHeight - 1;
     } else {
       const row = content[top + y - layout.chatY];
-      main.push(y >= layout.chatY && y < layout.chatY + layout.chatRows && row && !lane.has(y)
-        ? <Row key={y} width={w} padding={2} background={row.bubble ? color.bubble : undefined}>
+      const inChat = y >= layout.chatY && y < layout.statusY;
+      const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
+      if (inChat && (modal || masked)) {
+        const text = row && !row.copy && !row.skipSelection
+          ? (row.bubble ? '  ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
+        const leftWidth = masked ? Math.max(0, overlayRect.x - layout.laneLeft - 4) : w - 4;
+        const rightStart = masked ? overlayRect.x - layout.laneLeft + overlayRect.width : w - 4;
+        main.push(<Row key={y} width={w} padding={2}>
+          <Box width={leftWidth}><Text color={color.backdrop}>{cellWindow(text, 0, leftWidth)}</Text></Box>
+          {rightStart < w - 4 && <Box marginLeft={rightStart - leftWidth}>
+            <Text color={color.backdrop}>{cellWindow(text, rightStart, w - 4 - rightStart)}</Text>
+          </Box>}
+        </Row>);
+        continue;
+      }
+      main.push(inChat && row && !lane.has(y)
+        ? <Row key={y} width={w} padding={2}>
           {renderRow(row, w - 4, top + y - layout.chatY)}
         </Row>
-        : <Row key={y} width={w} padding={2}>{lane.get(y)}</Row>);
+        : <Row key={y} width={w} padding={y === layout.footerY ? 0 : 2}>{lane.get(y)}</Row>);
     }
   }
 
   return <PointerContext.Provider value={pointer}>
-    <Box width={columns} height={height} backgroundColor={workspace ? undefined : color.canvas}>
+    <Box width={columns} height={height}>
       {layout.sidebarWidth > 0 && <>
-        <Sidebar width={layout.sidebarWidth} height={height} topPad={layout.headerY}
+        <Sidebar width={layout.sidebarWidth} height={height} topPad={layout.chatY}
           lines={sideLines} onSearch={ui.onSearchSessions} onArchive={ui.onArchive}
           onActions={ui.onActions} activeId={sessionId} offset={sidebarOffset}
-          ready={ready} isRex={Boolean(workspace)} theme={palette}
+          ready={ready} theme={palette}
           onNew={ui.onNew} onCollapse={ui.onCollapse} onSelect={ui.onSelectSession}/>
         <Box width={1} height={height - 2} marginY={1}>
           <Text color={color.line}>{dividerText}</Text>
@@ -1600,7 +1596,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={safeSlashSelection} theme={palette} onChoose={ui.onChooseSlash}/>}
       {modal && panel && <DialogPanel panel={panel} selected={safeSelection} metrics={modal}
         fieldView={panelFieldView} searchView={panelSearchView} theme={palette}
-        onClose={ui.onCloseMenu} onChoose={ui.onChooseMenu} onSearch={ui.onSearchClick} onField={ui.onFieldClick}/>}
+        onNavigate={setSelection} onClose={ui.onCloseMenu} onChoose={ui.onChooseMenu} onSearch={ui.onSearchClick} onField={ui.onFieldClick}/>}
     </Box>
   </PointerContext.Provider>;
 }

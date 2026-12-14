@@ -22,26 +22,31 @@ import {Pointer} from '../dist/pointer.js';
 import {PiProcess} from '../dist/rpc.js';
 import {activeMessages, archiveSession, listSessions, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
 import {TerminalInput} from '../dist/terminal.js';
-import {applyScheme, ansi, color} from '../dist/theme.js';
+import {applyScheme, ansi} from '../dist/theme.js';
 import {cellWindow, cleanText, clip, parseError, promptTitle, widthOf, wrap} from '../dist/text.js';
 import {Transcript} from '../dist/transcript.js';
-import {activityRow, chatRows, contextDetails, contextGauge, layoutFor, Toast, TranscriptRow, usageSummary} from '../dist/views.js';
+import {chatRows, contextDetails, contextGauge, layoutFor, Toast, TranscriptRow, usageSummary} from '../dist/views.js';
 
-test('activity follows a short turn, reuses whitespace and avoids duplicate tool status', () => {
-  const layout = layoutFor(96, 28);
-  const content = [{text: 'a', anchor: 0}, {text: ''}];
-  assert.equal(activityRow(layout, content, 0, false), layout.chatY + 2);
-  const full = Array.from({length: layout.chatRows}, () => ({text: 'reply', anchor: 0}));
-  assert.equal(activityRow(layout, full, 0, false), layout.statusY);
-  full[full.length - 1] = {text: ''};
-  assert.equal(activityRow(layout, full, 0, false), layout.statusY - 1);
-  const running = [...full, {text: 'read', running: true}, {text: ''}];
-  assert.equal(activityRow(layout, running, 0, false), layout.statusY);
-  assert.equal(activityRow(layout, running, 2, false), undefined);
-  assert.equal(activityRow(layout, running, 2, true), layout.statusY - 1);
+test('reserve one stable status line above the input and one footer below it', () => {
+  for (const height of [10, 18, 30]) {
+    const layout = layoutFor(96, height);
+    assert.ok(layout.chatY <= 1);
+    assert.equal(layout.chatY + layout.chatRows, layout.statusY);
+    assert.equal(layout.statusY + 1, layout.formY);
+    assert.equal(layout.footerY, layout.formY + layout.formHeight + 1);
+    const panel = {title:'会话操作', variant:'actions',
+      options:Array.from({length:12}, (_,i) => ({label:'功能'+i,group:i < 8 ? '会话' : i < 10 ? '工作区' : '工具'}))};
+    const metrics = measurePanel(layout, panel, 11);
+    assert.equal(metrics.x, layout.laneLeft + Math.floor((layout.lane - metrics.width) / 2));
+    assert.equal(metrics.y, Math.floor((height - metrics.height) / 2));
+    assert.ok(metrics.y >= 0 && metrics.y + metrics.height <= layout.footerY);
+    assert.equal(metrics.first + metrics.count, 12);
+    assert.equal(metrics.headings[0], panel.options[metrics.first].group);
+    if (height === 30) assert.deepEqual(metrics.headings.filter(Boolean), ['会话','工作区','工具']);
+  }
 });
 
-test('notifications fit the header and keep the quote action visible at minimum width', () => {
+test('notifications keep the quote action visible at minimum width', () => {
   for (const columns of [32, 48, 96, 160]) {
     const width = layoutFor(columns, 24).lane - 12;
     const feedback = {kind: 'success', text: '已复制选中内容', quote: '正文'};
@@ -160,17 +165,15 @@ test('consume Rex theme reports across chunks without treating paste or keystrok
   assert.equal(keys.join(''),'前后\x1b[200~\x1b[?997;2n\x1b[201~');
 });
 
-test('switch cached Markdown, inline code and bubble colors without changing text or layout', t => {
+test('switch cached Markdown and inline code colors without changing text or layout', t => {
   t.after(()=>applyScheme('dark'));
   const items = [{kind:'user',id:'u',text:'你好'}, {kind:'assistant',id:'a',text:'**入口** 在 `src/app.tsx`。\n\n~~~ts\nconst n = 42;\n~~~'}];
   const expanded = new Set();
   const draw = () => chatRows(items,62,expanded);
   const darkRows = draw();
-  const darkBubble = color.bubble;
   const darkCode = ansi.bgInlineCode;
   applyScheme('light');
   const lightRows = draw();
-  assert.notEqual(color.bubble,darkBubble);
   assert.notEqual(ansi.bgInlineCode,darkCode);
   assert.ok(lightRows.some(r=>r.text.includes(ansi.bgInlineCode)));
   assert.ok(lightRows.some(r=>r.text.includes(ansi.fgKeyword)));
@@ -291,8 +294,8 @@ test('keep the full Pi cost visible when a splitter narrows the usage summary', 
 });
 
 test('leave the composer at the bottom and render only available reply statistics', () => {
-  assert.equal(layoutFor(132, 36).formY + layoutFor(132, 36).formHeight, 35);
-  assert.equal(layoutFor(38, 13, 4).formY + layoutFor(38, 13, 4).formHeight, 13);
+  assert.equal(layoutFor(132, 36).formY + layoutFor(132, 36).formHeight, 33);
+  assert.equal(layoutFor(38, 13, 4).formY + layoutFor(38, 13, 4).formHeight, 11);
   const transcript = new Transcript();
   transcript.message({role: 'assistant', content: [{type: 'text', text: '入口在 `src/app.tsx`。'}],
     model: 'local', provider: 'fixture', durationMs: 1500, usage: {output: 60}, stopReason: 'stop'});
@@ -330,7 +333,9 @@ test('align prompt bands and composer frames across wrapped Chinese and emoji', 
     const rows = chatRows(transcript.snapshot(), width, new Set()).filter(row => row.bubble);
     assert.ok(rows.length >= 4);
     const bubbles = rows.map((row, index) => createElement(TranscriptRow, {key: index, width, row}));
-    const bubble = cleanText(renderToString(createElement(Box, {flexDirection: 'column'}, bubbles), {columns}));
+    const rendered = renderToString(createElement(Box, {flexDirection: 'column'}, bubbles), {columns});
+    assert.doesNotMatch(rendered, /\x1b\[[0-9;]*48;[25];/);
+    const bubble = cleanText(rendered);
     assert.doesNotMatch(bubble, /[│╭╰]/);
     const lines = bubble.split('\n').filter(line => line.trim());
     assert.match(lines[0], /^❯ 中文/);
@@ -349,16 +354,36 @@ test('align prompt bands and composer frames across wrapped Chinese and emoji', 
   }
 });
 
-test('render aligned model picker without Pi header and spacious English thinking popover', () => {
+test('keep context stats and the compact action visible on short screens', () => {
+  for (let rows = 10; rows <= 24; rows++) {
+    const layout = layoutFor(32, rows, 1);
+    const panel = {
+      title: 'Context', variant: 'context',
+      gauge: {label: '25%', tokens: '8k / 32k', tone: '#aaaaaa'},
+      metrics: [['Input', '1'], ['Output', '2'], ['Cache read', '3'], ['Cost', '$0']],
+      options: [{label: 'Compact context'}],
+    };
+    const metrics = measurePanel(layout, panel, 0);
+    assert.ok(metrics.height <= 2 * layout.footerY - rows, String(rows));
+    const text = cleanText(renderToString(createElement(Box, {width: 32, height: rows},
+      createElement(DialogPanel, {panel, selected: 0, metrics}),
+    ), {columns: 32}));
+    assert.match(text, /Cache read.*3/);
+    assert.match(text, /Cost.*\$0/);
+    assert.match(text, /Compact context/);
+  }
+});
+
+test('embed titles and close buttons in native-background dialog borders and group models', () => {
   const layout = layoutFor(100, 30, 1);
   const modelPanel = {
-    title: '选择模型',
+    title: 'Models',
     search: draft(''),
     placeholder: '搜索模型…',
-    placement: 'composer',
+    variant: 'picker',
     options: [
-      {label: 'Gemini 4 Neon', detail: 'google/gemini-4-neon'},
-      {label: 'DeepSeek V4.1 Flash', detail: 'cc-switch/deepseek', active: true},
+      {label: 'Gemini 4 Neon', group: 'Google'},
+      {label: 'DeepSeek V4.1 Flash', group: 'DeepSeek', active: true},
     ],
   };
   const modelMetrics = measurePanel(layout, modelPanel, 1);
@@ -371,16 +396,15 @@ test('render aligned model picker without Pi header and spacious English thinkin
   assert.match(modelText, /⌕ 搜索模型…/);
   assert.match(modelText, /DeepSeek V4\.1 Flash.*✓/);
   assert.ok(!modelText.includes('× 关闭'));
-  const lines = modelText.split('\n');
-  const neonIdx = lines.find(l => l.includes('Gemini 4 Neon')).indexOf('google/');
-  const deepIdx = lines.find(l => l.includes('DeepSeek V4.1 Flash')).indexOf('cc-switch/');
-  assert.equal(neonIdx, deepIdx);
+  assert.match(modelText, /┌─ Models ─+ \[×\] ─┐/);
+  assert.match(modelText, /Google ─+.*\n.*Gemini 4 Neon/);
+  assert.match(modelText, /DeepSeek ─+.*\n.*DeepSeek V4/);
+  assert.doesNotMatch(modelText, /[╭╮╰╯]/);
 
   const levelPanel = {
-    title: '推理级别',
-    placement: 'composer',
+    title: 'Thinking',
+    variant: 'picker',
     compact: true,
-    anchorOffset: 24,
     options: [
       {label: 'Off'},
       {label: 'High', active: true},
@@ -388,8 +412,8 @@ test('render aligned model picker without Pi header and spacious English thinkin
     ],
   };
   const levelMetrics = measurePanel(layout, levelPanel, 1);
-  assert.equal(levelMetrics.width, 24);
-  assert.equal(levelMetrics.spaced, true);
+  assert.equal(levelMetrics.width, 36);
+  assert.equal(levelMetrics.hasFooter, false);
   const levelText = cleanText(renderToString(createElement(Box, {width: 100, height: 28},
     createElement(DialogPanel, {
       panel: levelPanel, selected: 1, metrics: levelMetrics,
@@ -399,7 +423,7 @@ test('render aligned model picker without Pi header and spacious English thinkin
   assert.match(levelText, /Off/);
   assert.match(levelText, /High\s+✓/);
   assert.match(levelText, /Max/);
-  assert.ok(!levelText.includes('推理级别'));
+  assert.match(levelText, /┌─ Thinking ─+ \[×\] ─┐/);
 });
 
 test('attach copy and fork turn index to every assistant reply footer', () => {
@@ -770,23 +794,21 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   assert.match(rendered, /^  ts +view  ⧉/);
 });
 
-test('composer fits the narrowest window and retains send and stop targets', () => {
+test('composer stays compact without a permanent toolbar', () => {
   for (const columns of [32,36,45,48,64,80,120,166]) {
     for (const busy of [false,true]) {
       const layout = layoutFor(columns,24);
       const props = {layout, value:'内容', view:editorView(draft('内容'), layout.lane - 6,1),
-        model:'DeepSeek very long name', thinking:'Medium', ready:!busy, busy, onStop:()=>{}};
+        model:'DeepSeek very long name', thinking:'Medium', ready:!busy, busy};
       const screen = cleanText(renderToString(createElement(Composer,props),{columns}));
-      const toolbar = screen.split('\n').find(l => /[\uf4fb📎]/u.test(l));
-      assert.ok(widthOf(toolbar) <= layout.lane);
-      assert.doesNotMatch(toolbar, /\s\+\s|⌄|上下文|附件/);
-      assert.match(toolbar, busy ? /Esc Stop.*↳ Steer/ : /↑ Send/);
+      assert.doesNotMatch(screen, /📎|\uf4fb|Ctrl\+|Send|Steer|Stop/);
+      assert.equal(layout.formHeight,3);
       assert.equal(screen.split('\n').length,layout.formHeight);
     }
   }
 });
 
-test('workspace header shortens only the home directory and preserves trailing path segments', () => {
+test('workspace footer shortens only the home directory and preserves trailing path segments', () => {
   const label = (cwd, width = 80, branch) => cleanText(renderToString(
     createElement(WorkspaceLabel, {cwd, width, branch}), {columns: width}));
   const home = homedir();
@@ -826,10 +848,10 @@ test('context gauge represents used window tokens independently of session total
   assert.match(contextDetails(state(null)), /unavailable/);
   for (const columns of [38,136]) {
     const layout = layoutFor(columns, 32);
-    const menu = measurePanel(layout, {placement:'headerRight',title:'Context window',
+    const menu = measurePanel(layout, {variant:'context',title:'Context window',
       description:contextDetails(state(25)),options:[{label:'Compact context'}]}, 0);
-    assert.equal(menu.x + menu.width, layout.laneLeft + layout.lane);
-    assert.equal(menu.y, layout.headerY + 1);
+    assert.equal(menu.x, layout.laneLeft + Math.floor((layout.lane - menu.width) / 2));
+    assert.equal(menu.y, Math.floor((layout.rows - menu.height) / 2));
   }
 });
 
@@ -882,7 +904,7 @@ test('send file contents through Pi and show only compact attachment names in ch
   assert.throws(() => attachment('big.png',Buffer.alloc(16 * 1024 * 1024 + 1)), /16 MiB/);
 });
 
-test('show pending attachments and a working send target even without a caption', () => {
+test('show pending attachments and management even without a caption', () => {
   for (const columns of [32,48,80,144]) {
     const layout = layoutFor(columns,24,1,0,true);
     const screen = cleanText(renderToString(createElement(Composer, {
@@ -890,7 +912,7 @@ test('show pending attachments and a working send target even without a caption'
       filenames:['剪贴板.png','note.txt'],ready:true,busy:false,
     }),{columns}));
     assert.match(screen,/2 个附件.*管理/);
-    assert.match(screen,/[\uf4fb📎].*↑/u);
+    assert.doesNotMatch(screen,/📎|\uf4fb|Send/);
     assert.equal(screen.split('\n').length,layout.formHeight);
   }
 });

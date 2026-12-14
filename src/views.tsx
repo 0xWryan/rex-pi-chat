@@ -17,9 +17,9 @@ export type Layout = {
   columns: number; rows: number;
   sidebarWidth: number; mainLeft: number;
   lane: number; laneLeft: number;
-  headerY: number; dividerY: number;
+  footerY: number;
   inputRows: number; inputY: number; formY: number; formHeight: number; statusY: number;
-  chatY: number; chatRows: number; roomy: boolean;
+  chatY: number; chatRows: number;
 };
 
 export const laneWidth = (columns: number) => Math.max(8, Math.min(columns - 4, Math.floor(columns * 0.91), 108));
@@ -30,19 +30,17 @@ export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth
   const mainWidth = columns - mainLeft;
   const lane = laneWidth(mainWidth);
   const inputRows = Math.min(Math.max(1, lines), rows >= 24 ? 5 : rows >= 15 ? 2 : 1);
-  const roomy = rows >= 22;
-  const formHeight = inputRows + 3 + Number(roomy) + Number(attachments);
-  const formY = rows - formHeight - (rows >= 15 ? 1 : 0);
-  const headerY = rows >= 18 ? 1 : 0;
-  const dividerY = headerY + 1;
-  const chatY = dividerY + 1;
+  const formHeight = inputRows + 2 + Number(attachments);
+  const footerY = rows - (rows >= 15 ? 2 : 1);
+  const formY = footerY - formHeight - 1;
+  const chatY = rows >= 18 ? 1 : 0;
   const statusY = formY - 1;
   return {
     columns, rows, sidebarWidth: sidebar, mainLeft,
     lane, laneLeft: mainLeft + Math.floor((mainWidth - lane) / 2),
-    headerY, dividerY,
+    footerY,
     inputRows, inputY: formY + 1, formY, formHeight, statusY,
-    chatY, chatRows: Math.max(0, statusY - chatY), roomy,
+    chatY, chatRows: Math.max(0, statusY - chatY),
   };
 }
 
@@ -88,17 +86,6 @@ export const Toast = memo(function Toast({feedback, width, onQuote}: {
     {quote && <Action label="引用" onPress={() => onQuote(quote)}/>}
   </Box>;
 });
-
-// Use an existing empty line below the turn. Never insert activity into the
-// transcript, where it could change scroll offsets or end up in copied text.
-export function activityRow(layout: Layout, content: ChatRow[], top: number, stopping: boolean) {
-  const end = top + layout.chatRows;
-  if (content.length > end) return layout.statusY;
-  if (!stopping && content.slice(top, end).some(row => row.running)) return undefined;
-  if (content.length < end) return layout.chatY + content.length - top;
-  const last = content.at(-1);
-  return last && !last.text && last.anchor === undefined ? layout.statusY - 1 : layout.statusY;
-}
 
 export type ChatRow = RenderedRow & {
   bubble?: {textWidth: number; turn: number; edge?: 'top' | 'bottom'; first?: boolean; time?: string};
@@ -484,7 +471,7 @@ export function chatRows(
         const {lines, textWidth, time} = userRows(item, width);
         const bubble = {turn, textWidth, time};
         rows.push({text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true});
-        lines.forEach((row, index) => rows.push({...row, bubble: {...bubble, first: index === 0}}));
+        lines.forEach((row, index) => rows.push({...row, bold: true, bubble: {...bubble, first: index === 0}}));
         rows.push({text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true});
         if (item.failed) rows.push({text: 'Retry', retryTurn: turn, skipSelection: true, continued: false});
         break;
@@ -543,10 +530,10 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   </Text>;
   if (row.bubble) {
     const {textWidth, first, time} = row.bubble;
-    return <HitBox width={width} height={1} backgroundColor={color.bubble}
+    return <HitBox width={width} height={1}
       onPress={onInfo} aria-role="button" aria-label="消息操作">
       <Text color={color.brand}>{first ? '❯ ' : '  '}</Text>
-      <Box flexGrow={1}>{highlighted ?? <Cut text={row.text} width={textWidth}/>}</Box>
+      <Box flexGrow={1}>{highlighted ?? <Cut text={row.text} width={textWidth} bold={row.bold}/>}</Box>
       {first && time && <Text color={color.muted}>{time}  </Text>}
     </HitBox>;
   }

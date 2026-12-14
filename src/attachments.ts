@@ -188,7 +188,7 @@ export async function macAttachments(source: 'disk' | 'clipboard'): Promise<Atta
   }
   if (source === 'disk') return readAttachments(JSON.parse(stdout));
   const payload = stdout.trim();
-  if (!payload) throw new Error('剪贴板里没有图片 · 复制截图后按 Ctrl+V，或点击回形针选文件');
+  if (!payload) throw new Error('剪贴板里没有图片 · 复制截图后按 Ctrl+V，或按 Ctrl+G 选择文件');
   if (payload === 'TOO_LARGE') throw new Error('附件不能超过 16 MiB');
   const bytes = Buffer.from(payload, 'base64');
   const mime = imageType(bytes);

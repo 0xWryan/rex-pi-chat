@@ -8,12 +8,12 @@ import type {GitHead, GitStatus} from './git.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
-import {Action, Between, color, Cut, Row, type Layout} from './views.js';
+import {Action, Between, color, Cut, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
 
 const IS_REX = Boolean(rexContext());
 
-export type Choice = {label: string; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
+export type Choice = {label: string; group?: string; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
 export type ChoicePanel = {
   title?: string;
   groupLabel?: string;
@@ -24,10 +24,10 @@ export type ChoicePanel = {
   fieldRows?: number;
   placeholder?: string;
   readonly?: boolean;
+  gauge?: ContextGauge;
   metrics?: [string, string][];
-  placement?: 'composer' | 'header' | 'headerRight';
+  variant?: 'picker' | 'context' | 'actions';
   compact?: boolean;
-  anchorOffset?: number;
   codeOffset?: number;
 };
 
@@ -61,19 +61,19 @@ export function WorkspaceLabel({width, cwd, branch, git, onBranch, onProject}: {
   const name = branch && width >= 14
     ? clip((branch.detached ? 'HEAD ' : '') + branch.name, Math.min(24, Math.floor(width / 2) - 1)) + (git?.dirty ? '*' : '')
     : '';
-  const folder = workspacePath(cwd, width - (name ? widthOf(name) + 3 : 0));
+  const branchLabel = name && IS_REX && width >= 22 ? '\uf418 ' + name : name;
+  const folder = workspacePath(cwd, width - (name ? widthOf(branchLabel) + 3 : 0));
   return <Box>
     {name && <>
-      <Action label={name} ariaLabel="切换 Git 分支" padding={0} tone={color.muted} onPress={onBranch}/>
+      <Action label={branchLabel} ariaLabel="切换 Git 分支" padding={0} tone={color.secondary} onPress={onBranch}/>
       <Text color={color.faint}> · </Text>
     </>}
-    {onProject ? <Action label={folder} ariaLabel="切换 Rex 工作区" padding={0} onPress={onProject}/>
-      : <Text color={color.secondary}>{folder}</Text>}
+    {onProject ? <Action label={folder} ariaLabel="切换 Rex 工作区" padding={0} tone={color.muted} onPress={onProject}/>
+      : <Text color={color.muted}>{folder}</Text>}
   </Box>;
 }
 
 export function composerTriggerLayout(width: number, model: string, thinking: string) {
-  // The picker anchors and the bottom rule share the same terminal cell offsets.
   const levelLabel = clip(thinking, 8);
   const levelOffset = width - 4 - widthOf(levelLabel);
   const modelLabel = clip(model, levelOffset - 8);
@@ -81,15 +81,9 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
   return {modelLabel, levelLabel, levelOffset, modelOffset};
 }
 
-function Shortcut({keys, label, onPress}: {keys: string; label: string; onPress?: () => void}) {
-  return <HitBox height={1} onPress={onPress} aria-role="button" aria-label={label}>
-    <Text color={color.secondary}>{keys}<Text color={color.muted}> {label}</Text></Text>
-  </HitBox>;
-}
-
 export const Composer = memo(function Composer({
   layout, value, view, model, thinking, busy, ready, offline, focused = true,
-  triggers, onEdit, onAdd, onModel, onThinking, onSend, onStop, filenames = [], onManage, onCommands, onSessions,
+  onEdit, onModel, onThinking, filenames = [], onManage,
 }: {
   layout: Layout;
   value: string;
@@ -100,28 +94,20 @@ export const Composer = memo(function Composer({
   ready: boolean;
   offline?: boolean;
   focused?: boolean;
-  triggers?: ReturnType<typeof composerTriggerLayout>;
   theme?: typeof color;
   onEdit: (point: Point) => void;
-  onAdd: () => void;
   filenames?: string[];
   onManage?: () => void;
   onModel: () => void;
   onThinking: () => void;
-  onCommands: () => void;
-  onSessions: () => void;
-  onSend: () => void;
-  onStop: () => void;
 }) {
   const width = layout.lane;
   const inner = width - 2;
   const textWidth = inner - 4;
-  const {modelLabel, levelLabel, modelOffset} = triggers ?? composerTriggerLayout(width, model, thinking);
-  const hasDraft = Boolean(value.trim() || filenames.length);
+  const {modelLabel, levelLabel, modelOffset} = composerTriggerLayout(width, model, thinking);
   const rule = focused ? color.borderActive : color.border;
   const hint = offline ? ' 可继续编辑草稿' : !ready && !busy ? ' 正在连接…' : filenames.length ? ' 添加说明或直接发送…' : '';
   const side = <Text color={rule}>│</Text>;
-  const paperclip = IS_REX ? '\uf4fb' : '📎';
 
   return <Box width={width} height={layout.formHeight} flexDirection="column">
     <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
@@ -154,21 +140,6 @@ export const Composer = memo(function Composer({
       <Action label={levelLabel} ariaLabel="推理级别" padding={0} tone={color.muted} onPress={onThinking}/>
       <Text color={rule}> ──╯</Text>
     </Row>
-    {layout.roomy && <Row width={width}/>}
-    <Row width={width} padding={1}>
-      <Between left={<Box columnGap={2}>
-        <Action label={paperclip} ariaLabel="从磁盘选择文件" tone={color.secondary} onPress={onAdd}/>
-        {width >= (busy ? 48 : 32) && <Shortcut keys="Ctrl+K" label="Commands" onPress={onCommands}/>}
-        {width >= (busy ? 66 : 54) && <>
-          <Text color={color.borderActive}>│</Text>
-          <Shortcut keys="Ctrl+R" label="Sessions" onPress={onSessions}/>
-        </>}
-      </Box>} right={<Box columnGap={2}>
-        {busy && <Shortcut keys="Esc" label="Stop" onPress={onStop}/>}
-        {hasDraft && <Action label={busy ? '↳ Steer' : '↑ Send'} ariaLabel={busy ? '立即引导' : '发送消息'}
-          disabled={!busy && !ready} onPress={onSend} tone={color.accent}/>}
-      </Box>}/>
-    </Row>
   </Box>;
 });
 
@@ -196,11 +167,11 @@ export function sidebarLines(sessions: Session[], activeId?: string, now = new D
 }
 
 export const Sidebar = memo(function Sidebar({
-  width, height, topPad, lines, activeId, offset, ready, isRex = IS_REX,
+  width, height, topPad, lines, activeId, offset, ready,
   onNew, onSelect, onCollapse, onSearch, onActions, onArchive,
 }: {
   width: number; height: number; topPad: number; lines: SidebarLine[];
-  activeId?: string; offset: number; ready: boolean; isRex?: boolean; theme?: typeof color;
+  activeId?: string; offset: number; ready: boolean; theme?: typeof color;
   onNew: () => void; onSelect: (session: Session) => void; onCollapse: () => void;
   onSearch: () => void; onActions: () => void; onArchive: () => void;
 }) {
@@ -208,7 +179,7 @@ export const Sidebar = memo(function Sidebar({
   const available = Math.max(1, height - topPad - 5);
   const start = Math.max(0, Math.min(offset, lines.length - available));
   const slice = lines.slice(start, start + available);
-  return <Box width={width} height={height} flexDirection="column" backgroundColor={isRex ? undefined : color.sidebar} overflow="hidden">
+  return <Box width={width} height={height} flexDirection="column" overflow="hidden">
     {topPad > 0 && <Row width={width}/>}
     <Row width={width} padding={1}>
       <Between left={<Action label="+ 新建会话" tone={ready ? color.text : color.muted} onPress={onNew}/>}
@@ -247,7 +218,8 @@ export const Sidebar = memo(function Sidebar({
 
 export function slashBounds(layout: Layout, count: number) {
   const height = Math.min(count, Math.max(1, Math.min(7, layout.formY - 3))) + 2;
-  return {x: layout.laneLeft, y: Math.max(0, layout.formY - height), width: Math.min(layout.lane, 58), height};
+  const width = Math.min(layout.lane, 58);
+  return {x: layout.laneLeft + Math.floor((layout.lane - width) / 2), y: Math.max(0, layout.formY - height), width, height};
 }
 
 export const SlashPopup = memo(function SlashPopup({
@@ -261,7 +233,7 @@ export const SlashPopup = memo(function SlashPopup({
 }) {
   if (!items.length) return null;
   const safeSelected = Math.max(0, Math.min(selected, items.length - 1));
-  const {width, height, y: top} = slashBounds(layout, items.length);
+  const {x, width, height, y: top} = slashBounds(layout, items.length);
   const visible = height - 2;
   const first = Math.max(0, Math.min(safeSelected - Math.floor(visible / 2), items.length - visible));
   const slice = items.slice(first, first + visible);
@@ -269,9 +241,8 @@ export const SlashPopup = memo(function SlashPopup({
   const bodyWidth = inner - 2;
   const cmdCol = Math.min(18, Math.max(10, ...slice.map(item => widthOf(item.command) + 2)));
   return <HitBox scope="main" layer={LAYER.popup} onPress={() => { /* Keep clicks within popup. */ }}
-    position="absolute" left={layout.laneLeft} top={top} width={width} height={height}
-    flexDirection="column" backgroundColor={color.surface}
-    borderStyle="round" borderColor={color.borderActive} borderBackgroundColor={color.surface}>
+    position="absolute" left={x} top={top} width={width} height={height}
+    flexDirection="column" borderStyle="single" borderColor={color.borderActive}>
     {slice.map((item, idx) => {
       const actual = first + idx;
       const active = actual === safeSelected;
@@ -291,65 +262,98 @@ export const SlashPopup = memo(function SlashPopup({
   </HitBox>;
 });
 
+// Group headings consume cells, but never occupy a keyboard or mouse selection index.
+function choiceWindow(options: Choice[], selected: number, available: number, limit: number, scrollOnly: boolean) {
+  const total = options.length;
+  const count = Math.min(total, available, limit);
+  const maxSelect = Math.max(0, total - (scrollOnly ? count : 1));
+  const active = Math.max(0, Math.min(selected, maxSelect));
+  const first = scrollOnly ? active : Math.max(0, Math.min(active - Math.floor(count / 2), total - count));
+  if (!options[active]?.group || available < 2) return {first, count, maxSelect, headings: [], listHeight: Math.max(1, count)};
+
+  let start = active;
+  let end = active + 1;
+  let used = 2;
+  const gap = available >= 12 ? 1 : 0;
+  const cost = (i: number) => options[i]?.group === options[i - 1]?.group ? 1 : 2 + gap;
+  while (end - start < limit) {
+    const before = start > 0 ? cost(start) : Infinity;
+    const after = end < total ? cost(end) : Infinity;
+    if (used + Math.min(before, after) > available) break;
+    if (used + after > available || (used + before <= available && active - start < end - active - 1)) {
+      start--;
+      used += before;
+    } else {
+      end++;
+      used += after;
+    }
+  }
+  const headings = options.slice(start, end).map((option, i) =>
+    i === 0 || option.group !== options[start + i - 1]?.group ? option.group : undefined);
+  return {first: start, count: end - start, maxSelect, headings, listHeight: used};
+}
+
 export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number) {
-  const atComposer = panel.placement === 'composer';
-  const atHeader = panel.placement === 'header' || panel.placement === 'headerRight';
-  const alignRight = panel.placement === 'headerRight';
-  const compact = Boolean(panel.compact);
-  const width = panel.codeOffset !== undefined ? layout.lane : compact
-    ? Math.min(layout.lane, 24)
-    : Math.min(layout.lane, alignRight ? 46 : atComposer ? 64 : 66);
-  const padX = width >= 22 ? 2 : 1;
+  const actions = panel.variant === 'actions';
+  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 54 : panel.variant === 'picker' ? 72 : 66;
+  const width = panel.codeOffset !== undefined ? layout.lane : Math.min(layout.lane, targetWidth);
+  const padX = width >= 36 ? 3 : 2;
   const bodyWidth = width - 2 - padX * 2;
-  const maxHeight = atComposer ? Math.max(4, layout.formY) : atHeader ? layout.rows - layout.headerY - 1 : layout.rows;
-  const hasHeader = Boolean(panel.title && !panel.search && !compact);
-  const description = panel.description
-    ? wrap(panel.description, bodyWidth).slice(0, Math.max(0, Math.min(2, maxHeight - 7)))
-    : [];
-  const stats = panel.metrics?.slice(0, Math.max(0, layout.formY - description.length - 8)) ?? [];
-  const searchY = 1 + (hasHeader ? 1 : 0);
-  const hasDivider = Boolean(panel.search || hasHeader);
-  const hasGroup = Boolean(panel.groupLabel);
-  const topPad = compact || hasDivider ? 1 : 0;
-  const leading = 1
-    + (hasHeader ? 1 : 0)
-    + (panel.search ? 1 : 0)
-    + (hasDivider ? 1 : 0)
-    + topPad
-    + description.length + stats.length
-    + (hasGroup ? 1 : 0);
-  const hasFooter = Boolean(panel.readonly || panel.field);
-  const bottomPad = hasFooter || maxHeight <= leading + 2 ? 0 : 1;
-  const footerRows = hasFooter ? 1 : 0;
-  const available = Math.max(1, maxHeight - leading - bottomPad - footerRows - 1);
+  const maxHeight = layout.rows - 2 * (layout.rows - layout.footerY);
+  const roomy = maxHeight >= (panel.variant === 'context' ? 15 : 13);
+  const topPad = roomy ? 1 : 0;
+  const bottomPad = topPad;
+  const hasFooter = Boolean(!panel.compact && !panel.gauge && roomy);
+  const searchY = 1 + topPad;
+  const searchRows = panel.search ? 1 + topPad : 0;
+  const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, panel.variant === 'context' ? 1 : 2) : [];
+  const hasGroup = Boolean(panel.groupLabel && roomy);
+  const leadingBase = searchY + searchRows + description.length + Number(hasGroup);
+  const footerRows = bottomPad + (hasFooter ? 2 : 0) + 1;
+  const showMeter = maxHeight >= 9;
+  const gaugeRows = panel.gauge ? 1 + Number(showMeter) + 2 * topPad : 0;
+  const stats = panel.metrics ?? [];
+  const statsHeading = stats.length > 0 && maxHeight >= 10;
+  const leading = leadingBase + gaugeRows + stats.length + Number(statsHeading) + (stats.length ? topPad : 0);
+  const available = Math.max(1, maxHeight - leading - footerRows);
   const fieldRows = panel.field ? Math.min(panel.fieldRows ?? 1, available) : 0;
-  const total = panel.options?.length ?? 0;
-  const spaced = compact && total > 0 && total <= 5 && total * 2 - 1 <= available;
-  const maxRows = panel.codeOffset !== undefined ? available : 9;
-  const count = panel.field ? 0 : Math.min(total, spaced ? total : available, maxRows);
   const scrollOnly = Boolean(panel.readonly && panel.codeOffset === undefined);
-  const maxSelect = scrollOnly ? Math.max(0, total - count) : Math.max(0, total - 1);
-  const clampedSelected = Math.max(0, Math.min(selected, maxSelect));
-  const first = scrollOnly
-    ? clampedSelected
-    : Math.max(0, Math.min(clampedSelected - Math.floor(count / 2), total - count));
-  const listHeight = panel.field ? fieldRows : Math.max(1, spaced ? count * 2 - 1 : count);
-  const height = leading + listHeight + bottomPad + footerRows + 1;
-  const maxOffset = Math.max(0, layout.lane - width);
-  const x = layout.laneLeft + (alignRight ? maxOffset : atComposer || atHeader
-    ? Math.min(maxOffset, Math.max(0, panel.anchorOffset ?? 0))
-    : Math.floor((layout.lane - width) / 2));
-  const y = atHeader ? Math.max(0, Math.min(layout.headerY + 1, layout.rows - height))
-    : Math.max(0, atComposer ? layout.formY - height : Math.floor((layout.rows - height) / 3));
+  const limit = panel.codeOffset !== undefined || actions ? available : panel.variant === 'picker' ? 14 : 9;
+  const window = choiceWindow(panel.options ?? [], selected, available, limit, scrollOnly);
+  const height = leading + (fieldRows || window.listHeight) + footerRows;
+  const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
+  const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   return {
-    width, padX, bodyWidth, height, x, y, leading, description, fieldRows, count, first,
-    stats, searchY, hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced,
-    scrollOnly, maxSelect,
+    width, padX, bodyWidth, height, x, y, leading, description, fieldRows, ...window,
+    stats, statsHeading, showMeter, searchY, hasGroup, hasFooter, topPad, bottomPad, scrollOnly, groupGap: available >= 12,
   };
 }
 
+function GroupRule({label, width}: {label: string; width: number}) {
+  const name = clip(label, width - 4);
+  return <Row width={width}>
+    <Text color={color.muted} bold>{name} </Text>
+    <Text color={color.borderActive}>{'─'.repeat(width - widthOf(name) - 1)}</Text>
+  </Row>;
+}
+
+function ContextMeter({gauge, width, showMeter}: {gauge: ContextGauge; width: number; showMeter: boolean}) {
+  const used = !showMeter && gauge.tokens ? gauge.tokens + ' · ' + gauge.label : gauge.tokens ?? gauge.label;
+  const length = width - widthOf(gauge.label) - 2;
+  const filled = Math.round(length * parseInt(gauge.label, 10) / 100);
+  return <>
+    <Row width={width}><Between left={<Text color={color.secondary}>Used</Text>}
+      right={<Cut text={used} width={width - 5}/>}/></Row>
+    {showMeter && <Row width={width}>
+      <Text color={gauge.tone}>{'━'.repeat(filled)}</Text>
+      <Text color={color.border}>{'─'.repeat(length - filled)}</Text>
+      <Text color={gauge.tone}>  {gauge.label}</Text>
+    </Row>}
+  </>;
+}
+
 export const DialogPanel = memo(function DialogPanel({
-  panel, selected, metrics, fieldView, searchView, onClose, onChoose, onSearch, onField,
+  panel, selected, metrics, fieldView, searchView, onClose, onChoose, onNavigate, onSearch, onField,
 }: {
   panel: ChoicePanel;
   selected: number;
@@ -358,94 +362,125 @@ export const DialogPanel = memo(function DialogPanel({
   searchView?: ReturnType<typeof editorView>;
   theme?: typeof color;
   onClose: () => void;
+  onNavigate: (index: number) => void;
   onChoose: (index: number) => void;
   onSearch: (point: Point) => void;
   onField: (point: Point) => void;
 }) {
   const {
     width, padX, bodyWidth, description, fieldRows, count, first, x, y, height,
-    hasHeader, hasDivider, hasGroup, hasFooter, topPad, bottomPad, spaced, maxSelect,
+    hasGroup, hasFooter, topPad, bottomPad, headings, maxSelect,
   } = metrics;
   const safeSelected = Math.max(0, Math.min(selected, maxSelect));
-  const inner = width - 2;
   const field = fieldView ?? (panel.field ? editorView(panel.field, bodyWidth, fieldRows) : undefined);
   const search = panel.search?.text ? (searchView ?? editorView(panel.search, bodyWidth - 2, 1)).rows[0] : undefined;
   const options = panel.options?.slice(first, first + count) ?? [];
-  const hint = panel.codeOffset !== undefined ? '← → 横移  ↑ ↓ 滚动' : panel.readonly ? 'Esc 关闭' : 'Enter 确认 · Esc 取消';
-  const hasDetailCol = !panel.readonly && options.some(o => Boolean(o.detail));
+  const actions = panel.variant === 'actions';
+  const paged = count < (panel.options?.length ?? 0);
+  const title = clip(panel.title ?? '', width - (paged ? 18 : 12));
+  const rule = '─'.repeat(width - widthOf(title) - (paged ? 17 : 11));
+  const hasDetailCol = !panel.readonly && !actions && options.some(o => Boolean(o.detail));
   const checkReserve = options.some(o => o.active) ? 3 : 0;
   const labelCol = hasDetailCol
     ? Math.min(Math.floor((bodyWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
     : Math.max(4, bodyWidth - checkReserve);
+  const blank = <Row width={bodyWidth}/>;
+  const hints = panel.codeOffset !== undefined ? [['←→','横移'],['↑↓','滚动'],['Esc','关闭']]
+    : panel.readonly ? [['↑↓','滚动'],['Esc','关闭']]
+    : panel.field ? [['Enter','确认'],['Esc','取消']]
+    : [['↑↓','移动'],['Enter','选择'],['Esc','关闭']];
+  const short = bodyWidth < 32;
 
   return <HitBox scope="dialog" layer={LAYER.dialog} onPress={() => { /* Keep clicks within the panel. */ }} aria-role="menu"
-    position="absolute" left={x} top={y} width={width} height={height} flexDirection="column" backgroundColor={color.surface}
-    borderStyle="round" borderColor={color.borderActive} borderBackgroundColor={color.surface}>
-    {hasHeader && <Row width={inner} padding={padX} background={color.surface}>
-      <Between left={<Cut text={panel.title ?? ''} width={bodyWidth - 6} tone={color.text} bold/>}
-        right={<Action label="×" ariaLabel="关闭" scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted} padding={1}/>}/>
-    </Row>}
-    {panel.search && <HitBox scope="dialog" layer={LAYER.dialog} onPress={onSearch} width={inner} height={1}
-      paddingX={padX} backgroundColor={color.surface} aria-role="textbox" aria-label={panel.placeholder ?? '搜索'}>
-      <Text color={color.muted}>⌕ </Text>
-      <Cut text={search ?? panel.placeholder ?? '搜索…'} width={bodyWidth - 2}
-        tone={panel.search.text ? color.text : color.muted}/>
-    </HitBox>}
-    {hasDivider && <Row width={inner} padding={padX} background={color.surface}>
-      <Cut text={'─'.repeat(bodyWidth)} width={bodyWidth} tone={color.line}/>
-    </Row>}
-    {topPad > 0 && <Row width={inner} background={color.surface}/>}
-    {description.map((text, index) => <Row width={inner} padding={padX} background={color.surface} key={index}>
-      <Cut text={text} width={bodyWidth} tone={color.muted}/>
-    </Row>)}
-    {metrics.stats.map(([name, value]) => <Row key={name} width={inner} padding={padX}>
-      <Between left={<Text color={color.secondary}>{name}</Text>} right={<Text color={color.text}>{value}</Text>}/>
-    </Row>)}
-    {hasGroup && <Row width={inner} padding={padX} background={color.surface}>
-      <Cut text={panel.groupLabel ?? ''} width={bodyWidth} tone={color.muted}/>
-    </Row>}
-    {field && <HitBox scope="dialog" layer={LAYER.dialog} onPress={onField} width={inner} height={fieldRows}
-      paddingX={padX} flexDirection="column" backgroundColor={color.surfaceAlt} aria-role="textbox">
-      {Array.from({length: fieldRows}, (_, index) => <Row width={bodyWidth} key={index} background={color.surfaceAlt}>
-        <Cut text={field.rows[index] || (index === 0 && !panel.field?.text ? panel.placeholder ?? '输入…' : '')}
-          width={bodyWidth} tone={panel.field?.text ? color.text : color.muted}/>
-      </Row>)}
-    </HitBox>}
-    {options.map((option, index) => {
-      const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === safeSelected;
-      const rowBg = hovered ? color.selected : color.surface;
-      const detailBudget = panel.readonly ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
-      const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
-      return <Box key={index} flexDirection="column">
-        <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action ? () => onChoose(first + index) : undefined}
-          width={inner} height={1} paddingX={padX} backgroundColor={rowBg}
-          aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
-          <Between
-            left={<Box>
-              {panel.codeOffset !== undefined ? <Text color={color[option.tone ?? 'text']}>{cellWindow(option.label, panel.codeOffset, bodyWidth)}</Text> : hasDetailCol ? <>
-                <Box width={labelCol}>
-                  <Cut text={option.label} width={Math.max(1, labelCol - 2)} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>
-                </Box>
-                {detail && <Cut text={detail} width={detailBudget} tone={color.muted}/>}
-              </> : <Cut text={option.label} width={Math.max(1, bodyWidth - checkReserve - (panel.readonly && detail ? widthOf(detail) + 2 : 0))}
-                tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
-            </Box>}
-            right={<Box>
-              {panel.readonly && detail && <Text color={color.muted}>{detail}</Text>}
-              {option.active && <Text color={color.text}>✓</Text>}
-            </Box>}
-          />
+    position="absolute" left={x} top={y} width={width} height={height} flexDirection="column">
+    <Row width={width}>
+      <Text color={color.borderActive}>┌─ </Text>
+      <Text color={color.text} bold>{title}</Text>
+      <Text color={color.borderActive}> {rule}</Text>
+      {paged && <>
+        <Action label="↑" ariaLabel="上一页" scope="dialog" layer={LAYER.dialog} disabled={first === 0}
+          onPress={() => onNavigate(Math.max(0, first - (metrics.scrollOnly ? count : 1)))}/>
+        <Action label="↓" ariaLabel="下一页" scope="dialog" layer={LAYER.dialog} disabled={first + count >= (panel.options?.length ?? 0)}
+          onPress={() => onNavigate(Math.min(maxSelect, first + count))}/>
+      </>}
+      <Action label="[×]" ariaLabel="关闭" scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted}/>
+      <Text color={color.borderActive}>─┐</Text>
+    </Row>
+    <Box width={width} height={height - 2} borderStyle="single" borderTop={false} borderBottom={false}
+      borderColor={color.borderActive} flexDirection="column" paddingX={padX}>
+      {topPad > 0 && blank}
+      {panel.search && <>
+        <HitBox scope="dialog" layer={LAYER.dialog} onPress={onSearch} width={bodyWidth} height={1}
+          aria-role="textbox" aria-label={panel.placeholder ?? '搜索'}>
+          <Text color={color.muted}>⌕ </Text>
+          <Cut text={search ?? panel.placeholder ?? '搜索…'} width={bodyWidth - 2}
+            tone={panel.search.text ? color.text : color.muted}/>
         </HitBox>
-        {spaced && index < options.length - 1 && <Row width={inner} background={color.surface}/>}
-      </Box>;
-    })}
-    {!field && !options.length && <Row width={inner} padding={padX} background={color.surface}>
-      <Cut text={panel.options ? '没有匹配项' : '正在读取…'} width={bodyWidth} tone={color.muted}/>
-    </Row>}
-    {bottomPad > 0 && <Row width={inner} background={color.surface}/>}
-    {hasFooter && <Row width={inner} padding={padX} background={color.surface}>
-      <Between left={<Cut text={hint} width={bodyWidth - 8} tone={color.muted}/>}
-        right={count < (panel.options?.length ?? 0) && <Text color={color.muted}>{first + 1}–{first + count}</Text>}/>
-    </Row>}
+        {topPad > 0 && blank}
+      </>}
+      {description.map((text, index) => <Row width={bodyWidth} key={index}>
+        <Cut text={text} width={bodyWidth} tone={color.muted}/>
+      </Row>)}
+      {panel.gauge && <>
+        {topPad > 0 && <GroupRule label="Context window" width={bodyWidth}/>}
+        <ContextMeter gauge={panel.gauge} width={bodyWidth} showMeter={metrics.showMeter}/>
+        {topPad > 0 && blank}
+      </>}
+      {metrics.stats.length > 0 && <>
+        {metrics.statsHeading && <GroupRule label="Usage" width={bodyWidth}/>}
+        {metrics.stats.map(([name, value]) => <Row key={name} width={bodyWidth}>
+          <Between left={<Text color={color.secondary}>{name}</Text>} right={<Cut text={value} width={bodyWidth - widthOf(name) - 1}/>}/>
+        </Row>)}
+        {topPad > 0 && blank}
+      </>}
+      {hasGroup && <GroupRule label={panel.groupLabel!} width={bodyWidth}/>}
+      {field && <HitBox scope="dialog" layer={LAYER.dialog} onPress={onField} width={bodyWidth} height={fieldRows}
+        flexDirection="column" aria-role="textbox">
+        {Array.from({length: fieldRows}, (_, index) => <Row width={bodyWidth} key={index}>
+          <Cut text={field.rows[index] || (index === 0 && !panel.field?.text ? panel.placeholder ?? '' : '')}
+            width={bodyWidth} tone={panel.field?.text ? color.text : color.muted}/>
+        </Row>)}
+      </HitBox>}
+      {options.map((option, index) => {
+        const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === safeSelected;
+        const detailBudget = panel.readonly || actions ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
+        const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
+        const labelWidth = hasDetailCol ? labelCol - 2 : bodyWidth - checkReserve - (detail ? widthOf(detail) + 2 : 0);
+        return <Box key={first + index} flexDirection="column">
+          {headings[index] && <>
+            {index > 0 && metrics.groupGap && blank}
+            <GroupRule label={headings[index]!} width={bodyWidth}/>
+          </>}
+          <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action ? () => onChoose(first + index) : undefined}
+            width={bodyWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
+            aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            <Between left={<Box>
+              {panel.codeOffset !== undefined
+                ? <Text color={color[option.tone ?? 'text']}>{cellWindow(option.label, panel.codeOffset, bodyWidth)}</Text>
+                : <Box width={hasDetailCol ? labelCol : undefined}>
+                  <Cut text={option.label} width={Math.max(1,labelWidth)} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>
+                </Box>}
+              {hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
+            </Box>} right={<Box>
+              {!hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
+              {option.active && <Text color={color.text}>✓</Text>}
+            </Box>}/>
+          </HitBox>
+        </Box>;
+      })}
+      {!field && !options.length && <Row width={bodyWidth}>
+        <Cut text={panel.options ? '没有匹配项' : '正在读取…'} width={bodyWidth} tone={color.muted}/>
+      </Row>}
+      {hasFooter && <>
+        {blank}
+        <Box width={bodyWidth} height={1} justifyContent="center" columnGap={short ? 1 : 3}>
+          {hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
+            {!short && <Text color={color.muted} bold={false}> {label}</Text>}
+          </Text>)}
+        </Box>
+      </>}
+      {bottomPad > 0 && blank}
+    </Box>
+    <Text color={color.borderActive}>{'└' + '─'.repeat(width - 2) + '┘'}</Text>
   </HitBox>;
 });

@@ -92,21 +92,21 @@ test('findMatches does not concatenate unrelated tool/thinking/table/notice line
   assert.ok(lineSelection(truncatedRows[headHits[0].start.y], headHits[0].start.y, 40, headHits[0]));
 });
 
-test('measurePanel clamps composer-anchored popovers to layout.formY on short terminals', () => {
+test('center pickers in the chat pane with or without a sidebar, including short terminals', () => {
   const options = Array.from({length: 20}, (_, i) => ({label: `Model ${i}`, detail: `provider/m-${i}`}));
   const modelPanel = {
     title: '选择模型',
     search: draft(''),
     placeholder: '搜索模型…',
-    placement: 'composer',
+    variant: 'picker',
     options,
   };
-  for (const rows of [10, 12, 16, 18, 24, 30]) {
-    const layout = layoutFor(80, rows, 1);
+  for (const rows of [10, 12, 16, 18, 24, 30]) for (const sidebar of [0, 26]) {
+    const layout = layoutFor(112, rows, 1, sidebar);
     const metrics = measurePanel(layout, modelPanel, 0);
     assert.ok(metrics.y >= 0, `rows=${rows}: y=${metrics.y}`);
-    assert.ok(metrics.y + metrics.height <= layout.formY,
-      `rows=${rows}: popover bottom (${metrics.y + metrics.height}) must not exceed formY (${layout.formY})`);
+    assert.equal(metrics.x, layout.laneLeft + Math.floor((layout.lane - metrics.width) / 2));
+    assert.equal(metrics.y, Math.floor((rows - metrics.height) / 2));
   }
 });
 
