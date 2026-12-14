@@ -32,7 +32,7 @@ export type SlashItem = {
   command: string;
   description: string;
   badge?: string;
-  execute?: () => void;
+  fromPi?: boolean;
 };
 
 export function composerTriggerLayout(width: number, model: string, thinking: string, branch?: GitHead, git?: GitStatus) {

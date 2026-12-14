@@ -4,7 +4,7 @@ import {useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalSto
 
 import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
 import type {Chat, Dialog} from './chat.js';
-import {draft, edit, editorView, insert, pasteDraft, type Draft} from './editor.js';
+import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {Composer, composerTriggerLayout, DialogPanel, measurePanel, sidebarLines, Sidebar, slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem} from './panels.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {gitReview} from './git.js';
@@ -309,6 +309,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       seen.add(name);
       dynamic.push({
         command: name,
+        fromPi: true,
         description: oneLine(cmd.description || 'Pi 命令'),
         badge: SOURCE_BADGES[cmd.source] ?? cmd.source,
       });
@@ -316,10 +317,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     return [...builtins, ...dynamic];
   }, [state.commands, workspace]);
 
+  const slash = useMemo(() => slashAtCursor(value), [value]);
   const slashPrefix = !menu && !extension && !find && focus === 'draft' && !slashDismissed
-    && value.text.startsWith('/') && !value.text.includes('\n') && !value.text.includes(' ')
-    ? value.text.toLowerCase()
-    : '';
+    ? slash?.prefix : undefined;
   const slashMatches = useMemo(() => {
     if (!slashPrefix) return [];
     return allSlashItems.filter(item =>
@@ -332,7 +332,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   useEffect(() => {
     setSlashSelection(0);
     setSlashDismissed(false);
-  }, [value.text]);
+  }, [value.text, value.cursor]);
 
   const filter = query.text.trim().toLowerCase();
   const historySearch = menu?.kind === 'sessions' || menu?.kind === 'archive';
@@ -601,17 +601,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
     if (kind === 'commands') {
       return showOptions(kind, allSlashItems.map(item => ({
-        label: item.command, detail: item.description, action: () => {
-          if (!guardReady('执行命令')) return;
-          if (item.command === '/name') return openMenu('rename');
-          if (item.badge) {
-            setValue(old => draft(item.command + ' ' + old.text));
-            return;
-          }
-          const saved = value;
-          executeCommand(item.command);
-          setValue(saved);
-        },
+        label: item.command, detail: item.description, action: () => runWithDraft(item, value),
       })));
     }
     if (kind === 'context') {
@@ -902,12 +892,32 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     else void chat.steer(value.text, files).then(ok => { if (ok) showFeedback('已发送实时引导'); });
   }
 
-  function chooseSlash(index: number) {
+  function runWithDraft(item: SlashItem, saved: Draft) {
+    if (!guardReady('执行命令')) return;
+    if (item.fromPi) {
+      // Pi skills and templates take the existing draft as arguments. Let
+      // the user review the resulting prompt before sending it.
+      const prefix = item.command + ' ';
+      const next = insert({...saved, cursor: 0}, prefix);
+      setValue({...next, cursor: saved.cursor + prefix.length});
+      return;
+    }
+    if (item.command === '/name') openMenu('rename');
+    else executeCommand(item.command);
+    setValue(saved);
+  }
+
+  function chooseSlash(index: number, completeOnly = false) {
     const item = slashMatches[index];
-    if (!item) return;
+    if (!item || !slash) return;
+    const inline = slash.start > 0 || value.cursor < value.text.length;
+    if (completeOnly) {
+      setValue(replaceSlash(value, slash.start, item.command + (inline ? '' : ' ')));
+      return;
+    }
+    if (inline) return runWithDraft(item, replaceSlash(value, slash.start, ''));
     if (item.command === '/name') {
       setValue(draft('/name '));
-      setSlashDismissed(true);
       return;
     }
     executeCommand(item.command);
@@ -1027,11 +1037,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         return;
       }
       if (key.tab) {
-        const picked = slashMatches[slashSelection];
-        if (picked) {
-          setValue(draft(picked.command + ' '));
-          setSlashDismissed(true);
-        }
+        chooseSlash(slashSelection, true);
         return;
       }
       if (key.return && !key.shift && !key.meta) {

@@ -11,6 +11,34 @@ export function draft(text = ''): Draft {
   return {text: clean, cursor: clean.length};
 }
 
+// A slash may follow Chinese prose directly. Keep shell input, URLs and path
+// components such as src/app and @docs/说明 out of command completion.
+export function slashAtCursor({text, cursor, fold}: Draft) {
+  if (!cursor || text.trimStart().startsWith('!')) return;
+  const start = text.lastIndexOf('/', cursor - 1);
+  if (start < 0 || (fold && start >= fold.start && start < fold.end)) return;
+  const query = text.slice(start, cursor);
+  if (/\s/.test(query)) return;
+  if (start > 0 && !/\s/.test(text[start - 1]!)) {
+    const before = text.slice(0, start);
+    if (!/[\p{Script=Han}，。！？、；：（）]$/u.test(before)) return;
+    if (/[/\\@][^\s/\\@]*$/u.test(before)) return;
+  }
+  return {start, prefix: query.toLowerCase()};
+}
+
+// Only replace the trigger through the cursor. Preserve the rest of the draft
+// and shift a collapsed paste if it sits after the edit.
+export function replaceSlash(value: Draft, start: number, replacement: string): Draft {
+  const {text, cursor, fold} = value;
+  const delta = replacement.length - (cursor - start);
+  return {
+    text: text.slice(0, start) + replacement + text.slice(cursor),
+    cursor: cursor + delta,
+    fold: fold && cursor <= fold.start ? {start: fold.start + delta, end: fold.end + delta} : fold,
+  };
+}
+
 export function pasteDraft(value: Draft, incoming: string): Draft {
   const next = insert(value, incoming);
   const pasted = next.text.slice(value.cursor, next.cursor);

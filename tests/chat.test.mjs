@@ -11,7 +11,7 @@ import {createElement} from 'react';
 
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
 import {Chat} from '../dist/chat.js';
-import {draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
+import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor} from '../dist/editor.js';
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
 import {checkoutBranch, gitHead, gitReview, gitStatus, localBranches} from '../dist/git.js';
 import {renderMarkdown} from '../dist/markdown.js';
@@ -51,6 +51,39 @@ test('replace streaming deltas with authoritative messages and keep tools in req
   transcript.message({role: 'toolResult', toolCallId: 'one', toolName: 'bash', content: [{type: 'text', text: '失败'}], isError: true});
   assert.deepEqual(transcript.snapshot().map(item => item.text ?? item.output), ['最终文字', '失败', '第二份结果']);
   assert.equal(cleanText('\x1b]52;c;payload\x07汉字\x1b[31m。'), '汉字。');
+});
+
+test('slash completion follows the caret after prose, spaces or a newline', () => {
+  for (const prefix of ['', '帮我看看', '看看，', 'draft ', '第一行\n', '下一行\n  ']) {
+    assert.deepEqual(slashAtCursor(draft(prefix + '/')), {start: prefix.length, prefix: '/'});
+    assert.deepEqual(slashAtCursor(draft(prefix + '/Mo')), {start: prefix.length, prefix: '/mo'});
+  }
+  for (const text of ['src/', '看 src/app', 'https://example.com/', 'https://example.com/中文/',
+    '@项目/文件', './文档/', '1/2', '/help ', '/name 主题', '!ls /', '!!cat /mo']) {
+    assert.equal(slashAtCursor(draft(text)), undefined, text);
+  }
+});
+
+test('completing and consuming a slash command preserves surrounding draft and caret', () => {
+  const before = '先看看👩‍💻\n这里';
+  const value = {text: before + '/mo后面的字', cursor: before.length + 3};
+  const completed = replaceSlash(value, slashAtCursor(value).start, '/model');
+  assert.equal(completed.text, before + '/model后面的字');
+  assert.equal(slashAtCursor(completed).prefix, '/model');
+  const restored = replaceSlash(completed, slashAtCursor(completed).start, '');
+  assert.equal(restored.text, before + '后面的字');
+  assert.equal(restored.cursor, before.length);
+  assert.equal(insert(restored, '继续').text, before + '继续后面的字');
+});
+
+test('slash commands beside folded pastes preserve folds and ignore pasted triggers', () => {
+  const long = '行\n'.repeat(15) + '/help';
+  const pasted = pasteDraft(draft(''), long);
+  assert.equal(slashAtCursor(pasted), undefined);
+  const first = insert({...pasted, cursor: 0}, '/mo');
+  const restored = replaceSlash(first, slashAtCursor(first).start, '');
+  assert.equal(restored.text, long);
+  assert.deepEqual(restored.fold, pasted.fold);
 });
 
 test('edit Chinese and joined emoji across a narrow composer', () => {
