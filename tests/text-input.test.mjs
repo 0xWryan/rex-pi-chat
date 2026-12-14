@@ -571,13 +571,13 @@ test('references keep special-space filenames, match empty needles, parse rich t
   await assert.rejects(openProjectFile(root, 'src'), /仅可打开项目内的文件/);
 });
 
-test('typography: prose measure, heading hierarchy, kinsoku and ordered list alignment', () => {
+test('typography: full lane width, heading hierarchy, kinsoku and ordered list alignment', () => {
   const plain = rows => rows.map(r => textMod.cleanText(r.text));
 
-  // Prose caps at the reading measure; code blocks still use the full lane.
+  // Prose and code blocks share the full lane width.
   const long = '中文'.repeat(80);
   const proseRows = renderMarkdown(long + '\n\n```txt\n' + 'x'.repeat(100) + '\n```', 108);
-  assert.ok(proseRows.filter(r => r.codeLine === undefined).every(r => textMod.widthOf(r.text) <= 84));
+  assert.ok(proseRows.some(r => r.codeLine === undefined && textMod.widthOf(r.text) > 84 && textMod.widthOf(r.text) <= 108));
   assert.ok(proseRows.some(r => r.codeLine !== undefined && textMod.widthOf(r.text) > 84));
 
   // h1 gets a rule; headings bind to the next block; h1/h2 open with an extra blank line.

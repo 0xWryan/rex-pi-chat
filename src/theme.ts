@@ -7,7 +7,7 @@ const dark = {
   tool: '#1E2226',
   bubble: '#23272C',
   pill: '#393939',
-  inlineCode: '#292D31',
+  inlineCode: '#8AB8D8',
   selected: '#30353A',
   errorBg: '#201819',
   diffAddBg: '#142219',
@@ -43,15 +43,15 @@ const light: typeof dark = {
   tool: '#F4F5F7',
   bubble: '#EEEFF2',
   pill: '#E1E4E9',
-  inlineCode: '#EBEDF0',
+  inlineCode: '#1D5F92',
   selected: '#E1E5EB',
   errorBg: '#FCF0EF',
   diffAddBg: '#E7F6EC',
   diffDelBg: '#FDECEB',
 
   line: '#E1E3E7',
-  border: '#D7DBE0',
-  borderActive: '#BFC5CE',
+  border: '#C5CBD3',
+  borderActive: '#9EA7B3',
   text: '#24262B',
   secondary: '#515761',
   muted: '#686F7A',
@@ -114,7 +114,7 @@ const makeAnsi = (color: typeof dark) => ({
   fgNumber: fgHex(color.codeNumber),
   fgComment: fgHex(color.codeComment),
   fgType: fgHex(color.codeType),
-  bgInlineCode: bgHex(color.inlineCode),
+  fgInlineCode: fgHex(color.inlineCode),
 });
 
 // A TUI process owns one terminal. Keep Ink styles and inline Markdown in sync.

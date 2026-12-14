@@ -6,11 +6,6 @@ const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 const widthCache = new Map<string, number>();
 const MAX_WIDTH_CACHE = 4096;
 
-// A one-cell space inserted for display only (CJK/Latin gap). Copy and search remove it.
-export const DISPLAY_GAP = '\u2009';
-export const stripDisplayGap = (value: string) => value.replaceAll(DISPLAY_GAP, '');
-const isGap = (value: string) => value === ' ' || value === DISPLAY_GAP;
-
 export function widthOf(value: string): number {
   const len = value.length;
   if (len === 0) return 0;
@@ -219,7 +214,7 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
   const output: WrappedRow[] = [];
   let start = 0, previousEnd = 0;
   while (start < cells.length) {
-    if (isGap(cells[start]!.text)) { start++; continue; }
+    if (cells[start]!.text === ' ') { start++; continue; }
     let end = start, used = 0, normal = start, slash = start;
     while (end < cells.length && used + cells[end]!.size <= width) {
       const c = cells[end]!.text;
@@ -237,13 +232,13 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       else if (slash > start) end = slash;
     }
     end = Math.max(start + 1, end);
-    while (end > start + 1 && isGap(cells[end - 1]!.text)) end--;
+    while (end > start + 1 && cells[end - 1]!.text === ' ') end--;
     let line = cells[start]!.style + cells[start]!.text;
     for (let i = start + 1; i < end; i++) line += cells[i]!.prefix + cells[i]!.text;
     output.push({
       text: line + (line.includes('\x1b') ? '\x1b[0m' : ''),
       continued: output.length > 0,
-      joiner: previousEnd ? stripDisplayGap(cells.slice(previousEnd, start).map(cell => cell.text).join('')) : '',
+      joiner: previousEnd ? cells.slice(previousEnd, start).map(cell => cell.text).join('') : '',
     });
     previousEnd = start = end;
   }

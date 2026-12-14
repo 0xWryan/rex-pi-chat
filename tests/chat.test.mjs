@@ -171,11 +171,11 @@ test('switch cached Markdown and inline code colors without changing text or lay
   const expanded = new Set();
   const draw = () => chatRows(items,62,expanded);
   const darkRows = draw();
-  const darkCode = ansi.bgInlineCode;
+  const darkCode = ansi.fgInlineCode;
   applyScheme('light');
   const lightRows = draw();
-  assert.notEqual(ansi.bgInlineCode,darkCode);
-  assert.ok(lightRows.some(r=>r.text.includes(ansi.bgInlineCode)));
+  assert.notEqual(ansi.fgInlineCode,darkCode);
+  assert.ok(lightRows.some(r=>r.text.includes(ansi.fgInlineCode)));
   assert.ok(lightRows.some(r=>r.text.includes(ansi.fgKeyword)));
   assert.ok(lightRows.every(r=>!r.text.includes(darkCode)));
   assert.deepEqual(lightRows.map(r=>cleanText(r.text)),darkRows.map(r=>cleanText(r.text)));
@@ -315,7 +315,8 @@ test('leave the composer at the bottom and render only available reply statistic
     model: 'local', provider: 'fixture', durationMs: 1500, usage: {output: 60}, stopReason: 'stop'});
   transcript.message({role: 'assistant', content: '旧会话也能复制。', model: 'older', stopReason: 'stop'});
   const rows = chatRows(transcript.snapshot(), 70, new Set(), undefined, {id: 'local', name: '本地模型', provider: 'fixture'});
-  assert.match(rows[0].text, /\x1b\[48;2;.*src\/app\.tsx.*\x1b\[49m/);
+  assert.match(rows[0].text, /\x1b\[38;2;.*src\/app\.tsx.*\x1b\[39m/);
+  assert.doesNotMatch(rows[0].text, /\x1b\[48;2;/);
   assert.deepEqual(rows.filter(row => row.copy).map(row => row.text), ['本地模型 · 1.5s · 40.0 tok/s', 'older']);
   assert.equal(rows.find(row => row.copy).reply.output, 60);
 });
@@ -827,6 +828,11 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   assert.doesNotMatch(plainHeader, /text/);
   const plainFooter = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:plainBlock.find(r => r.codeEnd)}),{columns:36}));
   assert.equal(plainFooter, '╰' + '─'.repeat(34) + '╯');
+  const narrowLang = chatRows([{kind:'assistant', id:'narrow', text:'```typescript\nconst a = 1;\n```'}], 20, new Set()).find(r => r.code);
+  assert.equal(narrowLang.code.language, 'typescript');
+  const renderedNarrow = cleanText(renderToString(createElement(TranscriptRow,{width:20,row:narrowLang}),{columns:20}));
+  assert.equal(widthOf(renderedNarrow), 20);
+  assert.match(renderedNarrow, /^╭─ ty… ─ view  ⧉  ─╮$/);
 });
 
 test('composer stays compact without a permanent toolbar', () => {
@@ -1072,7 +1078,7 @@ test('match file paths with line ranges, locate clicked cells and review Git sec
   assert.equal(targetAt('入口 src/panels.tsx:31。',2),undefined);
 });
 
-test('typography: emphasis, CJK gap, code wrap marker, links, rules and plain user text', () => {
+test('typography: emphasis, inline code, code wrap marker, links, rules and plain user text', () => {
   applyScheme('dark');
   const width = 40;
 
@@ -1087,24 +1093,16 @@ test('typography: emphasis, CJK gap, code wrap marker, links, rules and plain us
   const linkEm = renderMarkdown('[看 *这里* 吧](https://a.dev/x)', 60)[0].text;
   assert.equal(linkEm.split(ansi.underlineOff).length - 1, 1, JSON.stringify(linkEm));
 
-  // CJK/Latin gap is shown but never copied or required by search.
+  // CJK/Latin text stays compact without terminal full-cell thin-space gaps; inline code uses foreground accent.
   const source = '使用React和Node22渲染，`npm`不变';
   const rows = renderMarkdown(source, width);
-  assert.equal(cleanText(rows[0].text).replace(/\u00a0/g, ' '), '使用\u2009React\u2009和\u2009Node22\u2009渲染，npm\u2009不变');
-  // Gaps also apply across style boundaries, but stay outside the styled span and never enter inline code.
-  const bold = renderMarkdown('使用**React**和`a中b`', width)[0].text;
-  assert.equal(cleanText(bold), '使用\u2009React\u2009和\u2009a中b');
-  assert.ok(bold.includes('使用\u2009' + ansi.boldOn), JSON.stringify(bold));
+  assert.equal(cleanText(rows[0].text).replace(/\u00a0/g, ' '), '使用React和Node22渲染，npm不变');
+  assert.ok(rows[0].text.includes(ansi.fgInlineCode + 'npm'));
+  assert.ok(!rows[0].text.includes('\x1b[48;2;'));
   assert.equal(selectedText(rows, width, range({x: 0, y: 0}, {x: width, y: rows.length - 1})), '使用React和Node22渲染，npm不变');
   const hit = findMatches(rows, width, 'React和Node22');
   assert.equal(hit.length, 1);
   assert.equal(selectedText(rows, width, hit[0]), 'React和Node22');
-  // A wrap at the gap neither starts a row with it nor copies it as a space.
-  for (const w of [6, 7, 8, 9, 10]) {
-    const narrow = renderMarkdown('中文中文English单词', w);
-    assert.ok(narrow.every(r => !cleanText(r.text).startsWith('\u2009')), JSON.stringify(narrow.map(r => r.text)));
-    assert.equal(selectedText(narrow, w, range({x: 0, y: 0}, {x: w, y: narrow.length - 1})), '中文中文English单词');
-  }
 
   // Wrapped code continuations carry a marker, but copies keep the original source.
   const code = 'const message = "a long line that must wrap";';

@@ -1,6 +1,6 @@
 import {marked, type Token, type Tokens} from 'marked';
 
-import {cleanText, clip, DISPLAY_GAP, oneLine, widthOf, wrap, wrapRows} from './text.js';
+import {cleanText, oneLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color} from './theme.js';
 
 export type RenderedRow = {
@@ -21,10 +21,6 @@ export type RenderedRow = {
   tool?: string;
   heading?: number;
 };
-
-// Prose reads best at roughly 35-42 CJK glyphs per line; code and tables still use the full lane.
-export const PROSE_MAX = 84;
-const prose = (width: number) => Math.min(width, PROSE_MAX);
 
 type InlineStyle = {
   fg?: string;
@@ -174,38 +170,7 @@ function wrapStyle(outer: InlineStyle, delta: InlineStyle, renderBody: (inner: I
   return open + body + close;
 }
 
-const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}';
-const CJK_TEXT = new RegExp('[' + CJK + ']', 'u');
-const CJK_CHAR = new RegExp('^[' + CJK + ']$', 'u');
-const LATIN_CHAR = /^[A-Za-z0-9]$/;
-const CJK_THEN_LATIN = new RegExp('([' + CJK + '])([A-Za-z0-9])', 'gu');
-const LATIN_THEN_CJK = new RegExp('([A-Za-z0-9])([' + CJK + '])', 'gu');
-const SGR_ALL = /\x1b\[[0-9;]*m/g;
-
-// Display-only gap between CJK and Latin text. Selection and search drop it again.
-function spaceCjk(value: string): string {
-  if (!CJK_TEXT.test(value)) return value;
-  return value.replace(CJK_THEN_LATIN, '$1' + DISPLAY_GAP + '$2').replace(LATIN_THEN_CJK, '$1' + DISPLAY_GAP + '$2');
-}
-
-// Join inline pieces, adding the gap where one piece ends in CJK and the next starts in Latin (or the reverse).
-// The gap lands between pieces, outside any style span, and never inside inline code.
-function joinInline(parts: string[]): string {
-  let out = '';
-  let last = '';
-  for (const part of parts) {
-    const visible = part.replace(SGR_ALL, '');
-    if (!visible) {
-      out += part;
-      continue;
-    }
-    const first = String.fromCodePoint(visible.codePointAt(0)!);
-    if ((CJK_CHAR.test(last) && LATIN_CHAR.test(first)) || (LATIN_CHAR.test(last) && CJK_CHAR.test(first))) out += DISPLAY_GAP;
-    out += part;
-    last = [...visible].at(-1)!;
-  }
-  return out;
-}
+const CJK_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 function sameAddress(label: string, href: string): boolean {
   const bare = (value: string) => value.trim().toLowerCase()
@@ -215,7 +180,7 @@ function sameAddress(label: string, href: string): boolean {
 
 function inline(tokens?: Token[], style: InlineStyle = {}): string {
   if (!tokens) return '';
-  return joinInline(tokens.map(token => {
+  return tokens.map(token => {
     switch (token.type) {
       case 'br':
         return '\n';
@@ -236,7 +201,7 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         return wrapStyle(style, {strike: true, fg: ansi.fgMuted}, inner => inline((token as Tokens.Del).tokens, inner));
       case 'codespan': {
         const code = cleanText((token as Tokens.Codespan).text).replace(/ /g, '\u00a0');
-        return wrapStyle(style, {bg: ansi.bgInlineCode, fg: ansi.fgText}, () => code);
+        return wrapStyle(style, {fg: ansi.fgInlineCode}, () => code);
       }
       case 'link': {
         const link = token as Tokens.Link;
@@ -259,9 +224,9 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         return cleanText((token as Tokens.Escape).text);
       default:
         if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[], style);
-        return spaceCjk(decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw)));
+        return decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw));
     }
-  }));
+  }).join('');
 }
 
 function padCell(text: string, width: number, align?: 'left' | 'center' | 'right' | null): string {
@@ -348,13 +313,12 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
   const output: RenderedRow[] = [];
   const explicitLang = oneLine(code.lang ?? '').split(' ')[0] || '';
   const rawLang = explicitLang || 'text';
-  const lang = explicitLang ? clip(explicitLang, Math.max(2, width - 16)) : '';
   const id = 'code:' + ctx.messageId + ':' + ctx.block++;
   const lines = code.text.split('\n');
   const innerWidth = Math.max(2, width - 6);
   output.push({
-    text: lang, skipSelection: true,
-    code: {source: code.text, language: lang, id, lines: lines.length},
+    text: explicitLang, skipSelection: true,
+    code: {source: code.text, language: explicitLang, id, lines: lines.length},
   });
   const long = lines.length > 14;
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
@@ -399,7 +363,6 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
     const indent = ' '.repeat(Math.min(depth * 2, maxIndent));
     const prefixWidth = indent.length + bulletWidth;
     const bodyWidth = Math.max(2, width - prefixWidth);
-    const textWidth = Math.max(2, prose(width) - prefixWidth);
     const pad = ' '.repeat(prefixWidth);
 
     const children = (item.tokens ?? []).filter(child => child.type !== 'checkbox');
@@ -408,7 +371,7 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
 
     const pushParagraphText = (rawText: string) => {
       const cleaned = item.task && !usedBullet ? rawText.replace(/^\[[ xX]\]\s*/, '') : rawText;
-      const wrapped = wrapRows(cleaned, textWidth);
+      const wrapped = wrapRows(cleaned, bodyWidth);
       if (usedBullet && itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd)) itemRows.push({text: ''});
       wrapped.forEach((line, lineIndex) => {
         const isFirst = !usedBullet && lineIndex === 0;
@@ -512,7 +475,7 @@ function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderCo
 
 function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseStyle: InlineStyle = {}): RenderedRow[] {
   const add = (value: string, tone?: string, bold?: boolean, italic?: boolean): RenderedRow[] =>
-    wrapRows(value, prose(width)).map(row => ({...row, tone, bold, italic}));
+    wrapRows(value, width).map(row => ({...row, tone, bold, italic}));
 
   switch (token.type) {
     case 'code':
@@ -526,7 +489,7 @@ function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseS
       const rows: RenderedRow[] = add(inline(heading.tokens, headingStyle), tone, true)
         .map(row => ({...row, heading: level}));
       if (level === 1) {
-        const ruleWidth = Math.min(prose(width), Math.max(...rows.map(row => widthOf(row.text)), 1));
+        const ruleWidth = Math.min(width, Math.max(...rows.map(row => widthOf(row.text)), 1));
         rows.push({text: '─'.repeat(ruleWidth), tone: color.borderActive, skipSelection: true, heading: level});
       }
       return rows;
@@ -538,7 +501,7 @@ function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseS
     case 'table':
       return renderTable(token as Tokens.Table, width);
     case 'hr':
-      return [{text: '─'.repeat(prose(width)), tone: color.border, skipSelection: true}];
+      return [{text: '─'.repeat(width), tone: color.border, skipSelection: true}];
     case 'space':
       return [];
     case 'blockquote':
