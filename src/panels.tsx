@@ -56,7 +56,7 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
 }
 
 export function Composer({
-  layout, value, view, branch, git, model, thinking, busy, ready, focused = true, context,
+  layout, value, view, branch, git, model, thinking, busy, ready, offline, focused = true, context,
   onEdit, onAdd, onBranch, onModel, onThinking, onContext, onSend, onStop, filenames = [], onManage,
 }: {
   layout: Layout;
@@ -68,6 +68,7 @@ export function Composer({
   thinking: string;
   busy: boolean;
   ready: boolean;
+  offline?: boolean;
   focused?: boolean;
   context?: ContextGauge;
   onEdit: (point: Point) => void;
@@ -98,7 +99,7 @@ export function Composer({
     ? ' 输入内容实时引导，Alt+Enter 排队…'
     : ready
       ? filenames.length ? ' 添加说明或直接发送…' : width >= 62 ? ' 想问点什么？  @ 引用文件，/ 查看命令' : ' 想问点什么？'
-      : '正在连接…';
+      : offline ? ' 可继续编辑草稿' : '正在连接…';
 
   return <Box width={width} height={layout.formHeight} flexDirection="column" backgroundColor={color.field}
     borderStyle="round" borderColor={focused ? color.borderActive : color.border} borderBackgroundColor={color.field}>

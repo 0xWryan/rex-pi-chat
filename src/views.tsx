@@ -73,6 +73,32 @@ export function Action({label, ariaLabel = label, onPress, scope = 'main', tone 
   </HitBox>;
 }
 
+export type Feedback = {text: string; kind: 'info' | 'success' | 'warning' | 'input'; quote?: string};
+
+export function Toast({feedback, width, onQuote}: {
+  feedback: Feedback; width: number; onQuote: (text: string) => void;
+}) {
+  const {text, kind, quote} = feedback;
+  const icon = kind === 'success' ? '✓' : kind === 'warning' ? '!' : '·';
+  const tone = kind === 'success' ? color.success : kind === 'warning' ? color.warning : color.muted;
+  return <Box height={1} paddingX={1} backgroundColor={color.surfaceAlt} flexShrink={0}>
+    <Text color={tone}>{icon} </Text>
+    <Cut text={oneLine(text)} width={Math.max(1, width - 4 - (quote ? 6 : 0))} tone={color.text}/>
+    {quote && <Action label="引用" onPress={() => onQuote(quote)}/>}
+  </Box>;
+}
+
+// Use an existing empty line below the turn. Never insert activity into the
+// transcript, where it could change scroll offsets or end up in copied text.
+export function activityRow(layout: Layout, content: ChatRow[], top: number, stopping: boolean) {
+  const end = top + layout.chatRows;
+  if (content.length > end) return layout.statusY;
+  if (!stopping && content.slice(top, end).some(row => row.running)) return undefined;
+  if (content.length < end) return layout.chatY + content.length - top;
+  const last = content.at(-1);
+  return last && !last.text && last.anchor === undefined ? layout.statusY - 1 : layout.statusY;
+}
+
 export type ChatRow = RenderedRow & {
   bubble?: {width: number; turn: number; edge?: 'top' | 'bottom'};
   status?: {text: string; tone: string};
@@ -306,6 +332,7 @@ export function chatRows(
           marker: open ? '▾' : '▸',
           markerTone: color.muted,
           status,
+          running: item.status === 'running' || item.status === 'waiting',
           tool: item.id,
         });
         if (open) {

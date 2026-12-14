@@ -266,7 +266,6 @@ export class Chat {
         return false;
       }
       await this.loadHistory();
-      this.notice('已从历史消息分叉新会话');
       return true;
     } catch (error) {
       if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: ''});
@@ -648,7 +647,6 @@ export class Chat {
       phase: 'offline', activity: '', dialog: undefined,
       items: this.transcript.snapshot(), pending: undefined, queuedCount: 0, turnStartedAt: undefined,
     });
-    this.notice('Pi 已断开 · Ctrl+Q 退出', true);
   }
 
   private setDraft(text: string, mode: DraftUpdate['mode'], files?: Attachment[]): void {

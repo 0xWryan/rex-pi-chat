@@ -25,7 +25,31 @@ import {TerminalInput} from '../dist/terminal.js';
 import {applyScheme, ansi, color} from '../dist/theme.js';
 import {cellWindow, cleanText, clip, parseError, promptTitle, widthOf, wrap} from '../dist/text.js';
 import {Transcript} from '../dist/transcript.js';
-import {chatRows, contextDetails, contextGauge, layoutFor, TranscriptRow, usageSummary} from '../dist/views.js';
+import {activityRow, chatRows, contextDetails, contextGauge, layoutFor, Toast, TranscriptRow, usageSummary} from '../dist/views.js';
+
+test('activity follows a short turn, reuses whitespace and avoids duplicate tool status', () => {
+  const layout = layoutFor(96, 28);
+  const content = [{text: 'a', anchor: 0}, {text: ''}];
+  assert.equal(activityRow(layout, content, 0, false), layout.chatY + 2);
+  const full = Array.from({length: layout.chatRows}, () => ({text: 'reply', anchor: 0}));
+  assert.equal(activityRow(layout, full, 0, false), layout.statusY);
+  full[full.length - 1] = {text: ''};
+  assert.equal(activityRow(layout, full, 0, false), layout.statusY - 1);
+  const running = [...full, {text: 'read', running: true}, {text: ''}];
+  assert.equal(activityRow(layout, running, 0, false), layout.statusY);
+  assert.equal(activityRow(layout, running, 2, false), undefined);
+  assert.equal(activityRow(layout, running, 2, true), layout.statusY - 1);
+});
+
+test('notifications fit the header and keep the quote action visible at minimum width', () => {
+  for (const columns of [32, 48, 96, 160]) {
+    const width = layoutFor(columns, 24).lane - 12;
+    const feedback = {kind: 'success', text: '已复制选中内容', quote: '正文'};
+    const line = cleanText(renderToString(createElement(Toast, {feedback, width, onQuote() {}}), {columns}));
+    assert.ok(!line.includes('\n') && widthOf(line) <= width);
+    assert.match(line, /✓.*引用/);
+  }
+});
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from '../dist/workspace.js';
 
 test('recover pre-compaction history on the active branch', () => {

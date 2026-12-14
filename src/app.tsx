@@ -17,7 +17,8 @@ import {copyToClipboard, mouseOff, mouseOn, schemeOff, schemeOn, type TerminalEv
 import {applyScheme, SPINNER_FRAMES} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {
-  Action, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows, laneWidth, layoutFor, Row, TranscriptRow, usageSummary,
+  Action, activityRow, Between, type ChatRow, chatRows, color, contextDetails, contextGauge, Cut, emptyStateRows,
+  type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
 
@@ -82,7 +83,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [pointer] = useState(() => new Pointer());
   const [find, setFind] = useState<Draft>();
   const [matchIndex, setMatchIndex] = useState(0);
-  const [quote, setQuote] = useState('');
   const [highlight, setHighlight] = useState<Range>();
   const drag = useRef<{origin: Point; moved: boolean} | undefined>(undefined);
   const [nativeSelect, setNativeSelect] = useState(false);
@@ -102,7 +102,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [sidebarOpen, setSidebarOpen] = useState(() => readLocal(sidebarKey) === 'open');
   function toggleSidebar(open: boolean) {
     setSidebarOpen(open);
-    if (!writeLocal(sidebarKey, open ? 'open' : 'closed')) showFeedback('无法保存侧栏偏好');
+    if (!writeLocal(sidebarKey, open ? 'open' : 'closed')) showFeedback('无法保存侧栏偏好', 'warning');
   }
   const [sidebarOffset, setSidebarOffset] = useState(0);
   const [offset, setOffset] = useState<number>();
@@ -117,10 +117,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<Feedback>();
   const [tick, setTick] = useState(0);
 
-  const feedbackTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const serial = useRef(0);
   const appliedDraft = useRef(0);
   const values = useRef(new Map<string, Draft>());
@@ -219,7 +218,17 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     setHighlight(undefined);
   }, [sessionId, columns, height, menu, extension, nativeSelect]);
 
-  useEffect(() => () => clearTimeout(feedbackTimer.current), []);
+  useEffect(() => {
+    const notice = state.notice;
+    if (notice) setFeedback({text: notice.text, kind: notice.error ? 'warning' : 'info'});
+  }, [state.notice]);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const delay = feedback.kind === 'warning' || feedback.kind === 'input' || feedback.quote ? 4000 : 2000;
+    const timer = setTimeout(() => setFeedback(undefined), delay);
+    return () => clearTimeout(timer);
+  }, [feedback]);
 
   useEffect(() => {
     const old = previousSession.current;
@@ -232,7 +241,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const restored = !old || hasConversation ? readLocal(draftKey) : '';
     const saved = values.current.get(sessionId) ?? draft(restored);
     if (old || !currentValue.current.text) setValue(saved);
-    setQuote('');
+    if (old) clearFeedback();
     setFind(undefined);
     previousSession.current = sessionId;
     setOffset(positions.current.get(sessionId));
@@ -249,7 +258,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
     lastDraft.current = {sessionId, key: draftKey};
     const save = () => {
-      if (!writeLocal(draftKey, value.text)) showFeedback('无法保存草稿');
+      if (!writeLocal(draftKey, value.text)) showFeedback('无法保存草稿', 'warning');
     };
     const timer = setTimeout(save, 450);
     return () => {
@@ -449,15 +458,12 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (process.stdout.isTTY) process.stdout.write('\x1b]0;' + (state.title || 'Pi Chat · ' + project) + '\x07');
   }, [state.title, project]);
 
-  function showFeedback(text: string) {
-    clearTimeout(feedbackTimer.current);
-    setFeedback(text);
-    feedbackTimer.current = setTimeout(() => setFeedback(''), 3800);
+  function showFeedback(text: string, kind: Feedback['kind'] = 'info') {
+    setFeedback({text, kind});
   }
 
   function clearFeedback() {
-    clearTimeout(feedbackTimer.current);
-    setFeedback('');
+    setFeedback(undefined);
   }
 
   function guardReady(action: string): boolean {
@@ -475,9 +481,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   async function changeArchive(id: string, archived: boolean) {
     try {
       await chat.setArchived(id, archived);
-      showFeedback(archived ? '已归档 · 可在「已归档」中恢复' : '会话已恢复');
     } catch (error) {
-      showFeedback('无法更新归档 · ' + errorText(error));
+      showFeedback('无法更新归档 · ' + errorText(error), 'warning');
     }
   }
 
@@ -488,23 +493,23 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   async function pickAttachment(source: 'disk' | 'clipboard') {
-    if (!sessionId) return showFeedback('Pi 尚未就绪，请连接后再添加附件');
-    if (picking.current) return showFeedback('正在添加附件…');
+    if (!sessionId) return showFeedback('Pi 尚未就绪，请连接后再添加附件', 'input');
+    if (picking.current) return showFeedback('正在添加附件…', 'input');
     picking.current = true;
     try {
       const added = await macAttachments(source);
       if (!added.length) return;
       if (chat.snapshot().state?.sessionId !== sessionId) {
-        showFeedback('会话已切换，请重新添加附件');
+        showFeedback('会话已切换，请重新添加附件', 'input');
         return;
       }
       const next = [...files, ...added];
       if (next.reduce((n, f) => n + f.size, 0) > maxBytes) throw new Error('附件合计不能超过 16 MiB');
       setAttachments(old => new Map(old).set(sessionId, next));
       setFocus('draft');
-      showFeedback('已添加 · 发送时会将附件内容交给模型');
+      clearFeedback();
     } catch (error) {
-      showFeedback(errorText(error));
+      showFeedback(errorText(error), 'input');
     } finally {
       picking.current = false;
     }
@@ -516,12 +521,11 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       {label: '从磁盘选择文件', action: () => void pickAttachment('disk')},
       {label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
       ...files.filter(f => 'image' in f).map(file => ({
-        label: file.name, detail: '预览', action: () => void previewImage(file).catch(e => showFeedback(errorText(e))),
+        label: file.name, detail: '预览', action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
       })),
       ...files.map(file => ({
         label: file.name, detail: '移除', action: () => {
           if (sessionId) setAttachments(old => new Map(old).set(sessionId, files.filter(f => f !== file)));
-          showFeedback('已移除 ' + file.name);
         },
       })),
     ]);
@@ -578,7 +582,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       if (activeSession && state.sessions.some(s => s.id === activeSession.id)) {
         if (!activeSession.archived) options.push({label: activeSession.pinned ? '取消置顶' : '置顶当前会话',
           action: () => void pinSession(activeSession.id, !activeSession.pinned)
-            .then(() => chat.refreshSessions()).catch(error => showFeedback(errorText(error)))});
+          .then(() => chat.refreshSessions()).catch(error => showFeedback(errorText(error), 'warning'))});
         const related = sessions.filter(s => s.path && (s.path === activeSession.parent || s.parent === activeSession.path));
         if (related.length) options.push({label: '关联会话', detail: String(related.length),
           action: () => showOptions('related', related.map(s => ({
@@ -627,9 +631,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           label: oneLine(name), active: name === current,
           action: () => {
             if (name === current) showFeedback('已在当前分支');
-            else if (guardReady('切换分支')) void chat.switchBranch(name).then(switched => {
-              if (switched) showFeedback('已切换到 ' + name);
-            });
+            else if (guardReady('切换分支')) void chat.switchBranch(name);
           },
         }));
         setMenu({id, kind, options, description: options.length ? undefined : '暂无可切换的本地分支'});
@@ -703,14 +705,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   function newSession() {
     if (guardReady('新建会话')) {
       setFocus('draft');
-      void chat.switchSession().then(opened => { if (opened) showFeedback('新会话已打开'); });
+      void chat.switchSession();
     }
   }
 
   function pickWorkspace() {
     if (!workspace) return;
-    showFeedback('正在打开 Rex 工作区…');
-    void openWorkspace(workspace).then(clearFeedback)
+    void openWorkspace(workspace)
       .catch(() => showFeedback('在 Rex 中按 ⌘K 切换工作区。'));
   }
 
@@ -719,17 +720,15 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       showFeedback('当前不在 Rex 工作区中');
       return;
     }
-    showFeedback('正在打开 Rex 分屏终端…');
     void splitWorkspace(workspace, chat.options.cwd, 'right')
-      .then(() => showFeedback('已在右侧打开分屏终端'))
-      .catch(error => showFeedback('分屏失败 · ' + errorText(error)));
+      .catch(error => showFeedback('分屏失败 · ' + errorText(error), 'warning'));
   }
 
   function copyLastAssistant() {
     const last = [...state.items].reverse().find(item => item.kind === 'assistant');
     if (last && last.kind === 'assistant') {
       copyToClipboard(last.text);
-      showFeedback('已复制最近一条回复');
+      showFeedback('已复制最近一条回复', 'success');
     } else {
       showFeedback('当前会话暂无可复制的回复');
     }
@@ -743,10 +742,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
     if (!targets.every(id => expanded.has(id))) {
       setExpanded(new Set([...expanded, ...targets]));
-      showFeedback('已展开全部工具与思考');
     } else {
       setExpanded(new Set([...expanded].filter(id => !targets.includes(id))));
-      showFeedback('已折叠全部工具与思考');
     }
   }
 
@@ -858,7 +855,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         showFeedback('正在导出 HTML…');
         void chat.exportHtml().then(path => {
           if (!path) return;
-          showFeedback('已导出到 ' + path);
+          showFeedback('已导出到 ' + path, 'success');
           if (workspace) void openInRex(workspace, path).catch(() => undefined);
         });
         return;
@@ -868,14 +865,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
-    if (picking.current) return showFeedback('正在添加附件…');
+    if (picking.current) return showFeedback('正在添加附件…', 'input');
     if (!files.length) return executeCommand(value.text, mode);
-    if (!sessionId || (!ready && state.phase !== 'working')) return showFeedback('请稍候，附件已保留');
-    if (files.reduce((n, f) => n + f.size, 0) > maxBytes) return showFeedback('附件合计超过 16 MiB · Ctrl+G 移除附件');
+    if (!sessionId || (!ready && state.phase !== 'working')) return showFeedback('请稍候，附件已保留', 'input');
+    if (files.reduce((n, f) => n + f.size, 0) > maxBytes) return showFeedback('附件合计超过 16 MiB · Ctrl+G 移除附件', 'input');
     if (files.some(f => 'image' in f) && activeModel?.input && !activeModel.input.includes('image')) {
-      return showFeedback('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留');
+      return showFeedback('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留', 'input');
     }
-    if (/^[!/]/.test(value.text.trimStart())) return showFeedback('附件请随普通消息发送，或按 Ctrl+G 移除');
+    if (/^[!/]/.test(value.text.trimStart())) return showFeedback('附件请随普通消息发送，或按 Ctrl+G 移除', 'input');
     setAttachments(old => {
       const next = new Map(old);
       next.delete(sessionId);
@@ -954,7 +951,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const quoted = text.split('\n').map(line => '> ' + line).join('\n') + '\n\n';
     setValue(old => insert(old, (old.cursor ? '\n' : '') + quoted));
     setFocus('draft');
-    setQuote('');
     clearFeedback();
   }
 
@@ -1074,11 +1070,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
     // Shift+Tab cycles thinking level quickly (Codex / Claude Code ergonomics)
     if (key.tab && key.shift) {
-      if (guardReady('切换推理级别')) {
-        void chat.cycleLevel().then(level => {
-          if (level) showFeedback('推理级别 · ' + thinkingName(level));
-        });
-      }
+      if (guardReady('切换推理级别')) void chat.cycleLevel();
       return;
     }
     if (key.tab) {
@@ -1180,8 +1172,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
             const text = selectedText(content, layout.lane - 4, span);
             if (text) {
               copyToClipboard(text);
-              setQuote(text);
-              showFeedback('已复制选中内容');
+              setFeedback({text: '已复制选中内容', kind: 'success', quote: text});
             }
             setHighlight(undefined);
           }
@@ -1220,29 +1211,34 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   const lane = new Map<number, ReactNode>();
   const w = layout.lane;
+  const spinner = animating ? SPINNER_FRAMES[tick % SPINNER_FRAMES.length] + ' ' : '';
+  const toast = feedback?.kind !== 'input' ? feedback : undefined;
   lane.set(layout.headerY, <Between
     left={layout.sidebarWidth === 0 && <Action label="»" ariaLabel="打开会话"
       onPress={() => columns >= 90 ? toggleSidebar(true) : openMenu('sessions')} tone={color.secondary}/>}
-    right={<Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={() => openMenu('actions')} tone={color.muted}/>}/>);
+    right={<Box columnGap={2}>
+      {toast ? <Toast feedback={toast} width={w - 12} onQuote={insertQuote}/>
+        : state.phase === 'switching' && <Cut text={spinner + state.activity} width={w - 12} tone={color.muted}/>}
+      <Action label="···" ariaLabel="会话操作与快捷键" padding={0} onPress={() => openMenu('actions')} tone={color.muted}/>
+    </Box>}/>);
 
-  // Live status bar above composer: spinner + elapsed timer + queued badge + jump-to-bottom
-  const spinner = animating ? SPINNER_FRAMES[tick % SPINNER_FRAMES.length] + ' ' : '';
+  const activityY = busy && state.activity ? activityRow(layout, content, top, state.phase === 'stopping') : undefined;
   const elapsed = busy && state.turnStartedAt ? ' · ' + formatDuration(Date.now() - state.turnStartedAt) : '';
-  const showingActivity = busy && state.phase !== 'stopping' && content.slice(top, top + layout.chatRows).some(row => row.running);
-  const rawStatus = busy || (!ready && state.activity) ? state.activity : state.notice?.text || state.activity;
-  const statusText = nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作' : feedback
-    ? feedback
-    : showingActivity ? ''
-    : rawStatus
-      ? (animating ? spinner : '') + rawStatus + elapsed
-      : '';
-  const statusTone = feedback
-    ? color.brand
-    : !busy && state.notice?.error
-      ? color.error
-      : busy
-        ? color.secondary
-        : color.muted;
+  const activity = spinner + state.activity + elapsed;
+  if (activityY !== undefined && activityY !== layout.statusY) {
+    lane.set(activityY, <Cut text={activity} width={w - 4} tone={color.muted}/>);
+  }
+  const offline = state.phase === 'offline';
+  const offlineY = layout.formY + layout.formHeight < height ? height - 1 : layout.statusY;
+  const disconnect = 'Pi 已断开 · Ctrl+Q 退出';
+  if (offline && offlineY !== layout.statusY) {
+    lane.set(offlineY, <Cut text={disconnect} width={w - 4} tone={color.error}/>);
+  }
+  const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
+  const statusText = offline && offlineY === layout.statusY ? disconnect
+    : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
+    : inputWarning || (activityY === layout.statusY ? activity : ready ? state.activity : '');
+  const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
   const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
   const rightStatusWidth = (queueBadge ? queueBadge.length + 3 : 0) + (top < bottom ? 9 : 0);
 
@@ -1257,9 +1253,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     lane.set(layout.statusY, <Between left={<Text color={color.text}>⌕ {editorView(find, findWidth, 1).rows[0] || '查找会话内容'}</Text>}
       right={<Box><Text color={color.muted}>{matches.length ? (matchIndex % matches.length + 1) + '/' + matches.length : '0/0'}</Text>
         <Action label="×" ariaLabel="关闭查找" onPress={() => setFind(undefined)}/></Box>}/>);
-  } else if (quote && feedback === '已复制选中内容') {
-    lane.set(layout.statusY, <Between left={<Text color={color.muted}>{feedback}</Text>}
-      right={<Action label="引用" onPress={() => insertQuote(quote)}/>}/>);
   }
 
   function retry(turn: number) {
@@ -1275,7 +1268,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const retryTurn = row.retryTurn;
     const copy = () => {
       copyToClipboard(row.code?.source ?? row.copy ?? '', error => {
-        if (error) return showFeedback('复制失败');
+        if (error) return showFeedback('复制失败', 'warning');
         if (id) setCheck({id, action: 'copy'});
       });
     };
@@ -1293,7 +1286,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         const item = items[row.anchor ?? -1];
         if (item?.kind !== 'user') return;
         const options: Choice[] = [
-          {label: 'Copy', action: () => { copyToClipboard(item.text); showFeedback('已复制消息'); }},
+          {label: 'Copy', action: () => { copyToClipboard(item.text); showFeedback('已复制消息', 'success'); }},
         ];
         if (ready) options.unshift({label: 'edit', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
         if (item.failed) options.unshift({label: 'Retry', action: () => retry(turn)});
@@ -1303,9 +1296,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
             if (!pictures.length) return showFeedback('没有可预览的图片');
             if (pictures.length === 1) return previewImage(pictures[0]!);
             showOptions('message', pictures.map(file => ({
-              label: file.name, action: () => void previewImage(file).catch(e => showFeedback(errorText(e))),
+              label: file.name, action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
             })));
-          }).catch(e => showFeedback(errorText(e)))});
+          }).catch(e => showFeedback(errorText(e), 'warning'))});
         }
         return showOptions('message', options);
       }
@@ -1337,7 +1330,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         const action = /^https?:/.test(target)
           ? workspace ? openInRex(workspace, target) : undefined
           : openProjectFile(chat.options.cwd, target);
-        if (action) void action.catch(() => showFeedback('无法打开 ' + target));
+        if (action) void action.catch(() => showFeedback('无法打开 ' + target, 'warning'));
       } : undefined}
       onCopy={copy} onFork={fork} onInfo={info}
       onModel={ready ? () => openMenu('models') : undefined}
@@ -1349,7 +1342,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (y === layout.formY) {
       main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
         model={model} thinking={thinking} branch={state.branch} git={state.git}
-        busy={busy} ready={ready} focused={focus === 'draft' && !panel} context={ctxGauge}
+        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} context={ctxGauge}
         onEdit={({x, y}) => {
           setFocus('draft');
           setValue(editor.clicked(Math.max(0, x - 2), y));
@@ -1365,7 +1358,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       y += layout.formHeight - 1;
     } else {
       const row = content[top + y - layout.chatY];
-      main.push(y >= layout.chatY && y < layout.chatY + layout.chatRows && row
+      main.push(y >= layout.chatY && y < layout.chatY + layout.chatRows && row && !lane.has(y)
         ? <Row key={y} width={w} padding={2}>
           {renderRow(row, w - 4, top + y - layout.chatY)}
         </Row>
