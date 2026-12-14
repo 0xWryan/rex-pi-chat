@@ -22,7 +22,7 @@ export function widthOf(value: string): number {
     }
   }
   if (ascii) return len;
-  if (len <= 16 && !value.includes('\x1b')) {
+  if (len <= 512) {
     const cached = widthCache.get(value);
     if (cached !== undefined) return cached;
     const measured = stringWidth(value);

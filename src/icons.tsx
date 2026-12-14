@@ -67,7 +67,7 @@ export class IconLayer {
   // Ink commits refs before the microtask runs. Measure the same cells as hit testing.
   private scheduled = false;
   onRender = () => {
-    if (this.closed || this.scheduled) return;
+    if (this.closed || this.scheduled || (!this.nodes.size && !this.frame)) return;
     this.scheduled = true;
     queueMicrotask(this.paint);
   };

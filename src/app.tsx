@@ -1,6 +1,6 @@
 import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Key} from 'ink';
 import {basename, dirname} from 'node:path';
-import {memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
+import {memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 
 import {
   BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp, clampDragPoint, extensionChoices,
@@ -9,7 +9,7 @@ import {
   setBounded, setBoundedMap, SOURCE_BADGES, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
-import type {Chat} from './chat.js';
+import type {Chat, Snapshot} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {gitReview} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
@@ -34,22 +34,135 @@ import {
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
 
 type RowAction = 'copy' | 'fork' | 'info' | 'press';
+type HighlightSlice = ReturnType<typeof lineSelection>;
+type OverlayRect = {x: number; y: number; width: number; height: number};
 
-const ChatLine = memo(function ChatLine({row, width, theme, done, highlight, onAction, onModel}: {
-  row: ChatRow; width: number; theme: typeof color; done?: IconName;
-  highlight: ReturnType<typeof lineSelection>;
+function sameHighlight(a: HighlightSlice, b: HighlightSlice): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.before === b.before && a.selected === b.selected && a.after === b.after;
+}
+
+const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highlight, onAction, onModel}: {
+  row: ChatRow; width: number; theme: typeof color; done?: IconName; focused?: boolean;
+  highlight: HighlightSlice;
   onAction: (row: ChatRow, action: RowAction, x?: number) => void;
   onModel?: () => void;
 }) {
   const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
+  const pressable = Boolean(row.tool || linked);
+  const handlePress = useCallback(({x}: Point) => onAction(row, 'press', x), [onAction, row]);
+  const handleCopy = useCallback(() => onAction(row, 'copy'), [onAction, row]);
+  const handleFork = useCallback(() => onAction(row, 'fork'), [onAction, row]);
+  const handleInfo = useCallback(() => onAction(row, 'info'), [onAction, row]);
   // TranscriptRow already bounds its text and interactive controls. Avoid
   // applying a second clipping region for every visible terminal line.
   return <Box width={width} height={1} flexShrink={0} paddingX={2}>
-    <TranscriptRow width={width - 4} row={row} theme={theme} done={done} highlight={highlight}
-      onPress={row.tool || linked ? ({x}) => onAction(row, 'press', x) : undefined}
-      onCopy={() => onAction(row, 'copy')} onFork={() => onAction(row, 'fork')}
-      onInfo={() => onAction(row, 'info')} onModel={onModel}/>
+    <TranscriptRow width={width - 4} row={row} theme={theme} done={done} focused={focused} highlight={highlight}
+      onPress={pressable ? handlePress : undefined}
+      onCopy={handleCopy} onFork={handleFork} onInfo={handleInfo} onModel={onModel}/>
   </Box>;
+}, (prev, next) =>
+  prev.row === next.row
+  && prev.width === next.width
+  && prev.theme === next.theme
+  && prev.done === next.done
+  && prev.focused === next.focused
+  && prev.onAction === next.onAction
+  && prev.onModel === next.onModel
+  && sameHighlight(prev.highlight, next.highlight));
+
+const ChatViewport = memo(function ChatViewport({
+  width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
+  focusedTool, ready, theme, showWelcome, hasModal, overlayRect,
+  onAction, onModel, onResume, onChangelog, onQuit,
+}: {
+  width: number; chatY: number; chatRows: number; laneLeft: number;
+  content: ChatRow[]; top: number; items: Item[];
+  check?: {id: string; action: IconName};
+  selectionSpan?: Range;
+  focusedTool?: string;
+  ready: boolean;
+  theme: typeof color;
+  showWelcome: boolean;
+  hasModal: boolean;
+  overlayRect?: OverlayRect;
+  onAction: (row: ChatRow, action: RowAction, x?: number) => void;
+  onModel: () => void;
+  onResume: () => void;
+  onChangelog: () => void;
+  onQuit: () => void;
+}) {
+  if (showWelcome) {
+    return <Welcome width={width} height={visibleRows} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
+  }
+  const rows: ReactNode[] = [];
+  for (let slot = 0; slot < visibleRows; slot++) {
+    const y = chatY + slot;
+    const index = top + slot;
+    const row = content[index];
+    const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
+    if (hasModal || masked) {
+      const text = row && !row.copy && !row.skipSelection
+        ? (row.bubble ? '    ' : row.codeLine !== undefined ? ' ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
+      const leftWidth = masked ? Math.max(0, overlayRect.x - laneLeft - 4) : width - 4;
+      const rightStart = masked ? overlayRect.x - laneLeft + overlayRect.width : width - 4;
+      rows.push(<Row key={'slot:' + slot} width={width} padding={2}>
+        <Box width={leftWidth}><Text color={color.backdrop}>{cellWindow(text, 0, leftWidth)}</Text></Box>
+        {rightStart < width - 4 && <Box marginLeft={rightStart - leftWidth}>
+          <Text color={color.backdrop}>{cellWindow(text, rightStart, width - 4 - rightStart)}</Text>
+        </Box>}
+      </Row>);
+      continue;
+    }
+    rows.push(row
+      ? <ChatLine key={'slot:' + slot} width={width} row={row} theme={theme}
+        done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
+        focused={Boolean(focusedTool && row.tool === focusedTool)}
+        highlight={lineSelection(row, index, width - 4, selectionSpan)}
+        onAction={onAction} onModel={row.errorAction && ready ? onModel : undefined}/>
+      : <Row key={'slot:' + slot} width={width} padding={2}/>);
+  }
+  return <>{rows}</>;
+});
+
+function footerMetrics(width: number, ctxGauge?: ReturnType<typeof contextGauge>) {
+  const usage = ctxGauge && (width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
+  const workspaceWidth = width - 8 - (usage ? widthOf(usage) + 3 : 0);
+  return {usage, workspaceWidth};
+}
+
+const FooterBar = memo(function FooterBar({
+  width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace,
+  onToggleSidebar, onBranch, onProject, onContext, onActions,
+}: {
+  width: number; sidebarOpen: boolean; cwd: string;
+  branch?: Snapshot['branch']; git?: Snapshot['git'];
+  ctxGauge?: ReturnType<typeof contextGauge>;
+  hasWorkspace: boolean;
+  theme: typeof color;
+  onToggleSidebar: () => void;
+  onBranch: () => void;
+  onProject: () => void;
+  onContext: () => void;
+  onActions: () => void;
+}) {
+  const {usage, workspaceWidth} = footerMetrics(width, ctxGauge);
+  const sidebarIcon = sidebarOpen ? '«' : '»';
+  return <Row width={width}>
+    <Between
+      left={<Box>
+        <Action label={sidebarIcon + '  '} padding={0} ariaLabel={sidebarOpen ? '收起会话' : '打开会话'}
+          onPress={onToggleSidebar} tone={color.secondary}/>
+        <WorkspaceLabel width={workspaceWidth} cwd={cwd}
+          branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
+      </Box>}
+      right={<Box columnGap={1}>
+        {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
+          tone={ctxGauge.tone} onPress={onContext}/>}
+        <Action label="  ···" padding={0} ariaLabel="会话操作与快捷键" onPress={onActions} tone={color.muted}/>
+      </Box>}/>
+  </Row>;
 });
 
 export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
@@ -166,8 +279,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
   const [layoutChat] = useState(createChatLayout);
   const content = useMemo(
-    () => layoutChat(items, layout.lane - 4, visibleExpanded, focus === 'tools' ? toolFocus : undefined, activeModel),
-    [layoutChat, items, layout.lane, visibleExpanded, focus, toolFocus, activeModel, palette],
+    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel),
+    [layoutChat, items, layout.lane, visibleExpanded, activeModel, palette],
   );
 
   const findWidth = Math.max(6, layout.lane - 22);
@@ -615,7 +728,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       options.push({label: '已归档', action: () => openMenu('archive')});
       for (const option of options) option.group = '会话';
       if (workspace) options.push({group: '工作区', label: '切换 Rex 工作区', detail: '⌘K', action: pickWorkspace});
-      if (state.branch && workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
+      if (state.branch && footerMetrics(layout.lane, ctxGauge).workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
       options.push({group: '工作区', label: files.length ? '管理文件' : '添加文件', detail: 'Ctrl+G', action: manageAttachments},
         {group: '工作区', label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
         {group: '工具', label: '命令面板', detail: 'Ctrl+K', action: () => openMenu('commands')},
@@ -1369,6 +1482,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onContext: () => openMenu('context'),
     onStop: stop,
     onSearchSessions: () => openMenu('sessions'),
+    onChangelog: () => openMenu('changelog'),
+    onQuit: () => exit(),
+    onToggleSidebar: () => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'),
+    onProject: () => void pickWorkspace(),
     onArchive: () => openMenu('archive'),
     onActions: () => openMenu('actions'),
     onNew: newSession,
@@ -1401,6 +1518,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onContext: () => callbacksRef.current.onContext(),
     onStop: () => callbacksRef.current.onStop(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
+    onChangelog: () => callbacksRef.current.onChangelog(),
+    onQuit: () => callbacksRef.current.onQuit(),
+    onToggleSidebar: () => callbacksRef.current.onToggleSidebar(),
+    onProject: () => callbacksRef.current.onProject(),
     onArchive: () => callbacksRef.current.onArchive(),
     onActions: () => callbacksRef.current.onActions(),
     onNew: () => callbacksRef.current.onNew(),
@@ -1422,27 +1543,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   if (small) return <Text color={color.secondary}>请放大窗格 · Ctrl+Q 退出</Text>;
 
-  const lane = new Map<number, ReactNode>();
   const w = layout.lane;
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
   const switching = state.phase === 'switching';
-  const usage = ctxGauge && (w >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
-  const workspaceWidth = w - 8 - (usage ? widthOf(usage) + 3 : 0);
-  const sidebarIcon = layout.sidebarWidth ? '«' : '»';
-  lane.set(layout.footerY, <Between
-    left={<Box>
-      <Action label={sidebarIcon + '  '} padding={0} ariaLabel={layout.sidebarWidth ? '收起会话' : '打开会话'}
-        onPress={() => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions')}
-        tone={color.secondary}/>
-      <WorkspaceLabel width={workspaceWidth} cwd={chat.options.cwd}
-        branch={state.branch} git={state.git} onBranch={ui.onBranch} onProject={workspace ? pickWorkspace : undefined}/>
-    </Box>}
-    right={<Box columnGap={1}>
-      {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
-        tone={ctxGauge.tone} onPress={ui.onContext}/>}
-      <Action label="  ···" padding={0} ariaLabel="会话操作与快捷键" onPress={ui.onActions} tone={color.muted}/>
-    </Box>}/>);
-
   const offline = state.phase === 'offline';
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
   const statusIsLiveActivity = (busy || switching) && !nativeSelect && !inputWarning && state.activity;
@@ -1456,22 +1559,20 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const rightStatusWidth = (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
   const statusWidth = Math.max(1, w - 4 - rightStatusWidth);
 
-  lane.set(layout.statusY, <Between
-    left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={ui.insertQuote} theme={palette}/>
-      : statusIsLiveActivity
-      ? <ActivityLine text={state.activity} width={statusWidth} tone={statusTone} startedAt={state.turnStartedAt} animating={animating}/>
-      : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
-    right={<Box columnGap={1}>
-      {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={() => openMenu('queue')}/>}
-      {showLatest && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
-      {showStop && <Action label="Esc Stop" padding={0} onPress={ui.onStop} tone={color.secondary}/>}
-    </Box>}/>);
-
-  if (find && findView) {
-    lane.set(layout.statusY, <Between left={<Text color={color.text}>⌕ {findView.rows[0] || '查找会话内容'}</Text>}
+  const statusContent = find && findView
+    ? <Between left={<Text color={color.text}>⌕ {findView.rows[0] || '查找会话内容'}</Text>}
       right={<Box><Text color={color.muted}>{matches.length ? (matchIndex % matches.length + 1) + '/' + matches.length : '0/0'}</Text>
-        <Action label="×" ariaLabel="关闭查找" onPress={() => setFind(undefined)}/></Box>}/>);
-  }
+        <Action label="×" ariaLabel="关闭查找" onPress={() => setFind(undefined)}/></Box>}/>
+    : <Between
+      left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={ui.insertQuote} theme={palette}/>
+        : statusIsLiveActivity
+        ? <ActivityLine text={state.activity} width={statusWidth} tone={statusTone} startedAt={state.turnStartedAt} animating={animating}/>
+        : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
+      right={<Box columnGap={1}>
+        {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={() => openMenu('queue')}/>}
+        {showLatest && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
+        {showStop && <Action label="Esc Stop" padding={0} onPress={ui.onStop} tone={color.secondary}/>}
+      </Box>}/>;
 
   function retry(turn: number) {
     if (!guardReady('重试')) return;
@@ -1542,52 +1643,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
   }
 
-  const main: ReactNode[] = [];
   // Keep a clear gutter around dialogs. Never paint message styles or graphics under them.
   const dialogBottom = modal ? modal.y + modal.height : 0;
   const hideComposer = dialogBottom > layout.formY;
-
-  for (let y = 0; y < height; y++) {
-    if ((hideComposer && y >= layout.formY && y < layout.footerY) || (modal && y === layout.statusY)) {
-      main.push(<Row key={y} width={w}/>);
-    } else if (y === layout.chatY && layout.chatRows >= 4 && !items.length && !value.text && !files.length
-      && !panel && !slashOpen && !find && !busy && !switching) {
-      main.push(<Welcome key="welcome" width={w} height={layout.chatRows}
-        onResume={ui.onSearchSessions} onChangelog={() => openMenu('changelog')} onQuit={() => exit()}/>);
-      y += layout.chatRows - 1;
-    } else if (y === layout.formY) {
-      main.push(<Composer key="composer" layout={layout} value={value.text} view={editor}
-        model={model} thinking={thinking}
-        busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} theme={palette}
-        onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
-        filenames={filenames} onManage={ui.onManage}/>);
-      y += layout.formHeight - 1;
-    } else {
-      const index = top + y - layout.chatY;
-      const row = content[index];
-      const inChat = y >= layout.chatY && y < layout.statusY;
-      const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
-      if (inChat && (modal || masked)) {
-        const text = row && !row.copy && !row.skipSelection
-          ? (row.bubble ? '    ' : row.codeLine !== undefined ? ' ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
-        const leftWidth = masked ? Math.max(0, overlayRect.x - layout.laneLeft - 4) : w - 4;
-        const rightStart = masked ? overlayRect.x - layout.laneLeft + overlayRect.width : w - 4;
-        main.push(<Row key={y} width={w} padding={2}>
-          <Box width={leftWidth}><Text color={color.backdrop}>{cellWindow(text, 0, leftWidth)}</Text></Box>
-          {rightStart < w - 4 && <Box marginLeft={rightStart - leftWidth}>
-            <Text color={color.backdrop}>{cellWindow(text, rightStart, w - 4 - rightStart)}</Text>
-          </Box>}
-        </Row>);
-        continue;
-      }
-      main.push(inChat && row && !lane.has(y)
-        ? <ChatLine key={'chat:' + index} width={w} row={row} theme={palette}
-          done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
-          highlight={lineSelection(row, index, w - 4, highlight ?? currentMatch)}
-          onAction={ui.onRowAction} onModel={row.errorAction && ready ? ui.onModel : undefined}/>
-        : <Row key={y} width={w} padding={y === layout.footerY ? 0 : 2}>{lane.get(y)}</Row>);
-    }
-  }
+  const showWelcome = layout.chatRows >= 4 && !items.length && !value.text && !files.length
+    && !panel && !slashOpen && !find && !busy && !switching;
+  const bottomPad = height - 1 - layout.footerY;
+  const selectionSpan = highlight ?? currentMatch;
+  const focusedTool = focus === 'tools' ? toolFocus : undefined;
 
   return <PointerContext.Provider value={pointer}>
     <Box width={columns} height={height}>
@@ -1602,7 +1665,29 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         </Box>
       </>}
       <IconOverlay.Provider value={overlayRect}>
-        <Box width={w} height={height} marginLeft={layout.laneLeft - layout.mainLeft} flexDirection="column">{main}</Box>
+        <Box width={w} height={height} marginLeft={layout.laneLeft - layout.mainLeft} flexDirection="column">
+          {layout.chatY > 0 && <Row width={w}/>}
+          <ChatViewport width={w} chatY={layout.chatY} chatRows={layout.chatRows} laneLeft={layout.laneLeft}
+            content={content} top={top} items={items} check={check} selectionSpan={selectionSpan}
+            focusedTool={focusedTool} ready={ready} theme={palette}
+            showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
+            onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
+            onChangelog={ui.onChangelog} onQuit={ui.onQuit}/>
+          <Row width={w} padding={2}>{modal ? null : statusContent}</Row>
+          {hideComposer
+            ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
+            : <Composer layout={layout} value={value.text} view={editor}
+              model={model} thinking={thinking}
+              busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} theme={palette}
+              onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
+              filenames={filenames} onManage={ui.onManage}/>}
+          <Row width={w}/>
+          <FooterBar width={w} sidebarOpen={Boolean(layout.sidebarWidth)} cwd={chat.options.cwd}
+            branch={state.branch} git={state.git} ctxGauge={ctxGauge} hasWorkspace={Boolean(workspace)}
+            theme={palette} onToggleSidebar={ui.onToggleSidebar} onBranch={ui.onBranch}
+            onProject={ui.onProject} onContext={ui.onContext} onActions={ui.onActions}/>
+          {bottomPad > 0 && <Row width={w}/>}
+        </Box>
       </IconOverlay.Provider>
       {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={safeSlashSelection} theme={palette} onChoose={ui.onChooseSlash}/>}
       {modal && panel && <DialogPanel panel={panel} selected={safeSelection} metrics={modal}

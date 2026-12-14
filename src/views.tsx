@@ -7,7 +7,7 @@ import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
 import {Spinner} from './spinner.js';
-import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, widthOf, wrap, wrapRows, type WrappedRow} from './text.js';
+import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
 import {toolArguments, type Item, type ReplyDetails, type ThinkingItem, type ToolItem} from './transcript.js';
 
@@ -103,12 +103,15 @@ export type ChatRow = RenderedRow & {
 
 const MAX_TOOL_OUTPUT_LINES = 80;
 
-const markdownCache = new WeakMap<Item, {width: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
-const userCache = new WeakMap<Item, {width: number; lines: WrappedRow[]; textWidth: number; time?: string}>();
-const thinkingCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
-const toolCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
-const errorCache = new WeakMap<Item, {width: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
-const noticeCache = new WeakMap<Item, {width: number; palette: typeof color; rows: ChatRow[]}>();
+const BLANK_ROW: ChatRow = {text: ''};
+
+const markdownCache = new WeakMap<Item, {width: number; anchor: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
+const replyCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; row: ChatRow}>();
+const userCache = new WeakMap<Item, {width: number; anchor: number; turn: number; rows: ChatRow[]}>();
+const thinkingCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
+const toolCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
+const errorCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
+const noticeCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
 
 function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string {
   if (!expanded.size) return '';
@@ -121,34 +124,53 @@ function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string
   return hits.length > 1 ? hits.sort().join('\0') : (hits[0] ?? '');
 }
 
-function assistantRows(item: Item & {text: string}, width: number, expanded: ReadonlySet<string>): ChatRow[] {
+function assistantRows(item: Item & {text: string}, width: number, expanded: ReadonlySet<string>, anchor: number): ChatRow[] {
   const expandKey = codeExpandKey(item.id, expanded);
   const cached = markdownCache.get(item);
-  if (cached?.width === width && cached.expandKey === expandKey && cached.palette === color) return cached.rows;
+  if (cached?.width === width && cached.anchor === anchor && cached.expandKey === expandKey && cached.palette === color) {
+    return cached.rows;
+  }
   const rendered = item.id === 'stream' ? renderMarkdown(item.text, width, item.id, expanded)
     : renderHistoryMarkdown(item, width, expanded);
   const rows = rendered.map(line =>
-    line.continued === undefined ? {...line, continued: false} : line,
+    line.continued === undefined ? {...line, continued: false, anchor} : {...line, anchor},
   );
-  markdownCache.set(item, {width, expandKey, palette: color, rows});
+  markdownCache.set(item, {width, anchor, expandKey, palette: color, rows});
   return rows;
 }
 
-function userRows(item: Item & {text: string}, width: number) {
+function replyRow(item: Item & {text: string; reply: ReplyDetails}, width: number, anchor: number, model?: ActiveModel): ChatRow {
+  const cached = replyCache.get(item);
+  if (cached?.width === width && cached.anchor === anchor && cached.model === model) return cached.row;
+  const row: ChatRow = {
+    text: replyCaption(item.reply, width, model), copy: item.text, reply: item.reply,
+    forkTurn: item.reply.turnIndex, continued: false, anchor,
+  };
+  replyCache.set(item, {width, anchor, model, row});
+  return row;
+}
+
+function userRows(item: Item & {text: string}, width: number, anchor: number, turn: number): ChatRow[] {
   const cached = userCache.get(item);
-  if (cached?.width === width) return cached;
+  if (cached?.width === width && cached.anchor === anchor && cached.turn === turn) return cached.rows;
   const date = width >= 48 && item.kind === 'user' && item.timestamp ? new Date(item.timestamp) : undefined;
   const time = date && Number.isFinite(date.getTime()) ? date.toTimeString().slice(0, 5) : undefined;
   const textWidth = Math.max(4, width - 6 - (time ? 7 : 0));
-  const entry = {width, lines: wrapRows(item.text, textWidth), textWidth, time};
-  userCache.set(item, entry);
-  return entry;
+  const bubble = {turn, textWidth, time};
+  const lines = wrapRows(item.text, textWidth);
+  const rows: ChatRow[] = [
+    {text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true, anchor},
+    ...lines.map((row, index) => ({...row, bubble: {...bubble, first: index === 0}, anchor})),
+    {text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true, anchor},
+  ];
+  userCache.set(item, {width, anchor, turn, rows});
+  return rows;
 }
 
-function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner: string): ChatRow[] {
+function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
   const spinKey = item.streaming ? spinner : '';
   const cached = thinkingCache.get(item);
-  if (cached?.width === width && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
     return cached.rows;
   }
   const lines = item.text.split('\n');
@@ -164,6 +186,7 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner:
       : {text: open ? '收起' : '展开', tone: color.faint},
     tool: item.id,
     continued: false,
+    anchor,
   }];
   if (open) {
     const limit = lines.slice(0, MAX_TOOL_OUTPUT_LINES);
@@ -175,6 +198,7 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner:
           surface: color.tool,
           marker: '│',
           markerTone: color.border,
+          anchor,
         });
       }
     }
@@ -186,10 +210,11 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner:
         marker: '│',
         markerTone: color.border,
         continued: false,
+        anchor,
       });
     }
   }
-  thinkingCache.set(item, {width, open, palette: color, spinner: spinKey, rows});
+  thinkingCache.set(item, {width, anchor, open, palette: color, spinner: spinKey, rows});
   return rows;
 }
 
@@ -217,12 +242,12 @@ function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['statu
   }
 }
 
-function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overflowLabel: string) {
+function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overflowLabel: string, anchor: number) {
   const allLines = diffText.split('\n');
   const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
   for (const rawLine of shown) {
     const rendered = renderDiffLines(rawLine, width);
-    rendered.forEach((line, idx) => rows.push({...line, continued: idx > 0}));
+    rendered.forEach((line, idx) => rows.push({...line, continued: idx > 0, anchor}));
   }
   if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
     rows.push({
@@ -232,14 +257,15 @@ function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overf
       marker: '│',
       markerTone: color.border,
       continued: false,
+      anchor,
     });
   }
 }
 
-function toolRows(item: ToolItem, width: number, open: boolean, spinner: string): ChatRow[] {
+function toolRows(item: ToolItem, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
   const spinKey = item.status === 'running' ? spinner : '';
   const cached = toolCache.get(item);
-  if (cached?.width === width && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
     return cached.rows;
   }
   const {summary, detail, diff} = toolArguments(item.args);
@@ -258,25 +284,26 @@ function toolRows(item: ToolItem, width: number, open: boolean, spinner: string)
     spinStatus: item.status === 'running',
     tool: item.id,
     continued: false,
+    anchor,
   }];
   if (open) {
     if (diff) {
-      rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
-      pushDiffSection(rows, diff, width, '行变更');
+      rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      pushDiffSection(rows, diff, width, '行变更', anchor);
     }
     const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
     const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
     if (outputText) {
-      rows.push({text: '输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      rows.push({text: '输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       if (hasUnifiedDiff) {
-        pushDiffSection(rows, outputText, width, '行输出');
+        pushDiffSection(rows, outputText, width, '行输出', anchor);
       } else {
         const allLines = outputText.split('\n');
         const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
         for (const rawLine of shown) {
           const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
           wrapped.forEach((text, idx) => {
-            rows.push({text, tone: color.secondary, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0});
+            rows.push({text, tone: color.secondary, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0, anchor});
           });
         }
         if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
@@ -287,59 +314,61 @@ function toolRows(item: ToolItem, width: number, open: boolean, spinner: string)
             marker: '│',
             markerTone: color.border,
             continued: false,
+            anchor,
           });
         }
       }
     } else if (!diff) {
-      rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
     }
     const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
       && widthOf(title) <= width - 7 - widthOf(status.text);
     if (detail && !diff && !argumentsVisible) {
-      rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false});
+      rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const rawLine of detail.split('\n')) {
         const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
         wrapped.forEach((text, idx) => {
-          rows.push({text, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0});
+          rows.push({text, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: idx > 0, anchor});
         });
       }
     }
   }
-  toolCache.set(item, {width, open, palette: color, spinner: spinKey, rows});
+  toolCache.set(item, {width, anchor, open, palette: color, spinner: spinKey, rows});
   return rows;
 }
 
-function errorRows(item: Item & {text: string}, width: number, open: boolean): ChatRow[] {
+function errorRows(item: Item & {text: string}, width: number, open: boolean, anchor: number): ChatRow[] {
   const cached = errorCache.get(item);
-  if (cached?.width === width && cached.open === open && cached.palette === color) return cached.rows;
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color) return cached.rows;
   const parsed = parseError(item.text);
   const auth = /API[_ ]?KEY|401|unauthorized/i.test(parsed.title + parsed.message);
   const summary = auth ? '模型认证失败' : parsed.title;
   const detail = auth ? '请检查 API 密钥或切换模型。' : parsed.hint || clip(oneLine(parsed.message), width - 5);
-  const style = {surface: color.errorBg, marker: '│', markerTone: color.error};
+  const style = {surface: color.errorBg, marker: '│', markerTone: color.error, anchor};
   const rows: ChatRow[] = [{...style, text: summary, tone: color.error, bold: true, continued: false}];
   for (const row of wrapRows(detail, Math.max(8, width - 4))) rows.push({...style, ...row, tone: color.secondary});
-  rows.push({text: open ? '收起' : '详情', tool: item.id, errorAction: true, continued: false});
+  rows.push({text: open ? '收起' : '详情', tool: item.id, errorAction: true, continued: false, anchor});
   if (open) {
     for (const row of wrapRows(parsed.title + '\n' + parsed.message, Math.max(8, width - 4))) {
       rows.push({...style, ...row, tone: color.secondary});
     }
   }
-  errorCache.set(item, {width, open, palette: color, rows});
+  errorCache.set(item, {width, anchor, open, palette: color, rows});
   return rows;
 }
 
-function noticeRows(item: Item & {text: string}, width: number): ChatRow[] {
+function noticeRows(item: Item & {text: string}, width: number, anchor: number): ChatRow[] {
   const cached = noticeCache.get(item);
-  if (cached?.width === width && cached.palette === color) return cached.rows;
+  if (cached?.width === width && cached.anchor === anchor && cached.palette === color) return cached.rows;
   const rows: ChatRow[] = wrapRows(item.text, Math.max(8, width - 4)).map(row => ({
     ...row,
     tone: color.secondary,
     surface: color.surface,
     marker: '│',
     markerTone: color.borderActive,
+    anchor,
   }));
-  noticeCache.set(item, {width, palette: color, rows});
+  noticeCache.set(item, {width, anchor, palette: color, rows});
   return rows;
 }
 
@@ -461,11 +490,10 @@ export function createChatLayout() {
       || cache.expanded !== expanded || cache.focused !== focused || cache.items.length !== anchor
       || !cache.items.every((item, i) => item === items[i])) {
       const prefix = items.slice(0, anchor);
-      cache = {items: prefix, rows: chatRows(prefix, width, expanded, focused, model),
+      cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0),
         width, expanded, focused, model, palette: color};
     }
-    const live = chatRows(items.slice(anchor), width, expanded, focused, model);
-    for (const row of live) if (row.anchor !== undefined) row.anchor += anchor;
+    const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor);
     return cache.rows.concat(live);
   };
 }
@@ -478,79 +506,92 @@ export function chatRows(
   model?: ActiveModel,
   spinnerIndex = 0,
 ): ChatRow[] {
+  return chatRowsAt(items, width, expanded, focused, model, spinnerIndex, 0);
+}
+
+function chatRowsAt(
+  items: Item[],
+  width: number,
+  expanded: ReadonlySet<string>,
+  focused: string | undefined,
+  model: ActiveModel | undefined,
+  spinnerIndex: number,
+  anchorOffset: number,
+): ChatRow[] {
   const rows: ChatRow[] = [];
   const spinner = SPINNER_FRAMES[spinnerIndex % SPINNER_FRAMES.length]!;
   let endOfGroup = 0;
   let turn = -1;
   const changes = modelChanges(items, width, model);
+  const pushCached = (lines: ChatRow[]) => {
+    if (!focused) {
+      for (const line of lines) rows.push(line);
+      return;
+    }
+    for (const line of lines) {
+      rows.push(line.tool === focused ? {...line, surface: color.selected} : line);
+    }
+  };
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
+    const anchor = i + anchorOffset;
     const change = changes.get(i);
-    if (change) rows.push({text: change, tone: color.muted, skipSelection: true, continued: false}, {text: ''});
-    const start = rows.length;
+    if (change) rows.push({text: change, tone: color.muted, skipSelection: true, continued: false}, BLANK_ROW);
     if (i >= endOfGroup && isStep(item)) {
       endOfGroup = i + 1;
       while (isStep(items[endOfGroup])) endOfGroup++;
       const steps = items.slice(i, endOfGroup) as Step[];
       const id = 'steps:' + item.id;
       const open = expanded.has(id);
-      rows.push({...stepSummary(steps, id, open, spinner), anchor: i, surface: focused === id ? color.selected : undefined});
+      rows.push({...stepSummary(steps, id, open, spinner), anchor, surface: focused === id ? color.selected : undefined});
       if (!open) {
         i = endOfGroup - 1;
-        rows.push({text: ''});
+        rows.push(BLANK_ROW);
         continue;
       }
     }
     switch (item.kind) {
-      case 'user': {
+      case 'user':
         turn++;
-        const {lines, textWidth, time} = userRows(item, width);
-        const bubble = {turn, textWidth, time};
-        rows.push({text: '', bubble: {...bubble, edge: 'top'}, skipSelection: true});
-        lines.forEach((row, index) => rows.push({...row, bubble: {...bubble, first: index === 0}}));
-        rows.push({text: '', bubble: {...bubble, edge: 'bottom'}, skipSelection: true});
+        pushCached(userRows(item, width, anchor, turn));
         break;
-      }
       case 'thinking':
-        for (const line of thinkingRows(item, width, expanded.has(item.id), spinner)) rows.push({...line});
+        pushCached(thinkingRows(item, width, expanded.has(item.id), spinner, anchor));
         break;
       case 'assistant':
-        for (const line of assistantRows(item, width, expanded)) rows.push({...line});
+        pushCached(assistantRows(item, width, expanded, anchor));
         if (item.reply) {
-          if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push({text: ''});
-          rows.push({text: replyCaption(item.reply, width, model), copy: item.text, reply: item.reply, forkTurn: item.reply.turnIndex, continued: false});
+          if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
+          rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model));
         }
         break;
       case 'tool':
-        for (const line of toolRows(item, width, expanded.has(item.id), spinner)) rows.push({...line});
+        pushCached(toolRows(item, width, expanded.has(item.id), spinner, anchor));
         break;
       case 'error':
-        for (const line of errorRows(item, width, expanded.has(item.id))) rows.push({...line});
+        pushCached(errorRows(item, width, expanded.has(item.id), anchor));
         break;
       case 'notice':
-        for (const line of noticeRows(item, width)) rows.push({...line});
+        pushCached(noticeRows(item, width, anchor));
         break;
-    }
-    for (let n = start; n < rows.length; n++) {
-      const line = rows[n]!;
-      line.anchor = i;
-      if (line.tool && focused === line.tool) line.surface = color.selected;
     }
     if (i + 1 < endOfGroup) continue;
     const last = rows.at(-1);
-    if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push({text: ''});
+    if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push(BLANK_ROW);
   }
   return rows;
 }
 
-export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onModel, done}: {
+export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onModel, done, focused}: {
   highlight?: ReturnType<typeof lineSelection>;
   row: ChatRow; width: number;
   onPress?: (point: {x: number; y: number}) => void;
   onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onModel?: () => void;
   done?: IconName;
+  focused?: boolean;
   theme?: typeof color;
 }) {
+  const surface = focused ? color.selected : row.surface;
   const highlighted = highlight && <Text color={row.tone ?? color.text} bold={row.bold} italic={row.italic}>
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
@@ -596,7 +637,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     </Row>;
   }
   if (row.codeEnd) {
-    const border = row.surface ? color.borderActive : color.border;
+    const border = surface ? color.borderActive : color.border;
     if (!row.tool) {
       return <Row width={width}>
         <Text color={border}>{'╰' + '─'.repeat(Math.max(0, width - 2)) + '╯'}</Text>
@@ -608,12 +649,12 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     return <HitBox width={width} height={1} flexShrink={0} overflow="hidden" onPress={onPress}
       aria-role="button" aria-label={row.text}>
       <Text color={border}>╰─ </Text>
-      <Text color={row.surface ? color.text : color.secondary} backgroundColor={row.surface}>{label}</Text>
+      <Text color={surface ? color.text : color.secondary} backgroundColor={surface}>{label}</Text>
       <Text color={border}>{' ' + '─'.repeat(fill) + '╯'}</Text>
     </HitBox>;
   }
   if (row.errorAction) {
-    return <Row width={width} background={row.surface || color.errorBg} padding={1}>
+    return <Row width={width} background={surface || color.errorBg} padding={1}>
       {onModel && <Action label="切换模型" onPress={onModel}/>}
       <Action label={row.text} padding={0} onPress={() => onPress?.({x: 0, y: 0})}/>
     </Row>;
@@ -630,13 +671,13 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     </Row>;
   }
   // Plain text and spacers need neither a pointer target nor a status column.
-  if (!onPress && !row.marker && !row.status && !row.surface) {
+  if (!onPress && !row.marker && !row.status && !surface) {
     if (!row.text) return null;
     return highlighted ?? <Cut text={row.text} width={width} tone={row.tone} bold={row.bold} italic={row.italic}/>;
   }
   const prefix = row.marker ? 3 : 0;
   const suffix = row.status ? widthOf(row.status.text) + 4 : 0;
-  return <HitBox width={width} height={1} flexShrink={0} overflow="hidden" backgroundColor={row.surface}
+  return <HitBox width={width} height={1} flexShrink={0} overflow="hidden" backgroundColor={surface}
     onPress={onPress} aria-role={onPress ? 'button' : undefined}>
     {row.marker && (row.spinMarker
       ? <Spinner tone={row.markerTone ?? row.status?.tone ?? color.border} prefix=" " suffix=" "/>

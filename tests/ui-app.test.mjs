@@ -12,6 +12,7 @@ import {
   mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, setBounded, setBoundedMap,
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
+import {renderMarkdown} from '../dist/markdown.js';
 import {CHANGELOG, DialogPanel, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
 import pkg from '../package.json' with {type: 'json'};
 import {LAYER, Pointer} from '../dist/pointer.js';
@@ -369,4 +370,37 @@ test('applyScheme switches theme cleanly for cached non-assistant rows too', t =
   const lightRows = chatRows(items, 60, expanded);
   assert.notEqual(darkRows[0].surface, lightRows[0].surface);
   assert.equal(widthOf(cleanText(lightRows[0].text)), widthOf(cleanText(darkRows[0].text)));
+});
+
+test('chatRows preserves row references for memoization and streaming code blocks reuse unchanged lines', t => {
+  t.after(() => applyScheme('dark'));
+  const items = [
+    {kind: 'user', id: 'u-ref', text: '问题一'},
+    {kind: 'assistant', id: 'a-ref', text: '回答一\n\n```ts\nconst x = 1;\n```', reply: {model: 'local', provider: 'p', turnIndex: 0}},
+    {kind: 'tool', id: 't-ref', name: 'bash', args: {command: 'ls'}, status: 'done', output: 'ok'},
+  ];
+  const first = chatRows(items, 64, new Set());
+  const second = chatRows(items, 64, new Set(['t-ref']));
+  // User and assistant rows keep identical object references across unrelated layout passes.
+  const assistantIdx = first.findIndex(r => r.text.includes('回答一'));
+  assert.strictEqual(first[0], second[0]);
+  assert.strictEqual(first[assistantIdx], second[assistantIdx]);
+  assert.strictEqual(first.find(r => r.copy), second.find(r => r.copy));
+
+  // Streaming code block reuses exact RenderedRow objects for unchanged prefix lines.
+  const expanded = new Set(['code:stream-perf:0']);
+  const prefix = Array.from({length: 20}, (_, i) => `const line${i} = ${i};`).join('\n');
+  const r1 = renderMarkdown('```ts\n' + prefix + '\nconst tail = 1', 64, 'stream-perf', expanded);
+  const r2 = renderMarkdown('```ts\n' + prefix + '\nconst tail = 123', 64, 'stream-perf', expanded);
+  const c1 = r1.filter(r => r.codeLine !== undefined);
+  const c2 = r2.filter(r => r.codeLine !== undefined);
+  assert.equal(c1.length, 21);
+  for (let i = 0; i < 20; i++) assert.strictEqual(c1[i], c2[i]);
+  assert.notStrictEqual(c1[20], c2[20]);
+  // Switching theme invalidates cached code lines.
+  applyScheme('light');
+  const r3 = renderMarkdown('```ts\n' + prefix + '\nconst tail = 123', 64, 'stream-perf', expanded);
+  const c3 = r3.filter(r => r.codeLine !== undefined);
+  assert.notStrictEqual(c2[0], c3[0]);
+  assert.deepEqual(c3.map(r => cleanText(r.text)), c2.map(r => cleanText(r.text)));
 });

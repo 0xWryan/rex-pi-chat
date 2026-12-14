@@ -309,6 +309,27 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   return rows;
 }
 
+type CodeLineCache = {
+  lang: string;
+  innerWidth: number;
+  palette: typeof color;
+  lines: string[];
+  rendered: RenderedRow[][];
+};
+
+const codeLineCache = new Map<string, CodeLineCache>();
+const MAX_CODE_CACHE = 24;
+
+function renderCodeLine(rawLine: string, rawLang: string, innerWidth: number): RenderedRow[] {
+  const highlighted = highlightCodeLine(rawLine, rawLang);
+  const parts = widthOf(rawLine) <= innerWidth ? [highlighted.normalize()] : wrap(highlighted, innerWidth, true);
+  return parts.map((wrapped, index) => ({
+    // Mark soft-wrapped continuations so they are not mistaken for new source lines.
+    text: (index > 0 ? ansi.fgMuted + '↪' + ansi.fgReset + ' ' : '  ') + wrapped,
+    codeLine: cleanText(wrapped), continued: index > 0,
+  }));
+}
+
 function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): RenderedRow[] {
   const output: RenderedRow[] = [];
   const explicitLang = oneLine(code.lang ?? '').split(' ')[0] || '';
@@ -322,16 +343,25 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
   });
   const long = lines.length > 14;
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
-  for (const rawLine of long && !open ? lines.slice(0, 6) : lines) {
-    const highlighted = highlightCodeLine(rawLine, rawLang);
-    const parts = widthOf(rawLine) <= innerWidth ? [highlighted.normalize()] : wrap(highlighted, innerWidth, true);
-    for (const [index, wrapped] of parts.entries()) {
-      output.push({
-        // Mark soft-wrapped continuations so they are not mistaken for new source lines.
-        text: (index > 0 ? ansi.fgMuted + '↪' + ansi.fgReset + ' ' : '  ') + wrapped,
-        codeLine: cleanText(wrapped), continued: index > 0,
-      });
+  const visible = long && !open ? lines.slice(0, 6) : lines;
+  const prev = ctx.messageId ? codeLineCache.get(id) : undefined;
+  const reuse = prev && prev.lang === rawLang && prev.innerWidth === innerWidth && prev.palette === color ? prev : undefined;
+  const rendered: RenderedRow[][] = [];
+  for (let i = 0; i < visible.length; i++) {
+    const rawLine = visible[i]!;
+    const rows = reuse && i < reuse.lines.length && reuse.lines[i] === rawLine
+      ? reuse.rendered[i]!
+      : renderCodeLine(rawLine, rawLang, innerWidth);
+    rendered.push(rows);
+    for (const row of rows) output.push(row);
+  }
+  if (ctx.messageId) {
+    if (codeLineCache.has(id)) codeLineCache.delete(id);
+    else if (codeLineCache.size >= MAX_CODE_CACHE) {
+      const oldest = codeLineCache.keys().next().value;
+      if (oldest !== undefined) codeLineCache.delete(oldest);
     }
+    codeLineCache.set(id, {lang: rawLang, innerWidth, palette: color, lines: visible, rendered});
   }
   if (long && !ctx.expanded?.has('search:code')) output.push({
     text: open ? '收起代码' : '展开其余 ' + (lines.length - 6) + ' 行',

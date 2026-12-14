@@ -25,7 +25,7 @@ export type Snapshot = {
   queue?: {steering: readonly string[]; followUp: readonly string[]}; queuedCount: number; turnStartedAt?: number;
 };
 
-const FLUSH_INTERVAL_MS = 16;
+const FLUSH_INTERVAL_MS = 30;
 const MAX_BASH_STREAM_CHARS = 262_144;
 
 export class Chat {
