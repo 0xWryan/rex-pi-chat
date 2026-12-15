@@ -1,8 +1,10 @@
 import type {PiEvent} from './rpc.js';
-import type {PiMessage} from './sessions.js';
+import type {activeEntries, PiMessage} from './sessions.js';
 import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type ReplyDetails = {model?: string; provider?: string; durationMs?: number; input?: number; output?: number; cost?: number; turnIndex?: number};
+export type ModelState = {provider?: string; id: string; name?: string; level?: string};
+export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
 type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; reply?: ReplyDetails};
 export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean};
 export type ToolItem = {
@@ -10,7 +12,15 @@ export type ToolItem = {
   status: 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'incomplete';
   output: string; duration?: number;
 };
-export type Item = MessageItem | ThinkingItem | ToolItem;
+export type Item = MessageItem | ThinkingItem | ToolItem | ModelChangeItem;
+
+function normLevel(level?: string): string | undefined {
+  return level && level !== 'off' ? level : undefined;
+}
+
+export function sameModelState(a: ModelState, b: ModelState): boolean {
+  return (a.provider ?? '') === (b.provider ?? '') && a.id === b.id && normLevel(a.level) === normLevel(b.level);
+}
 
 const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
 
@@ -76,6 +86,60 @@ export class Transcript {
   private lastUser = -1;
 
   reset(messages: PiMessage[]): void {
+    this.clear();
+    for (const message of messages) this.message(message);
+    this.finish(false);
+  }
+
+  resetEntries(
+    entries: ReturnType<typeof activeEntries>,
+    resolveName?: (provider: string | undefined, id: string) => string | undefined,
+  ): void {
+    this.clear();
+    let current: ModelState | undefined;
+    let currentLevel: string | undefined;
+    for (const entry of entries) {
+      if (entry.type === 'model_change') {
+        const next: ModelState = {
+          provider: entry.provider,
+          id: entry.modelId,
+          name: resolveName?.(entry.provider, entry.modelId),
+          level: currentLevel,
+        };
+        const ts = Date.parse(entry.timestamp);
+        if (current && this.entries.length) {
+          this.modelChange(current, next, Number.isFinite(ts) ? ts : undefined);
+        }
+        current = next;
+      } else if (entry.type === 'thinking_level_change') {
+        const level = entry.thinkingLevel;
+        const ts = Date.parse(entry.timestamp);
+        if (current && this.entries.length) {
+          this.modelChange(current, {...current, level}, Number.isFinite(ts) ? ts : undefined);
+        }
+        currentLevel = level;
+        if (current) current = {...current, level};
+      } else if (entry.type === 'message') {
+        this.message(entry.message);
+        if (!current && entry.message.role === 'assistant' && entry.message.model && entry.message.model !== 'unknown') {
+          current = {
+            provider: entry.message.provider,
+            id: entry.message.model,
+            name: resolveName?.(entry.message.provider, entry.message.model),
+            level: currentLevel,
+          };
+        }
+      } else if (entry.type === 'custom_message') {
+        this.message({
+          role: 'custom', customType: entry.customType, content: entry.content,
+          display: entry.display, timestamp: Date.parse(entry.timestamp),
+        });
+      }
+    }
+    this.finish(false);
+  }
+
+  private clear(): void {
     this.entries = [];
     this.tools.clear();
     clearStreamBuffer(this.partial);
@@ -83,8 +147,33 @@ export class Transcript {
     this.partialTools.clear();
     this.userTurns = 0;
     this.lastUser = -1;
-    for (const message of messages) this.message(message);
-    this.finish(false);
+  }
+
+  modelChange(from: ModelState, to: ModelState, timestamp?: number): boolean {
+    if (!this.entries.length) return false;
+    const last = this.entries.at(-1);
+    if (last?.kind === 'model') {
+      if (sameModelState(last.from, to)) {
+        this.entries.pop();
+        return true;
+      }
+      if (sameModelState(last.to, to) && (last.to.name || !to.name)) return false;
+      this.entries[this.entries.length - 1] = {
+        ...last,
+        to: {...to, name: to.name ?? last.to.name},
+        ...(timestamp !== undefined ? {timestamp} : {}),
+      };
+      return true;
+    }
+    if (sameModelState(from, to)) return false;
+    this.entries.push({
+      kind: 'model',
+      id: 'model-' + (++this.sequence),
+      from,
+      to,
+      ...(timestamp !== undefined ? {timestamp} : {}),
+    });
+    return true;
   }
 
   snapshot(): Item[] {

@@ -47,9 +47,12 @@ export function cellWindow(value: string, offset: number, width: number): string
   return text;
 }
 
+const DIRTY_TEXT = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+
 export function cleanText(value: string): string {
+  if (!DIRTY_TEXT.test(value)) return value;
   return stripAnsi(value.replace(/\r\n?/g, '\n').replace(/\t/g, '    '))
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '');
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\x9f]/g, '');
 }
 
 export function oneLine(value: string): string {
@@ -68,8 +71,20 @@ export function promptTitle(value: string): string {
 const sgrPattern = /\x1b\[[0-9;]*m/y;
 const nonSgrEscapePattern = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/y;
 
+function isPrintableAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
 export function clip(value: string, width: number): string {
   if (width < 1) return '';
+  if (isPrintableAscii(value)) {
+    if (value.length <= width) return value;
+    return width === 1 ? '…' : value.slice(0, width - 1) + '…';
+  }
   if (widthOf(value) <= width) return value;
   const target = Math.max(0, width - 1);
   if (target === 0) return '…';
@@ -206,9 +221,16 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       continue;
     }
     const style = styles.size ? [...styles.values()].join('') : '';
-    for (const {segment} of segmenter.segment(piece)) {
-      cells.push({text: segment, size: widthOf(segment), prefix, style});
-      prefix = '';
+    if (isPrintableAscii(piece)) {
+      for (let i = 0; i < piece.length; i++) {
+        cells.push({text: piece[i]!, size: 1, prefix, style});
+        prefix = '';
+      }
+    } else {
+      for (const {segment} of segmenter.segment(piece)) {
+        cells.push({text: segment, size: widthOf(segment), prefix, style});
+        prefix = '';
+      }
     }
   }
   const output: WrappedRow[] = [];

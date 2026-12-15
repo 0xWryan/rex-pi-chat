@@ -25,8 +25,13 @@ function fork(x: number, y: number) {
     || Math.hypot(x - 20, dy - Math.max(3, Math.min(dy, 9))) < 0.9;
 }
 
+const rasterCache = new Map<string, string>();
+
 // One quiet Kitty graphics transfer per shape and theme, below the 4096-byte chunk limit.
 function raster(name: IconName, tint: string) {
+  const key = name + ':' + tint;
+  const cached = rasterCache.get(key);
+  if (cached !== undefined) return cached;
   const inside = name === 'copy' ? copy : fork;
   const rgb = parseInt(tint.slice(1), 16);
   const pixels = Buffer.alloc(24 * 24 * 4);
@@ -37,7 +42,10 @@ function raster(name: IconName, tint: string) {
     }
     pixels.writeUInt32BE(rgb * 256 + Math.round(255 * coverage / 16), (24 * y + x) * 4);
   }
-  return pixels.toString('base64');
+  const encoded = pixels.toString('base64');
+  if (rasterCache.size >= 16) rasterCache.clear();
+  rasterCache.set(key, encoded);
+  return encoded;
 }
 
 const graphics = (args: string, data = '') => '\x1b_Gq=2,' + args + ';' + data + '\x1b\\';
@@ -67,14 +75,14 @@ export class IconLayer {
   // Ink commits refs before the microtask runs. Measure the same cells as hit testing.
   private scheduled = false;
   onRender = () => {
-    if (this.closed || this.scheduled || (!this.nodes.size && !this.frame)) return;
+    if (this.closed || this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(this.paint);
   };
 
   private paint = () => {
     this.scheduled = false;
-    if (this.closed) return;
+    if (this.closed || (!this.nodes.size && !this.frame)) return;
     let frame = '';
     let placement = 0;
     for (const [node, {name, overlay}] of this.nodes) {

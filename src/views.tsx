@@ -2,14 +2,15 @@ import {Box, Text} from 'ink';
 import {memo, type ReactNode} from 'react';
 
 import type {Snapshot} from './chat.js';
+import type {ForkOrigin} from './sessions.js';
 import {renderDiffLines, renderHistoryMarkdown, renderMarkdown, type RenderedRow} from './markdown.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
 import {Spinner} from './spinner.js';
-import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, widthOf, wrap, wrapRows} from './text.js';
+import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
-import {toolArguments, type Item, type ReplyDetails, type ThinkingItem, type ToolItem} from './transcript.js';
+import {toolArguments, type Item, type ModelState, type ReplyDetails, type ThinkingItem, type ToolItem} from './transcript.js';
 
 export {color};
 
@@ -99,14 +100,17 @@ export type ChatRow = RenderedRow & {
   spinMarker?: boolean;
   spinStatus?: boolean;
   forkTurn?: number;
+  forkBanner?: boolean;
+  divider?: boolean;
 };
 
 const MAX_TOOL_OUTPUT_LINES = 80;
 
 const BLANK_ROW: ChatRow = {text: ''};
+const FORK_BANNER_ROW: ChatRow = {text: '从对话分叉', forkBanner: true, skipSelection: true, continued: false};
 
 const markdownCache = new WeakMap<Item, {width: number; anchor: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
-const replyCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; row: ChatRow}>();
+const replyCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; modelNames?: ModelNames; row: ChatRow}>();
 const userCache = new WeakMap<Item, {width: number; anchor: number; turn: number; rows: ChatRow[]}>();
 const thinkingCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
 const toolCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
@@ -139,14 +143,20 @@ function assistantRows(item: Item & {text: string}, width: number, expanded: Rea
   return rows;
 }
 
-function replyRow(item: Item & {text: string; reply: ReplyDetails}, width: number, anchor: number, model?: ActiveModel): ChatRow {
+function replyRow(
+  item: Item & {text: string; reply: ReplyDetails},
+  width: number,
+  anchor: number,
+  model?: ActiveModel,
+  modelNames?: ModelNames,
+): ChatRow {
   const cached = replyCache.get(item);
-  if (cached?.width === width && cached.anchor === anchor && cached.model === model) return cached.row;
+  if (cached?.width === width && cached.anchor === anchor && cached.model === model && cached.modelNames === modelNames) return cached.row;
   const row: ChatRow = {
-    text: replyCaption(item.reply, width, model), copy: item.text, reply: item.reply,
+    text: replyCaption(item.reply, width, model, modelNames), copy: item.text, reply: item.reply,
     forkTurn: item.reply.turnIndex, continued: false, anchor,
   };
-  replyCache.set(item, {width, anchor, model, row});
+  replyCache.set(item, {width, anchor, model, modelNames, row});
   return row;
 }
 
@@ -373,10 +383,65 @@ function noticeRows(item: Item & {text: string}, width: number, anchor: number):
 }
 
 type ActiveModel = NonNullable<Snapshot['state']>['model'];
+type ModelNames = ReadonlyMap<string, string>;
 
-function replyCaption(reply: ReplyDetails, width: number, model?: ActiveModel): string {
-  const name = reply.model && reply.model !== 'unknown' ? oneLine(reply.model) : '';
-  const display = model && model.id === reply.model && model.provider === reply.provider ? modelName(model) : name;
+function resolveModelLabel(
+  provider: string | undefined,
+  id: string,
+  explicitName?: string,
+  activeModel?: ActiveModel,
+  modelNames?: ModelNames,
+): string {
+  if (explicitName) return explicitName;
+  if (activeModel && activeModel.id === id && (!provider || activeModel.provider === provider)) {
+    return modelName(activeModel);
+  }
+  if (modelNames) {
+    const found = (provider ? modelNames.get(provider + '/' + id) : undefined) ?? modelNames.get(id);
+    if (found) return found;
+  }
+  return oneLine(id);
+}
+
+function clipTransition(left: string, right: string, maxWidth: number): string {
+  const arrow = ' → ';
+  const full = left + arrow + right;
+  if (widthOf(full) <= maxWidth) return full;
+  if (maxWidth <= 6) return clip(full, maxWidth);
+  const budget = maxWidth - 3;
+  const rightW = widthOf(right);
+  const leftW = widthOf(left);
+  const minRight = Math.min(rightW, Math.ceil(budget / 2));
+  const leftBudget = Math.max(3, Math.min(leftW, budget - minRight));
+  const rightBudget = Math.max(3, budget - leftBudget);
+  return clip(left, leftBudget) + arrow + clip(right, rightBudget);
+}
+
+function formatModelTransition(
+  from: ModelState,
+  to: ModelState,
+  width: number,
+  activeModel?: ActiveModel,
+  modelNames?: ModelNames,
+): string {
+  const fromName = resolveModelLabel(from.provider, from.id, from.name, activeModel, modelNames);
+  const toName = resolveModelLabel(to.provider, to.id, to.name, activeModel, modelNames);
+  const sameId = (from.provider ?? '') === (to.provider ?? '') && from.id === to.id;
+  const levelPart = (level?: string) => {
+    if (!level || level === 'off') return sameId ? thinkingName('off') : '';
+    return thinkingName(level);
+  };
+  const fromLevel = levelPart(from.level);
+  const toLevel = levelPart(to.level);
+  const left = fromLevel ? `${fromName} ${fromLevel}` : fromName;
+  const right = toLevel ? `${toName} ${toLevel}` : toName;
+  return clipTransition(left, right, Math.max(6, width - 6));
+}
+
+function replyCaption(reply: ReplyDetails, width: number, model?: ActiveModel, modelNames?: ModelNames): string {
+  const display = reply.model && reply.model !== 'unknown'
+    ? resolveModelLabel(reply.provider, reply.model, undefined, model, modelNames)
+    : '';
   const ms = reply.durationMs ?? 0;
   const duration = ms > 0 ? formatDuration(ms) : '';
   const rate = duration && reply.output != null && reply.output >= 0 ? reply.output * 1000 / ms : NaN;
@@ -443,19 +508,23 @@ function stepSummary(steps: Step[], id: string, open: boolean, spinner: string):
   };
 }
 
-function modelChanges(items: Item[], width: number, model?: ActiveModel) {
+function modelChanges(items: Item[], width: number, model?: ActiveModel, modelNames?: ModelNames) {
   const changes = new Map<number, string>();
   let last = '', previousName = '', start = -1;
   for (const [index, item] of items.entries()) {
+    if (item.kind === 'model') {
+      last = (item.to.provider ?? '') + '/' + item.to.id;
+      previousName = resolveModelLabel(item.to.provider, item.to.id, item.to.name, model, modelNames);
+      start = -1;
+      continue;
+    }
     if (item.kind === 'user') start = index;
     if (item.kind !== 'assistant' || !item.reply?.model || item.reply.model === 'unknown') continue;
     const {provider, model: current} = item.reply;
-    const key = provider + '/' + current;
-    const name = model?.id === current && provider === model.provider ? modelName(model) : current;
+    const key = (provider ?? '') + '/' + current;
+    const name = resolveModelLabel(provider, current, undefined, model, modelNames);
     if (last && key !== last) {
-      const label = clip(previousName + '  →  ' + name, width - 8);
-      const rule = '─'.repeat(Math.max(1, Math.floor((width - widthOf(label) - 4) / 2)));
-      changes.set(start < 0 ? index : start, rule + '  ' + label + '  ' + rule);
+      changes.set(start < 0 ? index : start, clipTransition(previousName, name, Math.max(6, width - 6)));
     }
     last = key;
     previousName = name;
@@ -464,21 +533,42 @@ function modelChanges(items: Item[], width: number, model?: ActiveModel) {
   return changes;
 }
 
+function forkInsertIndex(items: Item[], forkOrigin?: ForkOrigin): number | undefined {
+  if (!forkOrigin) return undefined;
+  if (!items.length) return 0;
+  if (forkOrigin.at !== undefined) {
+    const firstNew = items.findIndex(item =>
+      (item.kind === 'user' && (item.id === 'pending-prompt' || (item.timestamp !== undefined && item.timestamp >= forkOrigin.at!)))
+      || (item.kind === 'model' && item.timestamp !== undefined && item.timestamp >= forkOrigin.at!),
+    );
+    if (firstNew >= 0) return firstNew;
+  }
+  return items.length;
+}
+
 // Keep one laid-out prefix per chat. Final replies need a full pass because
 // a model change can insert a separator before the preceding user prompt.
 export function createChatLayout() {
   let cache: {
     items: Item[]; rows: ChatRow[]; width: number; expanded: ReadonlySet<string>;
-    focused?: string; model?: ActiveModel; palette: typeof color;
+    focused?: string; model?: ActiveModel; forkOrigin?: ForkOrigin; modelNames?: ModelNames; palette: typeof color;
   } | undefined;
-  return (items: Item[], width: number, expanded: ReadonlySet<string>, focused?: string, model?: ActiveModel) => {
+  return (
+    items: Item[],
+    width: number,
+    expanded: ReadonlySet<string>,
+    focused?: string,
+    model?: ActiveModel,
+    forkOrigin?: ForkOrigin,
+    modelNames?: ModelNames,
+  ) => {
     const tail = items.at(-1);
     const liveAnswer = tail?.kind === 'assistant' && tail.id === 'stream' && !tail.reply;
     const liveThinking = tail?.kind === 'thinking' && tail.id === 'stream-thinking';
     const liveTool = tail?.kind === 'tool' && (tail.status === 'waiting' || tail.status === 'running');
     if (!liveAnswer && !liveThinking && !liveTool) {
       cache = undefined;
-      return chatRows(items, width, expanded, focused, model);
+      return chatRows(items, width, expanded, focused, model, 0, forkOrigin, modelNames);
     }
     let anchor = items.length - 1;
     // A snapshot may recreate the thinking item with every text delta.
@@ -486,14 +576,18 @@ export function createChatLayout() {
     if (isStep(tail) || items[anchor - 1]?.id === 'stream-thinking') {
       while (anchor > 0 && isStep(items[anchor - 1])) anchor--;
     }
+    const forkIndex = forkInsertIndex(items, forkOrigin);
+    const prefixFork = forkIndex !== undefined && forkIndex <= anchor ? forkOrigin : undefined;
+    const liveFork = forkIndex !== undefined && forkIndex > anchor ? forkOrigin : undefined;
     if (!cache || cache.width !== width || cache.palette !== color || cache.model !== model
-      || cache.expanded !== expanded || cache.focused !== focused || cache.items.length !== anchor
-      || !cache.items.every((item, i) => item === items[i])) {
+      || cache.forkOrigin !== prefixFork || cache.modelNames !== modelNames
+      || cache.expanded !== expanded || cache.focused !== focused
+      || cache.items.length !== anchor || !cache.items.every((item, i) => item === items[i])) {
       const prefix = items.slice(0, anchor);
-      cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0),
-        width, expanded, focused, model, palette: color};
+      cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0, prefixFork, modelNames),
+        width, expanded, focused, model, forkOrigin: prefixFork, modelNames, palette: color};
     }
-    const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor);
+    const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor, liveFork, modelNames);
     return cache.rows.concat(live);
   };
 }
@@ -505,8 +599,10 @@ export function chatRows(
   focused?: string,
   model?: ActiveModel,
   spinnerIndex = 0,
+  forkOrigin?: ForkOrigin,
+  modelNames?: ModelNames,
 ): ChatRow[] {
-  return chatRowsAt(items, width, expanded, focused, model, spinnerIndex, 0);
+  return chatRowsAt(items, width, expanded, focused, model, spinnerIndex, 0, forkOrigin, modelNames);
 }
 
 function chatRowsAt(
@@ -517,12 +613,18 @@ function chatRowsAt(
   model: ActiveModel | undefined,
   spinnerIndex: number,
   anchorOffset: number,
+  forkOrigin?: ForkOrigin,
+  modelNames?: ModelNames,
 ): ChatRow[] {
   const rows: ChatRow[] = [];
   const spinner = SPINNER_FRAMES[spinnerIndex % SPINNER_FRAMES.length]!;
   let endOfGroup = 0;
   let turn = -1;
-  const changes = modelChanges(items, width, model);
+  const changes = modelChanges(items, width, model, modelNames);
+  const forkIndex = forkInsertIndex(items, forkOrigin);
+  const pushForkBanner = () => {
+    rows.push(FORK_BANNER_ROW, BLANK_ROW);
+  };
   const pushCached = (lines: ChatRow[]) => {
     if (!focused) {
       for (const line of lines) rows.push(line);
@@ -535,8 +637,9 @@ function chatRowsAt(
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     const anchor = i + anchorOffset;
+    if (forkIndex === i) pushForkBanner();
     const change = changes.get(i);
-    if (change) rows.push({text: change, tone: color.muted, skipSelection: true, continued: false}, BLANK_ROW);
+    if (change) rows.push({text: change, divider: true, skipSelection: true, continued: false}, BLANK_ROW);
     if (i >= endOfGroup && isStep(item)) {
       endOfGroup = i + 1;
       while (isStep(items[endOfGroup])) endOfGroup++;
@@ -562,7 +665,7 @@ function chatRowsAt(
         pushCached(assistantRows(item, width, expanded, anchor));
         if (item.reply) {
           if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
-          rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model));
+          rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model, modelNames));
         }
         break;
       case 'tool':
@@ -574,11 +677,21 @@ function chatRowsAt(
       case 'notice':
         pushCached(noticeRows(item, width, anchor));
         break;
+      case 'model':
+        rows.push({
+          text: formatModelTransition(item.from, item.to, width, model, modelNames),
+          divider: true,
+          skipSelection: true,
+          continued: false,
+          anchor,
+        });
+        break;
     }
     if (i + 1 < endOfGroup) continue;
     const last = rows.at(-1);
     if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push(BLANK_ROW);
   }
+  if (forkIndex === items.length) pushForkBanner();
   return rows;
 }
 
@@ -595,6 +708,42 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   const highlighted = highlight && <Text color={row.tone ?? color.text} bold={row.bold} italic={row.italic}>
     {highlight.before}<Text color={color.canvas} backgroundColor={color.brand}>{highlight.selected}</Text>{highlight.after}
   </Text>;
+  if (row.divider) {
+    const label = clip(row.text, Math.max(1, width - 6));
+    const labelWidth = widthOf(label);
+    if (width < labelWidth + 6) {
+      return <Row width={width}>
+        <Text color={color.muted}>{clip(row.text, width)}</Text>
+      </Row>;
+    }
+    const rem = width - labelWidth - 4;
+    const left = Math.floor(rem / 2);
+    const right = rem - left;
+    return <Row width={width}>
+      <Text color={color.border}>{'─'.repeat(left) + '  '}</Text>
+      <Text color={color.muted}>{label}</Text>
+      <Text color={color.border}>{'  ' + '─'.repeat(right)}</Text>
+    </Row>;
+  }
+  if (row.forkBanner) {
+    const label = '从对话分叉';
+    const centerWidth = widthOf(label);
+    if (width < centerWidth + 6) {
+      return <HitBox width={width} height={1} onPress={onInfo} aria-role="button" aria-label={label}>
+        <Text color={color.muted}>{clip(label, width)}</Text>
+      </HitBox>;
+    }
+    const rem = width - centerWidth - 4;
+    const left = Math.floor(rem / 2);
+    const right = rem - left;
+    return <Row width={width}>
+      <Text color={color.border}>{'─'.repeat(left) + '  '}</Text>
+      <HitBox width={centerWidth} height={1} flexShrink={0} onPress={onInfo} aria-role="button" aria-label={label}>
+        <Text color={color.muted}>{label}</Text>
+      </HitBox>
+      <Text color={color.border}>{'  ' + '─'.repeat(right)}</Text>
+    </Row>;
+  }
   if (row.bubble) {
     if (row.bubble.edge) return <HitBox width={width} height={1} backgroundColor={color.bubble}
       onPress={onInfo} aria-role="button" aria-label="消息操作"/>;

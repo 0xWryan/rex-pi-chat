@@ -1,6 +1,6 @@
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
+import {mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 
@@ -9,6 +9,37 @@ import {contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type PiMessage = Data<'get_messages'>['messages'][number];
 export type Session = {id: string; path: string; title: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; preview?: string};
+export type ForkOrigin = {parent: string; at?: number};
+
+export async function readSessionOrigin(file?: string): Promise<ForkOrigin | undefined> {
+  if (!file) return undefined;
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(file, 'r');
+    const buf = Buffer.allocUnsafe(4096);
+    const {bytesRead} = await handle.read(buf, 0, buf.length, 0);
+    if (!bytesRead) return undefined;
+    const chunk = buf.toString('utf8', 0, bytesRead);
+    const nl = chunk.indexOf('\n');
+    const firstLine = (nl >= 0 ? chunk.slice(0, nl) : chunk).trim();
+    if (!firstLine) return undefined;
+    const header: unknown = JSON.parse(firstLine);
+    if (!header || typeof header !== 'object' || Array.isArray(header)) return undefined;
+    const record = header as Record<string, unknown>;
+    if (record.type !== 'session' || typeof record.parentSession !== 'string') return undefined;
+    const parentRaw = record.parentSession.trim();
+    if (!parentRaw) return undefined;
+    const parsedAt = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN;
+    return {
+      parent: resolve(dirname(file), parentRaw),
+      ...(Number.isFinite(parsedAt) ? {at: parsedAt} : {}),
+    };
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
 
 function expandHome(path: string): string {
   if (path === '~') return homedir();
@@ -157,18 +188,54 @@ export function activeMessages(history: Data<'get_entries'>): PiMessage[] {
   return messages;
 }
 
+const FAST_ID = /"id"\s*:\s*"([^"\\]+)"/;
+const FAST_PARENT = /"parentId"\s*:\s*(null|"([^"\\]+)")/;
+const FAST_ROLE = /^"message"\s*:\s*\{\s*"role"\s*:\s*"(assistant|toolResult)"/;
+
+function parseMetaLine(line: string, isLast: boolean): Record<string, unknown> | undefined {
+  // Skip full JSON.parse on large completed assistant/toolResult lines when listing session metadata.
+  if (!isLast && line.length > 512 && line.endsWith('}')) {
+    const msgIdx = line.indexOf('"message"');
+    if (msgIdx > 0) {
+      const head = line.slice(0, msgIdx);
+      if (!head.includes('}') && /"type"\s*:\s*"message"/.test(head)) {
+        const roleMatch = FAST_ROLE.exec(line.slice(msgIdx, msgIdx + 96));
+        if (roleMatch) {
+          const idMatch = FAST_ID.exec(head);
+          const parentMatch = FAST_PARENT.exec(head);
+          if (idMatch && (parentMatch || !line.includes('"parentId"'))) {
+            const record: Record<string, unknown> = {
+              type: 'message', id: idMatch[1],
+              ...(parentMatch ? {parentId: parentMatch[1] === 'null' ? null : parentMatch[2]} : {}),
+              message: {role: roleMatch[1]},
+            };
+            return record;
+          }
+        }
+      }
+    }
+  }
+  try {
+    const record: unknown = JSON.parse(line);
+    if (record && typeof record === 'object' && !Array.isArray(record)) {
+      return record as Record<string, unknown>;
+    }
+  } catch {
+    // The last entry can be incomplete while Pi is appending to it.
+  }
+  return undefined;
+}
+
 function records(source: string): Array<Record<string, unknown>> {
   const entries: Array<Record<string, unknown>> = [];
-  for (const line of source.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const record: unknown = JSON.parse(line);
-      if (record && typeof record === 'object' && !Array.isArray(record)) {
-        entries.push(record as Record<string, unknown>);
-      }
-    } catch {
-      // The last entry can be incomplete while Pi is appending to it.
-    }
+  const rawLines = source.split('\n');
+  let lastNonEmpty = rawLines.length - 1;
+  while (lastNonEmpty >= 0 && !rawLines[lastNonEmpty]!.trim()) lastNonEmpty--;
+  for (let i = 0; i <= lastNonEmpty; i++) {
+    const line = rawLines[i]!.trim();
+    if (!line) continue;
+    const record = parseMetaLine(line, i === lastNonEmpty);
+    if (record) entries.push(record);
   }
   return entries;
 }
@@ -201,13 +268,12 @@ export async function searchHistory(sessions: Session[], query: string, signal: 
   const needle = query.trim().toLowerCase();
   if (!needle) return hits;
   const canPrefilter = !/["\\\n\r\t]/.test(needle);
-  for (const session of sessions) {
-    if (signal.aborted) break;
-    if (!session.path) continue;
+  await mapLimit(sessions, 6, async session => {
+    if (signal.aborted || !session.path) return;
     const source = await readFile(session.path, {encoding: 'utf8', signal}).catch(() => '');
-    if (!source || signal.aborted) continue;
+    if (!source || signal.aborted) return;
     for (const line of source.split('\n')) {
-      if (signal.aborted) break;
+      if (signal.aborted) return;
       if (!line || !line.includes('"message"')) continue;
       if (canPrefilter && !line.includes('\\u') && !line.toLowerCase().includes(needle)) continue;
       let entry: Record<string, unknown>;
@@ -223,10 +289,10 @@ export async function searchHistory(sessions: Session[], query: string, signal: 
       const text = msg.role === 'user' ? userText(msg.content) : msg.role === 'assistant' ? contentText(msg.content) : '';
       if (text.toLowerCase().includes(needle)) {
         hits.add(session.id);
-        break;
+        return;
       }
     }
-  }
+  });
   return hits;
 }
 

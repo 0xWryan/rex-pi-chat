@@ -5,9 +5,9 @@ import type {
 import {attachmentPayload, recoverPrompt, type Attachment} from './attachments.js';
 import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus} from './git.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
-import {activeEntries, activeMessages, archiveSession, listSessions, pinSession, type Session} from './sessions.js';
-import {cleanText, contentText, errorText, oneLine, userText} from './text.js';
-import {Transcript, type Item} from './transcript.js';
+import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, type ForkOrigin, type Session} from './sessions.js';
+import {cleanText, contentText, errorText, modelName, oneLine, userText} from './text.js';
+import {sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
 type ActiveWork = 'prompt' | 'bash' | 'compact';
@@ -19,6 +19,8 @@ export type SlashCommand = Data<'get_commands'>['commands'][number];
 export type Snapshot = {
   phase: Phase; activity: string; notice?: {text: string; error: boolean};
   state?: RpcSessionState; stats?: Data<'get_session_stats'>;
+  forkOrigin?: ForkOrigin;
+  modelNames: ReadonlyMap<string, string>;
   items: Item[]; sessions: Session[]; commands: SlashCommand[];
   branch?: GitHead; git?: GitStatus;
   dialog?: Dialog; draft?: DraftUpdate; title?: string; pending?: string;
@@ -30,7 +32,7 @@ const MAX_BASH_STREAM_CHARS = 262_144;
 
 export class Chat {
   private value: Snapshot = {
-    phase: 'connecting', activity: '正在连接 Pi…', items: [], sessions: [], commands: [], queuedCount: 0,
+    phase: 'connecting', activity: '正在连接 Pi…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0,
   };
   private readonly listeners = new Set<() => void>();
   private readonly transcript = new Transcript();
@@ -38,6 +40,8 @@ export class Chat {
   private readonly dialogs: Dialog[] = [];
   private readonly dialogTimers = new Map<string, NodeJS.Timeout>();
   private readonly statuses = new Map<string, string>();
+  private readonly modelCatalog = new Map<string, string>();
+  private modelsLoaded = false;
   private version = 0;
   private sessionRead = 0;
   private branchChange = 0;
@@ -476,8 +480,11 @@ export class Chat {
     }
   }
 
-  models(): Promise<Data<'get_available_models'>['models']> {
-    return this.rpc.call({type: 'get_available_models'}).then(result => result.models);
+  async models(): Promise<Data<'get_available_models'>['models']> {
+    const list = (await this.rpc.call({type: 'get_available_models'})).models;
+    this.modelsLoaded = true;
+    if (this.registerModels(list)) this.set({modelNames: new Map(this.modelCatalog)});
+    return list;
   }
 
   levels(): Promise<Data<'get_available_thinking_levels'>['levels']> {
@@ -612,22 +619,37 @@ export class Chat {
   private async loadHistory(): Promise<void> {
     const epoch = ++this.version;
     const state = await this.rpc.call({type: 'get_state'});
-    const [messages, stats, commands] = await Promise.all([
-      this.rpc.call({type: 'get_entries'}).then(activeMessages)
-        .catch(() => this.rpc.call({type: 'get_messages'}).then(data => data.messages)),
+    const [history, stats, commands, forkOrigin, availableModels] = await Promise.all([
+      this.rpc.call({type: 'get_entries'}).then(data => ({entries: activeEntries(data)}))
+        .catch(() => this.rpc.call({type: 'get_messages'}).then(data => ({messages: data.messages}))),
       this.rpc.call({type: 'get_session_stats'}).catch(() => undefined),
       this.rpc.call({type: 'get_commands'}).then(res => res.commands).catch(() => this.value.commands),
+      readSessionOrigin(state.sessionFile),
+      this.modelsLoaded
+        ? Promise.resolve(undefined)
+        : this.rpc.call({type: 'get_available_models'}).then(res => res?.models).catch(() => undefined),
     ]);
     if (epoch !== this.version || this.disposed || this.snapshot().phase === 'offline') return;
+    if (Array.isArray(availableModels)) {
+      this.modelsLoaded = true;
+      this.registerModels(availableModels);
+    }
+    const catalogChanged = this.registerModel(state.model) || Array.isArray(availableModels);
     this.cancelFlush();
     this.workEpoch++;
     this.stateRefreshEpoch++;
     this.activeWork = state.isStreaming ? 'prompt' : undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
-    this.transcript.reset(messages);
+    if ('entries' in history) {
+      this.transcript.resetEntries(history.entries, (provider, id) => this.resolveModelName(provider, id));
+    } else {
+      this.transcript.reset(history.messages);
+    }
     this.set({
-      state, stats, commands, items: this.transcript.snapshot(),
+      state, stats, commands, forkOrigin,
+      ...(catalogChanged ? {modelNames: new Map(this.modelCatalog)} : {}),
+      items: this.transcript.snapshot(),
       pending: undefined,
       queue: undefined,
       queuedCount: state.pendingMessageCount ?? 0,
@@ -647,14 +669,24 @@ export class Chat {
       this.rpc.call({type: 'get_session_stats'}).catch(() => undefined),
     ]);
     if (epoch !== this.version || this.disposed || this.value.phase === 'offline') return;
-    const previousFile = this.value.state?.sessionFile;
-    const previousId = this.value.state?.sessionId;
+    const previousState = this.value.state;
+    const previousFile = previousState?.sessionFile;
+    const previousId = previousState?.sessionId;
     const staleState = refreshEpoch !== this.stateRefreshEpoch;
     const patch: Partial<Snapshot> = {};
     if (stats !== undefined) patch.stats = stats;
     if (!staleState && state !== undefined) {
+      if (this.registerModel(state.model)) patch.modelNames = new Map(this.modelCatalog);
       patch.state = state;
       patch.queuedCount = state.pendingMessageCount ?? this.value.queuedCount;
+      const sameSession = state.sessionFile === previousFile && (!previousId || state.sessionId === previousId);
+      if (sameSession) {
+        const prev = this.modelStateOf(previousState);
+        const next = this.modelStateOf(state);
+        if (prev && next && !sameModelState(prev, next) && this.transcript.modelChange(prev, next, Date.now())) {
+          patch.items = this.transcript.snapshot();
+        }
+      }
     }
     if (Object.keys(patch).length) this.set(patch);
     if (!staleState && state && (state.sessionFile !== previousFile || (previousId && state.sessionId !== previousId))) {
@@ -780,10 +812,18 @@ export class Chat {
         if (this.value.state) this.set({state: {...this.value.state, sessionName: event.name}});
         void this.refreshSessions();
         return;
-      case 'thinking_level_changed':
+      case 'thinking_level_changed': {
         this.stateRefreshEpoch++;
-        if (this.value.state) this.set({state: {...this.value.state, thinkingLevel: event.level}});
+        const previousState = this.value.state;
+        if (previousState) {
+          const nextState = {...previousState, thinkingLevel: event.level};
+          const prev = this.modelStateOf(previousState);
+          const next = this.modelStateOf(nextState);
+          const changed = prev && next && !sameModelState(prev, next) && this.transcript.modelChange(prev, next, Date.now());
+          this.set({state: nextState, ...(changed ? {items: this.transcript.snapshot()} : {})});
+        }
         return;
+      }
       case 'extension_ui_request':
         this.extension(event);
         return;
@@ -927,6 +967,47 @@ export class Chat {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     this.pendingActivity = undefined;
+  }
+
+  private registerModel(model?: {provider?: string; id: string; name?: string}): boolean {
+    if (!model || !model.id || model.id === 'unknown') return false;
+    const label = modelName(model);
+    let changed = false;
+    if (model.provider) {
+      const key = model.provider + '/' + model.id;
+      if (this.modelCatalog.get(key) !== label) {
+        this.modelCatalog.set(key, label);
+        changed = true;
+      }
+    }
+    if (!this.modelCatalog.has(model.id)) {
+      this.modelCatalog.set(model.id, label);
+      changed = true;
+    }
+    return changed;
+  }
+
+  private registerModels(list: ReadonlyArray<{provider?: string; id: string; name?: string}>): boolean {
+    let changed = false;
+    for (const model of list) {
+      if (this.registerModel(model)) changed = true;
+    }
+    return changed;
+  }
+
+  private resolveModelName(provider: string | undefined, id: string): string | undefined {
+    return (provider ? this.modelCatalog.get(provider + '/' + id) : undefined) ?? this.modelCatalog.get(id);
+  }
+
+  private modelStateOf(state?: RpcSessionState): ModelState | undefined {
+    const model = state?.model;
+    if (!model || !model.id || model.id === 'unknown') return undefined;
+    return {
+      provider: model.provider,
+      id: model.id,
+      name: modelName(model),
+      level: state?.thinkingLevel,
+    };
   }
 
   private statusLine(): string {

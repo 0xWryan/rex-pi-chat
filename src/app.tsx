@@ -132,6 +132,49 @@ function footerMetrics(width: number, ctxGauge?: ReturnType<typeof contextGauge>
   return {usage, workspaceWidth};
 }
 
+const StatusBar = memo(function StatusBar({
+  width, hidden, find, findRow, matchCount, matchIndex,
+  toast, statusIsLiveActivity, activity, startedAt, animating,
+  statusText, statusTone, queueBadge, showLatest, showStop,
+  onCloseFind, onInsertQuote, onQueue, onLatest, onStop, theme,
+}: {
+  width: number; hidden: boolean;
+  find: boolean; findRow?: string; matchCount: number; matchIndex: number;
+  toast?: Feedback;
+  statusIsLiveActivity: boolean; activity: string; startedAt?: number; animating: boolean;
+  statusText: string; statusTone: string;
+  queueBadge: string; showLatest: boolean; showStop: boolean;
+  theme: typeof color;
+  onCloseFind: () => void;
+  onInsertQuote: (text: string) => void;
+  onQueue: () => void;
+  onLatest: () => void;
+  onStop: () => void;
+}) {
+  if (hidden) return <Row width={width} padding={2}/>;
+  if (find) {
+    return <Row width={width} padding={2}>
+      <Between left={<Text color={color.text}>⌕ {findRow || '查找会话内容'}</Text>}
+        right={<Box><Text color={color.muted}>{matchCount ? (matchIndex % matchCount + 1) + '/' + matchCount : '0/0'}</Text>
+          <Action label="×" ariaLabel="关闭查找" onPress={onCloseFind}/></Box>}/>
+    </Row>;
+  }
+  const rightStatusWidth = (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
+  const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
+  return <Row width={width} padding={2}>
+    <Between
+      left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
+        : statusIsLiveActivity
+        ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} animating={animating}/>
+        : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
+      right={<Box columnGap={1}>
+        {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue}/>}
+        {showLatest && <Action label="↓ 最新" padding={0} onPress={onLatest} tone={color.accent}/>}
+        {showStop && <Action label="Esc Stop" padding={0} onPress={onStop} tone={color.secondary}/>}
+      </Box>}/>
+  </Row>;
+});
+
 const FooterBar = memo(function FooterBar({
   width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace,
   onToggleSidebar, onBranch, onProject, onContext, onActions,
@@ -279,14 +322,15 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
   const [layoutChat] = useState(createChatLayout);
   const content = useMemo(
-    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel),
-    [layoutChat, items, layout.lane, visibleExpanded, activeModel, palette],
+    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel, state.forkOrigin, state.modelNames),
+    [layoutChat, items, layout.lane, visibleExpanded, activeModel, state.forkOrigin, state.modelNames, palette],
   );
 
+  const findQuery = find?.text.trim() ?? '';
   const findWidth = Math.max(6, layout.lane - 22);
   const findView = useMemo(() => find ? editorView(find, findWidth, 1) : undefined, [find, findWidth]);
-  const matches = useMemo(() => find && items.length ? findMatches(content, layout.lane - 4, find.text) : [],
-    [find, content, layout.lane, items.length]);
+  const matches = useMemo(() => findQuery && items.length ? findMatches(content, layout.lane - 4, findQuery) : [],
+    [findQuery, content, layout.lane, items.length]);
   const currentMatch = matches.length ? matches[matchIndex % matches.length] : undefined;
   const bottom = Math.max(0, content.length - layout.chatRows);
   const scrollState = useRef({sessionId, content, top: 0, width: layout.lane});
@@ -1481,6 +1525,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onManage: manageAttachments,
     onContext: () => openMenu('context'),
     onStop: stop,
+    onCloseFind: () => setFind(undefined),
+    onQueue: () => openMenu('queue'),
+    onLatest: () => setOffset(undefined),
     onSearchSessions: () => openMenu('sessions'),
     onChangelog: () => openMenu('changelog'),
     onQuit: () => exit(),
@@ -1517,6 +1564,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onManage: () => callbacksRef.current.onManage(),
     onContext: () => callbacksRef.current.onContext(),
     onStop: () => callbacksRef.current.onStop(),
+    onCloseFind: () => callbacksRef.current.onCloseFind(),
+    onQueue: () => callbacksRef.current.onQueue(),
+    onLatest: () => callbacksRef.current.onLatest(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
     onChangelog: () => callbacksRef.current.onChangelog(),
     onQuit: () => callbacksRef.current.onQuit(),
@@ -1548,7 +1598,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const switching = state.phase === 'switching';
   const offline = state.phase === 'offline';
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
-  const statusIsLiveActivity = (busy || switching) && !nativeSelect && !inputWarning && state.activity;
+  const statusIsLiveActivity = Boolean((busy || switching) && !nativeSelect && !inputWarning && state.activity);
   const statusText = offline ? 'Pi 已断开 · Ctrl+Q 退出'
     : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
     : inputWarning || (ready ? state.activity : '');
@@ -1556,23 +1606,6 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
-  const rightStatusWidth = (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
-  const statusWidth = Math.max(1, w - 4 - rightStatusWidth);
-
-  const statusContent = find && findView
-    ? <Between left={<Text color={color.text}>⌕ {findView.rows[0] || '查找会话内容'}</Text>}
-      right={<Box><Text color={color.muted}>{matches.length ? (matchIndex % matches.length + 1) + '/' + matches.length : '0/0'}</Text>
-        <Action label="×" ariaLabel="关闭查找" onPress={() => setFind(undefined)}/></Box>}/>
-    : <Between
-      left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={ui.insertQuote} theme={palette}/>
-        : statusIsLiveActivity
-        ? <ActivityLine text={state.activity} width={statusWidth} tone={statusTone} startedAt={state.turnStartedAt} animating={animating}/>
-        : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
-      right={<Box columnGap={1}>
-        {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={() => openMenu('queue')}/>}
-        {showLatest && <Action label="↓ 最新" padding={0} onPress={() => setOffset(undefined)} tone={color.accent}/>}
-        {showStop && <Action label="Esc Stop" padding={0} onPress={ui.onStop} tone={color.secondary}/>}
-      </Box>}/>;
 
   function retry(turn: number) {
     if (!guardReady('重试')) return;
@@ -1624,6 +1657,16 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         }
         return showOptions('message', options);
       }
+      if (row.forkBanner && state.forkOrigin) {
+        const parentPath = state.forkOrigin.parent;
+        const parentSession = sessions.find(s => s.path === parentPath);
+        const options: Choice[] = [{
+          label: parentSession?.title || basename(parentPath),
+          detail: '原会话',
+          action: () => { if (guardReady('切换会话')) void chat.switchSession(parentPath); },
+        }];
+        return showOptions('related', options);
+      }
       if (row.code) {
         setCodeOffset(0);
         const subtitle = (row.code.language || 'text') + ' · ' + row.code.lines + ' 行';
@@ -1646,7 +1689,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   // Keep a clear gutter around dialogs. Never paint message styles or graphics under them.
   const dialogBottom = modal ? modal.y + modal.height : 0;
   const hideComposer = dialogBottom > layout.formY;
-  const showWelcome = layout.chatRows >= 4 && !items.length && !value.text && !files.length
+  const showWelcome = layout.chatRows >= 4 && !items.length && !state.forkOrigin && !value.text && !files.length
     && !panel && !slashOpen && !find && !busy && !switching;
   const bottomPad = height - 1 - layout.footerY;
   const selectionSpan = highlight ?? currentMatch;
@@ -1673,7 +1716,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
             onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
             onChangelog={ui.onChangelog} onQuit={ui.onQuit}/>
-          <Row width={w} padding={2}>{modal ? null : statusContent}</Row>
+          <StatusBar width={w} hidden={Boolean(modal)} find={Boolean(find && findView)} findRow={findView?.rows[0]}
+            matchCount={matches.length} matchIndex={matchIndex}
+            toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={state.activity}
+            startedAt={state.turnStartedAt} animating={animating}
+            statusText={statusText} statusTone={statusTone}
+            queueBadge={queueBadge} showLatest={showLatest} showStop={showStop} theme={palette}
+            onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onQueue={ui.onQueue}
+            onLatest={ui.onLatest} onStop={ui.onStop}/>
           {hideComposer
             ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
             : <Composer layout={layout} value={value.text} view={editor}

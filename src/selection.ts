@@ -70,16 +70,21 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
     haystack = '';
     cells.length = 0;
   }
+  const isSearchable = (row?: ChatRow) => Boolean(row && row.text && !row.copy && !row.code && !row.skipSelection && !row.errorAction);
   rows.forEach((row, y) => {
-    if (row.anchor !== anchor || row.continued === false || !row.text || row.copy || row.code || row.skipSelection || row.errorAction) {
+    if (row.anchor !== anchor || row.continued === false || !isSearchable(row)) {
       flush();
       anchor = row.anchor;
     }
-    if (!row.text || row.copy || row.code || row.skipSelection || row.errorAction) return;
+    if (!isSearchable(row)) return;
     const {prefix, budget, shift} = rowDisplayGeometry(row, width);
     const body = row.codeLine !== undefined
       ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
       : cleanText(clip(row.text, budget)).slice(shift).replace(/\u00a0/g, ' ');
+    // Skip grapheme segmentation on standalone single-row paragraphs that cannot match.
+    const next = rows[y + 1];
+    const standalone = !haystack && (!isSearchable(next) || next?.anchor !== anchor || next?.continued === false);
+    if (standalone && !body.toLowerCase().includes(needle)) return;
     let x = prefix + shift;
     if (row.joiner && haystack) {
       haystack += row.joiner;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -16,11 +16,12 @@ import {renderMarkdown} from '../dist/markdown.js';
 import {CHANGELOG, DialogPanel, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
 import pkg from '../package.json' with {type: 'json'};
 import {LAYER, Pointer} from '../dist/pointer.js';
-import {findMatches, lineSelection, range} from '../dist/selection.js';
-import {readLocal} from '../dist/sessions.js';
+import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
+import {listSessions, readLocal, readSessionOrigin, searchHistory} from '../dist/sessions.js';
 import {ActivityLine, Spinner} from '../dist/spinner.js';
-import {cleanText, widthOf} from '../dist/text.js';
+import {cleanText, clip, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
+import {Transcript} from '../dist/transcript.js';
 import {writeLocalAsync} from '../dist/use-drafts.js';
 import {chatRows, createChatLayout, layoutFor, TranscriptRow} from '../dist/views.js';
 
@@ -403,4 +404,178 @@ test('chatRows preserves row references for memoization and streaming code block
   const c3 = r3.filter(r => r.codeLine !== undefined);
   assert.notStrictEqual(c2[0], c3[0]);
   assert.deepEqual(c3.map(r => cleanText(r.text)), c2.map(r => cleanText(r.text)));
+});
+
+test('listSessions fast metadata parser handles large toolResult/assistant lines, branches and parallel searchHistory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-sess-fast-'));
+  const oldDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = root;
+  t.after(async () => {
+    if (oldDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldDir;
+    await rm(root, {recursive: true, force: true});
+  });
+
+  const rawCwd = join(root, 'repo');
+  await mkdir(rawCwd, {recursive: true});
+  const cwd = await realpath(rawCwd);
+  const slug = cwd.replace(/^[/\\]+/, '').replace(/[/\\:]/g, '-');
+  const dir = join(root, 'sessions', '--' + slug + '--');
+  await mkdir(dir, {recursive: true});
+
+  const bigOutput = 'x'.repeat(4000);
+  const bigAssistant = 'answer '.repeat(600) + 'needle-hit';
+  const file = join(dir, 's1.jsonl');
+  await writeFile(file, [
+    JSON.stringify({type: 'session', id: 's-fast', cwd}),
+    JSON.stringify({type: 'message', id: 'e1', parentId: null, message: {role: 'user', content: '第一个问题'}}),
+    JSON.stringify({type: 'message', id: 'e2', parentId: 'e1', message: {role: 'assistant', content: bigAssistant}}),
+    JSON.stringify({type: 'message', id: 'e3', parentId: 'e2', message: {role: 'toolResult', content: bigOutput}}),
+    // Abandoned branch with large assistant payload must not be counted.
+    JSON.stringify({type: 'message', id: 'dead1', parentId: 'e1', message: {role: 'assistant', content: 'dead '.repeat(400)}}),
+    // Out-of-order JSON keys (id after message) must fall back to JSON.parse and stay on active branch.
+    `{"type":"message","message":{"role":"assistant","content":"${'y'.repeat(600)}"},"id":"e4","parentId":"e3"}`,
+    JSON.stringify({type: 'message', id: 'e5', parentId: 'e4', message: {role: 'user', content: '第二个问题'}}),
+  ].join('\n') + '\n');
+
+  const list = await listSessions(cwd);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].id, 's-fast');
+  assert.equal(list[0].title, '第一个问题');
+  assert.equal(list[0].preview, '第二个问题');
+  // Active branch has e1 (user), e2 (assistant), e4 (assistant), e5 (user) = 4 (excludes toolResult e3 & abandoned dead1).
+  assert.equal(list[0].messages, 4);
+
+  const hits = await searchHistory(list, 'needle-hit', new AbortController().signal);
+  assert.deepEqual([...hits], ['s-fast']);
+
+  // Verify cleanText / clip ASCII fast paths preserve exact semantics.
+  assert.equal(cleanText('hello world 123'), 'hello world 123');
+  assert.equal(cleanText('a\tb\r\nc\x1b[31md\x1b[0m'), 'a    b\ncd');
+  assert.equal(clip('abcdef', 6), 'abcdef');
+  assert.equal(clip('abcdef', 5), 'abcd…');
+  assert.equal(clip('abcdef', 1), '…');
+});
+
+test('forked sessions read parent origin and render a centered fork divider at the fork boundary', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pi-fork-banner-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const forkedFile = join(root, 'forked.jsonl');
+  const plainFile = join(root, 'plain.jsonl');
+  await writeFile(forkedFile, JSON.stringify({
+    type: 'session', id: 'child-1', timestamp: '2026-12-15T00:05:00.000Z',
+    cwd: root, parentSession: './parent.jsonl',
+  }) + '\n');
+  await writeFile(plainFile, JSON.stringify({
+    type: 'session', id: 'plain-1', timestamp: '2026-12-15T00:05:00.000Z', cwd: root,
+  }) + '\n');
+
+  const origin = await readSessionOrigin(forkedFile);
+  assert.deepEqual(origin, {parent: join(root, 'parent.jsonl'), at: Date.parse('2026-12-15T00:05:00.000Z')});
+  assert.equal(await readSessionOrigin(plainFile), undefined);
+  assert.equal(await readSessionOrigin(join(root, 'missing.jsonl')), undefined);
+
+  const inherited = [
+    {kind: 'user', id: 'u0', text: '旧问题', timestamp: origin.at - 60_000},
+    {kind: 'assistant', id: 'a0', text: '旧回答'},
+  ];
+  // Newly forked session with no post-fork messages yet places the divider at the bottom.
+  const atBottom = chatRows(inherited, 64, new Set(), undefined, undefined, 0, origin);
+  const bottomMid = atBottom.findIndex(r => r.forkBanner);
+  assert.ok(bottomMid > atBottom.findIndex(r => r.text.includes('旧回答')));
+  assert.equal(atBottom.filter(r => r.forkBanner).length, 1);
+
+  // Sending a pending prompt or reloading post-fork turns keeps the divider right before the first new turn.
+  const withNew = [
+    ...inherited,
+    {kind: 'user', id: 'u1', text: '新问题', timestamp: origin.at + 5_000},
+    {kind: 'assistant', id: 'stream', text: '流式回答'},
+  ];
+  const layout = createChatLayout();
+  const streamed = layout(withNew, 64, new Set(), undefined, undefined, origin);
+  const midIdx = streamed.findIndex(r => r.forkBanner);
+  const oldIdx = streamed.findIndex(r => r.text.includes('旧回答'));
+  const newIdx = streamed.findIndex(r => r.text.includes('新问题'));
+  assert.ok(midIdx > oldIdx && midIdx < newIdx);
+  assert.equal(streamed.filter(r => r.forkBanner).length, 1);
+
+  // Divider is skipped by selection and search, and renders aligned at both normal and narrow widths.
+  assert.deepEqual(findMatches(streamed, 64, '从对话分叉'), []);
+  assert.equal(selectedText(streamed, 64, range({x: 0, y: 0}, {x: 63, y: streamed.length - 1})).includes('从对话分叉'), false);
+
+  const bannerRow = streamed.find(r => r.forkBanner);
+  const rendered = cleanText(renderToString(createElement(TranscriptRow, {row: bannerRow, width: 64}), {columns: 64}));
+  assert.match(rendered, /^─+  从对话分叉  ─+$/);
+  assert.equal(widthOf(rendered), 64);
+
+  const renderedNarrow = cleanText(renderToString(createElement(TranscriptRow, {row: bannerRow, width: 14}), {columns: 14}));
+  assert.equal(renderedNarrow, '从对话分叉');
+});
+
+test('model and thinking switches render centered dividers immediately, collapse consecutive changes, and reload from session entries', () => {
+  const names = new Map([
+    ['google/deep-research', 'Deep Research Max Preview (Apr-21-2026)'],
+    ['deepseek/deepseek-flash', 'DeepSeek V4.1 Flash'],
+  ]);
+  const resolve = (provider, id) => names.get(provider + '/' + id);
+
+  const transcript = new Transcript();
+  // Pre-conversation model/level setup should never emit a leading divider.
+  transcript.resetEntries([
+    {type: 'model_change', id: 'm0', parentId: null, timestamp: '2026-12-15T00:00:00.000Z', provider: 'google', modelId: 'deep-research'},
+    {type: 'thinking_level_change', id: 't0', parentId: 'm0', timestamp: '2026-12-15T00:00:01.000Z', thinkingLevel: 'low'},
+    {type: 'message', id: 'u1', parentId: 't0', timestamp: '2026-12-15T00:01:00.000Z', message: {role: 'user', content: '第一问', timestamp: Date.parse('2026-12-15T00:01:00.000Z')}},
+    {type: 'message', id: 'a1', parentId: 'u1', timestamp: '2026-12-15T00:01:05.000Z', message: {role: 'assistant', content: [{type: 'text', text: '第一答'}], provider: 'google', model: 'deep-research', stopReason: 'stop'}},
+    // Consecutive model + thinking changes collapse into one divider.
+    {type: 'model_change', id: 'm1', parentId: 'a1', timestamp: '2026-12-15T00:02:00.000Z', provider: 'deepseek', modelId: 'deepseek-flash'},
+    {type: 'thinking_level_change', id: 't1', parentId: 'm1', timestamp: '2026-12-15T00:02:01.000Z', thinkingLevel: 'high'},
+    {type: 'message', id: 'u2', parentId: 't1', timestamp: '2026-12-15T00:02:10.000Z', message: {role: 'user', content: '第二问', timestamp: Date.parse('2026-12-15T00:02:10.000Z')}},
+    {type: 'message', id: 'a2', parentId: 'u2', timestamp: '2026-12-15T00:02:15.000Z', message: {role: 'assistant', content: [{type: 'text', text: '第二答'}], provider: 'deepseek', model: 'deepseek-flash', stopReason: 'stop'}},
+  ], resolve);
+
+  const items = transcript.snapshot();
+  const modelItems = items.filter(item => item.kind === 'model');
+  assert.equal(modelItems.length, 1);
+  assert.equal(modelItems[0].from.id, 'deep-research');
+  assert.equal(modelItems[0].from.level, 'low');
+  assert.equal(modelItems[0].to.id, 'deepseek-flash');
+  assert.equal(modelItems[0].to.level, 'high');
+
+  // Rendering does not duplicate the separator for the following assistant reply.
+  const rows = chatRows(items, 96, new Set(), undefined, undefined, 0, undefined, names);
+  const dividers = rows.filter(r => r.divider);
+  assert.equal(dividers.length, 1);
+  assert.equal(dividers[0].text, 'Deep Research Max Preview (Apr-21-2026) Low → DeepSeek V4.1 Flash High');
+
+  const rendered = cleanText(renderToString(createElement(TranscriptRow, {row: dividers[0], width: 96}), {columns: 96}));
+  assert.match(rendered, /^─+  Deep Research Max Preview \(Apr-21-2026\) Low → DeepSeek V4\.1 Flash High  ─+$/);
+  assert.equal(widthOf(rendered), 96);
+
+  // Narrow width clips the older model first so the target model stays visible.
+  const narrowRows = chatRows(items, 56, new Set(), undefined, undefined, 0, undefined, names);
+  const narrowDivider = narrowRows.find(r => r.divider);
+  assert.ok(narrowDivider.text.includes('→ DeepSeek V4.1 Flash High'));
+
+  // Live thinking-only switch appends immediately, and switching back removes the trailing divider.
+  assert.equal(transcript.modelChange(
+    {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', level: 'high'},
+    {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', level: 'off'},
+    Date.parse('2026-12-15T00:06:00.000Z'),
+  ), true);
+  const afterLevel = chatRows(transcript.snapshot(), 80, new Set(), undefined, undefined, 0, undefined, names);
+  assert.equal(afterLevel.filter(r => r.divider).at(-1).text, 'DeepSeek V4.1 Flash High → DeepSeek V4.1 Flash Off');
+
+  // Post-fork model switch appears below the fork divider.
+  const forkOrigin = {parent: '/tmp/parent.jsonl', at: Date.parse('2026-12-15T00:05:00.000Z')};
+  const forkedRows = chatRows(transcript.snapshot(), 80, new Set(), undefined, undefined, 0, forkOrigin, names);
+  const forkIdx = forkedRows.findIndex(r => r.forkBanner);
+  const lastModelIdx = forkedRows.findLastIndex(r => r.divider);
+  assert.ok(forkIdx >= 0 && lastModelIdx > forkIdx);
+
+  // Reverting back to the original level removes the trailing divider cleanly.
+  assert.equal(transcript.modelChange(
+    {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', level: 'off'},
+    {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', level: 'high'},
+  ), true);
+  assert.equal(transcript.snapshot().filter(item => item.kind === 'model').length, 1);
 });

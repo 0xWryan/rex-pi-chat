@@ -84,6 +84,7 @@ function tokenRegexFor(allowSlash: boolean, allowHash: boolean, allowDash: boole
 }
 
 export function highlightCodeLine(line: string, lang = ''): string {
+  if (!line || !line.trim()) return line;
   const lower = lang.toLowerCase();
   if (lower === 'diff' || lower === 'patch') {
     if (line.startsWith('+') && !line.startsWith('+++')) return ansi.fgSuccess + line + ansi.fgReset;
@@ -98,16 +99,18 @@ export function highlightCodeLine(line: string, lang = ''): string {
   const allowRegex = REGEX_LITERAL_LANGS.has(lower);
   const regex = tokenRegexFor(allowSlash, allowHash, allowDash, allowRegex);
   return line.replace(regex, token => {
-    if (allowSlash && token.startsWith('//')) return ansi.fgComment + token + ansi.fgReset;
-    if (allowHash && token.startsWith('#')) return ansi.fgComment + token + ansi.fgReset;
-    if (allowDash && token.startsWith('--')) return ansi.fgComment + token + ansi.fgReset;
-    if (token.startsWith('"') || token.startsWith("'") || token.startsWith('`')) {
-      return ansi.fgString + token + ansi.fgReset;
+    const c0 = token.charCodeAt(0);
+    if (c0 === 47) { // '/'
+      if (allowSlash && token.charCodeAt(1) === 47) return ansi.fgComment + token + ansi.fgReset;
+      if (allowRegex) return ansi.fgString + token + ansi.fgReset;
+      return token;
     }
-    if (allowRegex && token.startsWith('/')) return ansi.fgString + token + ansi.fgReset;
-    if (/^\d/.test(token)) return ansi.fgNumber + token + ansi.fgReset;
+    if (c0 === 35 && allowHash) return ansi.fgComment + token + ansi.fgReset; // '#'
+    if (c0 === 45 && allowDash && token.charCodeAt(1) === 45) return ansi.fgComment + token + ansi.fgReset; // '--'
+    if (c0 === 34 || c0 === 39 || c0 === 96) return ansi.fgString + token + ansi.fgReset; // '"', '\'', '`'
+    if (c0 >= 48 && c0 <= 57) return ansi.fgNumber + token + ansi.fgReset; // '0'-'9'
     if (KEYWORDS.has(token)) return ansi.fgKeyword + token + ansi.fgReset;
-    if (/^[A-Z][A-Za-z0-9_]*$/.test(token) && token.length > 1) return ansi.fgType + token + ansi.fgReset;
+    if (c0 >= 65 && c0 <= 90 && token.length > 1) return ansi.fgType + token + ansi.fgReset; // 'A'-'Z'
     return token;
   });
 }

@@ -242,9 +242,13 @@ test('place Rex icons once per frame, clip them behind menus and release only th
     await Promise.resolve();
     return output.data;
   };
+  // Ink fires onRender before React commits new refs (e.g. closing a modal when nodes was empty).
+  output.data = '';
+  layer.onRender();
   const remove = layer.add(node(9, 7, 2, 1), 'copy');
-  layer.add(node(13, 7, 2, 1), 'fork');
-  const first = await render();
+  const removeFork = layer.add(node(13, 7, 2, 1), 'fork');
+  await Promise.resolve();
+  const first = output.data;
   assert.ok(first.startsWith('\x1b[?2026h') && first.endsWith('\x1b[?2026l'));
   const icons = [...first.matchAll(/a=t,[^;]+;([A-Za-z0-9+/=]+)/g)].map(m => m[1]);
   assert.equal(icons.length, 2);
@@ -252,7 +256,17 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   for (const data of icons) assert.equal(Buffer.from(data, 'base64').length, 24 * 24 * 4);
   assert.match(first, /\x1b\[8;10H.*\x1b\[8;14H/);
   assert.equal(await render(), '');
+  // Unmounting all icons (like opening a modal) clears the frame, and remounting repaints them.
   remove();
+  removeFork();
+  assert.match(await render(), /a=d,d=i/);
+  output.data = '';
+  layer.onRender();
+  const removeAgain = layer.add(node(9, 7, 2, 1), 'copy');
+  layer.add(node(13, 7, 2, 1), 'fork');
+  await Promise.resolve();
+  assert.match(output.data, /\x1b\[8;10H.*\x1b\[8;14H/);
+  removeAgain();
   layer.add(node(9, 7, 2, 1), 'copy', {x: 10, y: 7, width: 20, height: 10});
   const clipped = await render();
   assert.doesNotMatch(clipped, /a=t|\x1b\[8;10H/);
@@ -967,7 +981,7 @@ test('quiet transcript groups real tools, deduplicates files and marks model tra
   const rows = chatRows(items,72,new Set());
   assert.equal(rows.filter(r=>r.bubble && !r.bubble.edge).length,2);
   assert.ok(rows.some(r=>r.text === '读取 1 个文件，修改 1 个文件，执行 1 条命令'));
-  const separator = rows.findIndex(r=>r.text.includes('one  →  two'));
+  const separator = rows.findIndex(r=>r.divider && r.text.includes('one → two'));
   assert.ok(separator>0);
   assert.equal(rows[separator+2].bubble.turn,1);
   assert.equal(rows[separator+2].anchor,6);
