@@ -423,3 +423,39 @@ export function thinkingName(value: string | undefined): string {
 export function modelName(model: {id: string; name?: string} | undefined): string {
   return model && model.id !== 'unknown' ? oneLine(model.name || model.id) : '选择模型';
 }
+
+export type PromptToken = {text: string; kind: 'plain' | 'command' | 'mention' | 'shell'};
+
+const PROMPT_TOKEN_RE = /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))(?:\/[a-zA-Z0-9_-]+(?![/.])|@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+))/gu;
+const PROMPT_MENTION_RE = /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+)/gu;
+
+// Tokenize a single already-clipped prompt line for inline highlighting without altering cell widths.
+export function tokenizePromptLine(line: string, isFirstLine: boolean): PromptToken[] {
+  if (!line) return [];
+  const tokens: PromptToken[] = [];
+  let offset = 0;
+  let shellMode = false;
+  if (isFirstLine) {
+    const shell = /^(\s*)(!!?(?:\S+)?)/.exec(line);
+    if (shell) {
+      if (shell[1]) tokens.push({text: shell[1], kind: 'plain'});
+      tokens.push({text: shell[2]!, kind: 'shell'});
+      offset = shell[0].length;
+      shellMode = true;
+    }
+  }
+  const tail = line.slice(offset);
+  if (!tail) return tokens;
+  let last = 0;
+  const pattern = shellMode ? PROMPT_MENTION_RE : PROMPT_TOKEN_RE;
+  pattern.lastIndex = 0;
+  for (const match of tail.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    const text = match[0];
+    if (idx > last) tokens.push({text: tail.slice(last, idx), kind: 'plain'});
+    tokens.push({text, kind: text.startsWith('/') ? 'command' : 'mention'});
+    last = idx + text.length;
+  }
+  if (last < tail.length) tokens.push({text: tail.slice(last), kind: 'plain'});
+  return tokens;
+}

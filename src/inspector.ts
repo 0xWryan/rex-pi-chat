@@ -169,3 +169,138 @@ export async function collectEnvironmentChoices(
   });
   return choices;
 }
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
+export type TodoEntry = {text: string; status: TodoStatus};
+export type TodoSummary = {items: TodoEntry[]; done: number; total: number; active?: TodoEntry};
+
+function normalizeTodoStatus(raw: unknown): TodoStatus {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (value === 'completed' || value === 'done' || value === 'finished') return 'completed';
+  if (value === 'in_progress' || value === 'in-progress' || value === 'running' || value === 'active') return 'in_progress';
+  if (value === 'cancelled' || value === 'canceled' || value === 'skipped') return 'cancelled';
+  return 'pending';
+}
+
+function parseTodoToolArgs(args: unknown): TodoEntry[] | undefined {
+  if (!args || typeof args !== 'object') return undefined;
+  const obj = args as Record<string, unknown>;
+  const list = Array.isArray(obj.todos) ? obj.todos
+    : Array.isArray(obj.items) ? obj.items
+    : Array.isArray(obj.steps) ? obj.steps
+    : Array.isArray(obj.plan) ? obj.plan
+    : undefined;
+  if (!list?.length) return undefined;
+  const parsed: TodoEntry[] = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const label = typeof rec.content === 'string' ? rec.content
+      : typeof rec.title === 'string' ? rec.title
+      : typeof rec.text === 'string' ? rec.text
+      : typeof rec.step === 'string' ? rec.step
+      : '';
+    const clean = oneLine(label);
+    if (!clean) continue;
+    parsed.push({text: clean, status: normalizeTodoStatus(rec.status ?? (rec.done === true ? 'completed' : undefined))});
+  }
+  return parsed.length ? parsed : undefined;
+}
+
+function parseMarkdownChecklist(text: string): TodoEntry[] | undefined {
+  const entries: TodoEntry[] = [];
+  let inFence = false;
+  for (const line of text.split('\n')) {
+    if (/^\s*(?:`{3,}|~{3,})/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^\s*[-*]\s+\[([ xX\-~])\]\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const mark = match[1]!;
+    const label = oneLine(match[2]!);
+    if (!label) continue;
+    const status: TodoStatus = mark === 'x' || mark === 'X' ? 'completed'
+      : mark === '-' || mark === '~' ? 'in_progress'
+      : 'pending';
+    entries.push({text: label, status});
+  }
+  return entries.length >= 2 ? entries : undefined;
+}
+
+export function extractTurnTodos(items: readonly Item[]): TodoSummary | undefined {
+  let turnStart = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.kind === 'user') {
+      turnStart = i;
+      break;
+    }
+  }
+  let entries: TodoEntry[] | undefined;
+  for (let i = turnStart; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind === 'tool' && /todo|plan|task_list|checklist/i.test(item.name)) {
+      const fromTool = parseTodoToolArgs(item.args);
+      if (fromTool) entries = fromTool;
+    }
+  }
+  if (!entries) {
+    for (let i = items.length - 1; i >= turnStart; i--) {
+      const item = items[i]!;
+      if (item.kind === 'assistant' && item.text) {
+        const fromMd = parseMarkdownChecklist(item.text);
+        if (fromMd) {
+          entries = fromMd;
+          break;
+        }
+      }
+    }
+  }
+  if (!entries?.length) return undefined;
+  const done = entries.filter(e => e.status === 'completed').length;
+  const active = entries.find(e => e.status === 'in_progress') ?? entries.find(e => e.status === 'pending');
+  return {items: entries, done, total: entries.length, active};
+}
+
+export function streamOutputChars(items: readonly Item[]): number {
+  let turnStart = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.kind === 'user') {
+      turnStart = i + 1;
+      break;
+    }
+  }
+  let chars = 0;
+  for (let i = turnStart; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind === 'assistant' || item.kind === 'thinking') chars += item.text.length;
+  }
+  return chars;
+}
+
+export function latestTurnAssistantText(items: readonly Item[]): string | undefined {
+  let lastUser = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.kind === 'user') {
+      lastUser = i;
+      break;
+    }
+  }
+  for (let i = items.length - 1; i > lastUser; i--) {
+    const item = items[i]!;
+    if (item.kind === 'assistant' && item.text.trim()) return item.text;
+  }
+  return undefined;
+}
+
+export function buildPlanPrompt(task: string): string {
+  return [
+    '[Plan Mode — 只读规划阶段]',
+    '请先调研相关代码，不要修改任何文件、不要执行有副作用的写命令。',
+    '输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。',
+    '',
+    '需求：',
+    task.trim(),
+  ].join('\n');
+}

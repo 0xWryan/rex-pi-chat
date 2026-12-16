@@ -7,11 +7,11 @@ import pkg from '../package.json' with {type: 'json'};
 import type {ExtensionWidget} from './chat.js';
 import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
-import type {ContextSegment} from './inspector.js';
+import type {ContextSegment, TodoSummary} from './inspector.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
-import {Action, Between, color, Cut, Row, type ContextGauge, type Layout} from './views.js';
+import {Action, Between, color, Cut, PromptText, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
 
 const IS_REX = Boolean(rexContext());
@@ -60,7 +60,7 @@ export const CHANGELOG = [
 ];
 
 export type Choice = {
-  label: string; group?: string; tone?: keyof typeof color; detail?: string; search?: string;
+  label: string; group?: string; tone?: keyof typeof color; bg?: keyof typeof color; detail?: string; search?: string;
   active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
 };
 export type ChoicePanel = {
@@ -76,7 +76,7 @@ export type ChoicePanel = {
   gauge?: ContextGauge;
   breakdown?: ContextSegment[];
   metrics?: [string, string][];
-  variant?: 'picker' | 'context' | 'actions' | 'dashboard' | 'diff';
+  variant?: 'picker' | 'context' | 'actions' | 'dashboard' | 'diff' | 'plan';
   compact?: boolean;
   codeOffset?: number;
 };
@@ -133,7 +133,7 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
 }
 
 export const Composer = memo(function Composer({
-  layout, value, view, model, thinking, busy, ready, offline, focused = true,
+  layout, value, view, model, thinking, busy, ready, offline, focused = true, planMode = false,
   onEdit, onModel, onThinking, filenames = [], onManage,
 }: {
   layout: Layout;
@@ -145,6 +145,7 @@ export const Composer = memo(function Composer({
   ready: boolean;
   offline?: boolean;
   focused?: boolean;
+  planMode?: boolean;
   theme?: typeof color;
   onEdit: (point: Point) => void;
   filenames?: string[];
@@ -156,9 +157,45 @@ export const Composer = memo(function Composer({
   const inner = width - 2;
   const textWidth = inner - 4;
   const {modelLabel, levelLabel, modelOffset} = composerTriggerLayout(width, model, thinking);
-  const rule = focused ? color.borderActive : color.border;
-  const hint = offline ? ' 可继续编辑草稿' : !ready && !busy ? ' 正在连接…' : filenames.length ? ' 添加说明或直接发送…' : '';
+  const trimmedStart = value.trimStart();
+  const isLocalShell = trimmedStart.startsWith('!!');
+  const isShell = !isLocalShell && trimmedStart.startsWith('!');
+  const modeBadge = isLocalShell
+    ? {label: '!! 本地 Shell', glyph: '!', tone: color.warning}
+    : isShell
+      ? {label: '! Shell', glyph: '!', tone: color.warning}
+      : planMode
+        ? {label: '◇ Plan 只读', glyph: '◇', tone: color.codeKeyword}
+        : busy
+          ? {label: '▸ Enter 引导 · Alt+Enter 排队', glyph: '▸', tone: color.inlineCode}
+          : undefined;
+  const rule = isLocalShell || isShell
+    ? color.warning
+    : planMode
+      ? color.codeKeyword
+      : focused ? color.borderActive : color.border;
+  const glyph = modeBadge ? modeBadge.glyph : '❯';
+  const glyphTone = modeBadge ? modeBadge.tone : (focused ? color.brand : color.muted);
+  const hint = offline
+    ? '可继续编辑草稿'
+    : !ready && !busy
+      ? '正在连接…'
+      : filenames.length
+        ? '添加说明或直接发送…'
+        : planMode
+          ? 'Plan 模式 · 输入需求生成只读方案…'
+          : '输入消息 · / 命令 · @ 文件 · ! Shell';
   const side = <Text color={rule}>│</Text>;
+  const draftCounter = value && (view.lineCount > 1 || value.length >= 120)
+    ? `${view.lineCount} 行 · ${value.length} 字`
+    : '';
+  const leftLabel = modeBadge && draftCounter
+    ? `${modeBadge.label} · ${draftCounter}`
+    : modeBadge
+      ? modeBadge.label
+      : draftCounter;
+  const leftTone = modeBadge ? modeBadge.tone : color.muted;
+  const showLeftBadge = Boolean(leftLabel && widthOf(leftLabel) + 6 <= modelOffset);
 
   return <Box width={width} height={layout.formHeight} flexDirection="column">
     <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
@@ -167,9 +204,10 @@ export const Composer = memo(function Composer({
       <HitBox width={inner} height={layout.inputRows} flexDirection="column" onPress={onEdit}
         aria-role="textbox" aria-label="消息" aria-state={{multiline: true}}>
         {Array.from({length: layout.inputRows}, (_, index) => <Row key={index} width={inner}>
-          <Text color={focused ? color.brand : color.muted}>{index === 0 ? ' ❯ ' : '   '}</Text>
-          <Cut text={index === 0 && !value ? hint : view.rows[index] ?? ''}
-            width={textWidth} tone={value ? color.text : color.muted}/>
+          <Text color={glyphTone}>{index === 0 ? ` ${glyph} ` : '   '}</Text>
+          {index === 0 && !value
+            ? <Cut text={hint} width={textWidth} tone={color.muted}/>
+            : <PromptText text={view.rows[index] ?? ''} width={textWidth} isFirstLine={index === 0}/>}
         </Row>)}
       </HitBox>
       <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
@@ -184,7 +222,13 @@ export const Composer = memo(function Composer({
       {side}
     </Row>}
     <Row width={width}>
-      <Text color={rule}>{'╰' + '─'.repeat(modelOffset - 2) + ' '}</Text>
+      {showLeftBadge
+        ? <>
+          <Text color={rule}>╰─ </Text>
+          <Text color={leftTone}>{leftLabel}</Text>
+          <Text color={rule}>{' ' + '─'.repeat(Math.max(0, modelOffset - 5 - widthOf(leftLabel))) + ' '}</Text>
+        </>
+        : <Text color={rule}>{'╰' + '─'.repeat(Math.max(0, modelOffset - 2)) + ' '}</Text>}
       <Action label={modelLabel} ariaLabel="选择模型" padding={0}
         tone={ready ? color.secondary : color.muted} onPress={onModel}/>
       <Text color={color.faint}> · </Text>
@@ -370,8 +414,9 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const actions = panel.variant === 'actions';
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
-  const splitMode = dashboard || diffView;
-  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
+  const planView = panel.variant === 'plan';
+  const splitMode = dashboard || diffView || planView;
+  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : planView ? 98 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
   const width = panel.codeOffset !== undefined ? layout.lane : Math.min(layout.lane, targetWidth);
   const padX = width >= 36 ? 3 : 2;
   const bodyWidth = width - 2 - padX * 2;
@@ -399,7 +444,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const limit = panel.codeOffset !== undefined || actions ? available : diffView ? Math.min(16, available) : dashboard ? Math.min(12, available) : panel.variant === 'picker' ? 14 : 9;
   const window = choiceWindow(panel.options ?? [], selected, available, limit, scrollOnly);
   const splitActive = splitMode && bodyWidth >= 56 && (panel.options?.length ?? 0) > 0;
-  const minSplitRows = diffView ? 14 : 10;
+  const minSplitRows = diffView || planView ? 14 : 10;
   const dashboardRows = splitActive ? Math.min(available, Math.max(window.listHeight, minSplitRows)) : window.listHeight;
   const height = leading + (fieldRows || dashboardRows) + footerRows;
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
@@ -410,15 +455,15 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   };
 }
 
-type SplitPreviewLine = {text: string; tone: keyof typeof color; bold?: boolean};
+type SplitPreviewLine = {text: string; tone: keyof typeof color; bg?: keyof typeof color; bold?: boolean};
 
-function formatSplitPreview(lines: readonly string[] | undefined, width: number, diffMode: boolean): SplitPreviewLine[] {
+export function formatSplitPreview(lines: readonly string[] | undefined, width: number, diffMode: boolean): SplitPreviewLine[] {
   if (!lines?.length || width < 4) return [];
   if (diffMode) {
     return lines.map((line, i) => {
       if (i === 0) return {text: clip(line, width), tone: 'text', bold: true};
-      if (line.startsWith('+') && !line.startsWith('+++ ')) return {text: clip(line, width), tone: 'success'};
-      if (line.startsWith('-') && !line.startsWith('--- ')) return {text: clip(line, width), tone: 'error'};
+      if (line.startsWith('+') && !line.startsWith('+++ ')) return {text: clip(line, width), tone: 'success', bg: 'diffAddBg'};
+      if (line.startsWith('-') && !line.startsWith('--- ')) return {text: clip(line, width), tone: 'error', bg: 'diffDelBg'};
       if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
         return {text: clip(line, width), tone: 'muted'};
       }
@@ -436,6 +481,14 @@ function formatSplitPreview(lines: readonly string[] | undefined, width: number,
     }
   }
   return out;
+}
+
+function DiffStatDetail({detail}: {detail: string}) {
+  const parts = detail.split(' ');
+  return <Box>{parts.map((part, i) => {
+    const tone = part.startsWith('+') ? color.success : part.startsWith('-') ? color.error : color.muted;
+    return <Text key={i} color={tone}>{(i > 0 ? ' ' : '') + part}</Text>;
+  })}</Box>;
 }
 
 function GroupRule({label, width}: {label: string; width: number}) {
@@ -512,12 +565,16 @@ export const DialogPanel = memo(function DialogPanel({
   const options = panel.options?.slice(first, first + count) ?? [];
   const actions = panel.variant === 'actions';
   const diffView = panel.variant === 'diff';
-  const splitDashboard = (panel.variant === 'dashboard' || diffView) && bodyWidth >= 56 && options.length > 0;
-  const listWidth = splitDashboard ? Math.floor(bodyWidth * (diffView ? 0.38 : 0.5)) : bodyWidth;
+  const planView = panel.variant === 'plan';
+  const splitDashboard = (panel.variant === 'dashboard' || diffView || planView) && bodyWidth >= 56 && options.length > 0;
+  const listWidth = splitDashboard ? Math.floor(bodyWidth * (planView ? 0.34 : diffView ? 0.38 : 0.5)) : bodyWidth;
   const previewWidth = splitDashboard ? Math.max(12, bodyWidth - listWidth - 3) : 0;
-  const paged = count < (panel.options?.length ?? 0);
-  const title = clip(panel.title ?? '', width - (paged ? 18 : 12));
-  const rule = '─'.repeat(width - widthOf(title) - (paged ? 17 : 11));
+  const totalOptions = panel.options?.length ?? 0;
+  const paged = count < totalOptions;
+  const pageBadge = paged && width >= 44 ? `${first + 1}-${Math.min(totalOptions, first + count)}/${totalOptions}` : '';
+  const pageBadgeReserve = pageBadge ? widthOf(pageBadge) + 1 : 0;
+  const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve));
+  const rule = '─'.repeat(Math.max(0, width - widthOf(title) - (paged ? 17 : 11) - pageBadgeReserve));
   const hasDetailCol = !panel.readonly && !actions && !splitDashboard && options.some(o => Boolean(o.detail));
   const checkReserve = options.some(o => o.active) ? 3 : 0;
   const labelCol = hasDetailCol
@@ -525,6 +582,7 @@ export const DialogPanel = memo(function DialogPanel({
     : Math.max(4, listWidth - checkReserve);
   const blank = <Row width={bodyWidth}/>;
   const hints = panel.codeOffset !== undefined ? [['←→','横移'],['↑↓','滚动'],['Esc','关闭']]
+    : planView ? [['a','批准'],['s','修改'],['v','全文'],['c','复制'],['Esc','关闭']]
     : diffView ? [['↑↓','文件'],['Enter','展开 Diff'],['Esc','关闭']]
     : panel.readonly ? [['↑↓','滚动'],['Esc','关闭']]
     : panel.field ? [['Enter','确认'],['Esc','取消']]
@@ -537,10 +595,11 @@ export const DialogPanel = memo(function DialogPanel({
       <Text color={color.borderActive}>┌─ </Text>
       <Text color={color.text} bold>{title}</Text>
       <Text color={color.borderActive}> {rule}</Text>
+      {pageBadge && <Text color={color.muted}>{pageBadge} </Text>}
       {paged && <>
         <Action label="↑" ariaLabel="上一页" scope="dialog" layer={LAYER.dialog} disabled={first === 0}
           onPress={() => onNavigate(Math.max(0, first - (metrics.scrollOnly ? count : 1)))}/>
-        <Action label="↓" ariaLabel="下一页" scope="dialog" layer={LAYER.dialog} disabled={first + count >= (panel.options?.length ?? 0)}
+        <Action label="↓" ariaLabel="下一页" scope="dialog" layer={LAYER.dialog} disabled={first + count >= totalOptions}
           onPress={() => onNavigate(Math.min(maxSelect, first + count))}/>
       </>}
       <Action label="[×]" ariaLabel="关闭" scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted}/>
@@ -602,7 +661,7 @@ export const DialogPanel = memo(function DialogPanel({
             aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Cut text={option.label} width={labelWidth} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
               right={<Box>
-                {detail && <Text color={color.muted}>{detail}</Text>}
+                {detail && (diffView ? <DiffStatDetail detail={detail}/> : <Text color={color.muted}>{detail}</Text>)}
                 {option.active && <Text color={color.text}> ✓</Text>}
               </Box>}/>
           </HitBox>);
@@ -614,9 +673,12 @@ export const DialogPanel = memo(function DialogPanel({
             return <Row key={'dash:' + rowIdx} width={bodyWidth}>
               {listNodes[rowIdx] ?? <Row width={listWidth}/>}
               <Text color={color.line}> │ </Text>
-              <Cut text={pLine?.text ?? ''} width={previewWidth}
-                tone={pLine ? color[pLine.tone] : color.secondary}
-                bold={Boolean(pLine?.bold)}/>
+              <Box width={previewWidth} height={1} flexShrink={0} overflow="hidden"
+                backgroundColor={pLine?.bg ? color[pLine.bg] : undefined}>
+                <Cut text={pLine?.text ?? ''} width={previewWidth}
+                  tone={pLine ? color[pLine.tone] : color.secondary}
+                  bold={Boolean(pLine?.bold)}/>
+              </Box>
             </Row>;
           })}
         </Box>;
@@ -625,13 +687,14 @@ export const DialogPanel = memo(function DialogPanel({
         const detailBudget = panel.readonly || actions ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
         const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
         const labelWidth = hasDetailCol ? labelCol - 2 : bodyWidth - checkReserve - (detail ? widthOf(detail) + 2 : 0);
+        const rowBg = hovered ? color.selected : option.bg ? color[option.bg] : undefined;
         return <Box key={first + index} flexDirection="column">
           {headings[index] && <>
             {index > 0 && metrics.groupGap && blank}
             <GroupRule label={headings[index]!} width={bodyWidth}/>
           </>}
           <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action ? () => onChoose(first + index) : undefined}
-            width={bodyWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
+            width={bodyWidth} height={1} backgroundColor={rowBg}
             aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
               {panel.codeOffset !== undefined
@@ -662,6 +725,57 @@ export const DialogPanel = memo(function DialogPanel({
     </Box>
     <Text color={color.borderActive}>{'└' + '─'.repeat(width - 2) + '┘'}</Text>
   </HitBox>;
+});
+
+export function todoDockHeight(summary: TodoSummary | undefined, expanded: boolean): number {
+  if (!summary || !summary.total) return 0;
+  return expanded ? Math.min(4, 1 + summary.items.length) : 1;
+}
+
+export const TodoDock = memo(function TodoDock({
+  summary, width, expanded, onToggle,
+}: {
+  summary: TodoSummary;
+  width: number;
+  expanded: boolean;
+  theme?: typeof color;
+  onToggle: () => void;
+}) {
+  const inner = Math.max(4, width - 4);
+  const doneAll = summary.done === summary.total;
+  const badge = `${doneAll ? '✓' : '◌'} ${summary.done}/${summary.total}`;
+  const headline = summary.active
+    ? `${badge} · ${summary.active.status === 'in_progress' ? '● ' : ''}${summary.active.text}`
+    : `${badge} · 全部任务已完成`;
+  let visible: typeof summary.items = [];
+  if (expanded) {
+    const total = summary.items.length;
+    if (total <= 3) {
+      visible = summary.items;
+    } else {
+      const activeIdx = summary.items.findIndex(e => e.status === 'in_progress' || e.status === 'pending');
+      const start = activeIdx < 0 ? Math.max(0, total - 3) : Math.max(0, Math.min(activeIdx - 1, total - 3));
+      visible = summary.items.slice(start, start + 3);
+    }
+  }
+  const hiddenCount = expanded ? Math.max(0, summary.items.length - visible.length) : 0;
+  const toggleLabel = expanded ? (hiddenCount > 0 ? `+${hiddenCount} [收起]` : '[收起]') : '[展开]';
+  return <Box width={width} flexDirection="column" paddingX={2} flexShrink={0}>
+    <Row width={inner} background={color.surface}>
+      <Between
+        left={<Cut text={' ' + headline} width={Math.max(4, inner - widthOf(toggleLabel) - 2)} tone={doneAll ? color.success : color.secondary}/>}
+        right={<Action label={toggleLabel} padding={0} tone={color.muted} onPress={onToggle} ariaLabel="展开或收起任务清单"/>}
+      />
+    </Row>
+    {visible.map((entry, idx) => {
+      const icon = entry.status === 'completed' ? '✓' : entry.status === 'in_progress' ? '●' : entry.status === 'cancelled' ? '×' : '○';
+      const tone = entry.status === 'completed' ? color.success : entry.status === 'in_progress' ? color.inlineCode : color.muted;
+      return <Row key={idx} width={inner} background={color.surface}>
+        <Text color={tone}>  {icon} </Text>
+        <Cut text={entry.text} width={Math.max(4, inner - 4)} tone={entry.status === 'completed' ? color.muted : color.text}/>
+      </Row>;
+    })}
+  </Box>;
 });
 
 const MAX_WIDGET_LINES = 4;

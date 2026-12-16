@@ -1,7 +1,7 @@
 import {Text} from 'ink';
 import {memo, useSyncExternalStore} from 'react';
 
-import {clip, formatDuration} from './text.js';
+import {clip, formatDuration, shortTokens} from './text.js';
 import {color, SPINNER_FRAMES} from './theme.js';
 
 let frame = 0;
@@ -54,16 +54,27 @@ export const ActivityLine = memo(function ActivityLine({
   width,
   tone = color.muted,
   startedAt,
+  streamChars = 0,
+  showRate = true,
   animating = false,
 }: {
   text: string;
   width: number;
   tone?: string;
   startedAt?: number;
+  streamChars?: number;
+  showRate?: boolean;
   animating?: boolean;
 }) {
   const tick = useSpinnerTick(animating);
   const spinner = animating ? SPINNER_FRAMES[tick % SPINNER_FRAMES.length] + ' ' : '';
-  const elapsed = animating && startedAt ? ' · ' + formatDuration(Date.now() - startedAt) : '';
-  return <Text color={tone} wrap="truncate-end">{clip(spinner + text + elapsed, width)}</Text>;
+  const elapsedMs = animating && startedAt ? Math.max(0, Date.now() - startedAt) : 0;
+  const elapsed = animating && startedAt ? ' · ' + formatDuration(elapsedMs) : '';
+  let throughput = '';
+  if (animating && streamChars > 0) {
+    const estTokens = Math.max(1, Math.round(streamChars / 3.5));
+    const rate = showRate && elapsedMs >= 900 ? Math.round(estTokens / (elapsedMs / 1000)) : 0;
+    throughput = ` · ↓${shortTokens(estTokens)} tok` + (rate > 0 ? ` · ${rate}/s` : '');
+  }
+  return <Text color={tone} wrap="truncate-end">{clip(spinner + text + elapsed + throughput, width)}</Text>;
 });

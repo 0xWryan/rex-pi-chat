@@ -9,7 +9,7 @@ import type {ChatRow, Layout} from './views.js';
 export type MenuKind =
   | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
   | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'help' | 'archive' | 'actions' | 'rename'
-  | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd'
+  | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd' | 'plan'
   | 'files' | 'commands' | 'code' | 'attachments' | 'changelog' | 'subagent' | 'supervisor';
 
 export type Menu = {
@@ -25,7 +25,7 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   changelog: 'Changelog',
   diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
   actions: '更多操作', archive: '已归档', rename: '重命名会话', context: 'Context',
-  settings: 'Settings', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree',
+  settings: 'Settings', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree', plan: 'Plan Review',
   files: '引用项目路径', commands: '命令面板', code: '代码', subagent: 'Subagent', supervisor: '子代理决策',
   models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', dashboard: 'Dashboard',
   fork: '分叉会话', rewind: 'Rewind 检查点', tree: '会话分支树', help: '快捷键与用量',
@@ -63,6 +63,7 @@ export const HELP_CHOICES: Choice[] = [
   {group: '子代理与工具', label: '模型选单 / 快切轮换 / 推理级别', detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
   {group: '会话与 Git', label: '多会话总览 / 分支树 / 检查点回退', detail: '/dashboard · /tree · /rewind'},
   {group: '会话与 Git', label: '克隆会话 / 重载配置 / 双栏 Diff', detail: '/clone · /reload · /diff'},
+  {group: '会话与 Git', label: 'Plan 规划模式 / 主题色板 / 任务清单', detail: '/plan · /theme · /todos'},
   {group: '会话与 Git', label: '设置面板 / 环境诊断 / Worktree', detail: 'F2 · /settings · /inspect · /worktree'},
   {group: '会话与 Git', label: '展开侧栏 / 新建 / 搜索会话', detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
   {group: '会话与 Git', label: 'Compact context / Rex 分屏', detail: '/compact / /split'},
@@ -97,6 +98,9 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
     {command: '/compact', description: 'Compact context'},
     {command: '/fork', description: '从历史消息分叉新会话'},
     {command: '/tree', description: '查看并切换会话分支树'},
+    {command: '/plan', description: '只读 Plan 规划模式 (/plan 需求 · /plan review)'},
+    {command: '/theme', description: '切换界面主题色板 (default/grok/tokyo/paper)'},
+    {command: '/todos', description: '展开或收起当前任务进度清单'},
     {command: '/settings', description: '开关运行设置与通知偏好'},
     {command: '/inspect', description: '查看扩展、Skills、子代理与规则诊断'},
     {command: '/name', description: '重命名当前会话 (/name 标题)'},
@@ -119,15 +123,16 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
 
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   '/new', '/clear', '/clone', '/reload', '/archive', '/context', '/dashboard', '/resume', '/rewind', '/model',
-  '/thinking', '/branch', '/worktree', '/changelog', '/compact', '/fork', '/tree', '/settings', '/inspect', '/name',
-  '/diff', '/files', '/status', '/copy', '/export', '/expand', '/edit', '/agents', '/notify', '/split', '/help',
-  '/quit', '/exit',
+  '/thinking', '/branch', '/worktree', '/changelog', '/compact', '/fork', '/tree', '/plan', '/theme', '/todos',
+  '/settings', '/inspect', '/name', '/diff', '/files', '/status', '/copy', '/export', '/expand', '/edit',
+  '/agents', '/notify', '/split', '/help', '/quit', '/exit',
 ]);
 
 // Read-only UI commands that are safe to run while Pi is busy streaming/working.
 export const BUSY_SAFE_COMMANDS: ReadonlySet<string> = new Set([
-  '/help', '/copy', '/expand', '/edit', '/agents', '/notify', '/tree', '/settings', '/inspect', '/dashboard', '/worktree',
-  '/diff', '/files', '/status', '/context', '/archive', '/resume', '/split', '/changelog', '/quit', '/exit',
+  '/help', '/copy', '/expand', '/edit', '/agents', '/notify', '/tree', '/theme', '/todos', '/settings', '/inspect',
+  '/dashboard', '/worktree', '/diff', '/files', '/status', '/context', '/archive', '/resume', '/split', '/changelog',
+  '/quit', '/exit',
 ]);
 
 export function isBuiltinOrBash(text: string): boolean {

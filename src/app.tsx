@@ -13,10 +13,10 @@ import type {Chat, Snapshot} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
-import {collectEnvironmentChoices, contextBreakdown, rewindCheckpoints} from './inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from './inspector.js';
 import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
-  Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
+  TodoDock, todoDockHeight, Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
@@ -34,7 +34,7 @@ import {
   type TerminalEvent, type TerminalInput,
 } from './terminal.js';
 import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, shortTokens, thinkingName, userText, widthOf} from './text.js';
-import {applyScheme} from './theme.js';
+import {applyScheme, applyThemePreset, THEME_PRESETS, type ThemePreset} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
@@ -144,16 +144,16 @@ function footerMetrics(width: number, ctxGauge?: ReturnType<typeof contextGauge>
 
 const StatusBar = memo(function StatusBar({
   width, hidden, find, findRow, matchCount, matchIndex,
-  toast, statusIsLiveActivity, activity, startedAt, animating,
-  statusText, statusTone, subagentBadge, queueBadge, showLatest, showStop,
+  toast, statusIsLiveActivity, activity, startedAt, streamChars, showRate, animating,
+  statusText, statusTone, subagentBadge, queueBadge, showLatest, scrollPercent, showStop,
   onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
 }: {
   width: number; hidden: boolean;
   find: boolean; findRow?: string; matchCount: number; matchIndex: number;
   toast?: Feedback;
-  statusIsLiveActivity: boolean; activity: string; startedAt?: number; animating: boolean;
+  statusIsLiveActivity: boolean; activity: string; startedAt?: number; streamChars?: number; showRate?: boolean; animating: boolean;
   statusText: string; statusTone: string;
-  subagentBadge: string; queueBadge: string; showLatest: boolean; showStop: boolean;
+  subagentBadge: string; queueBadge: string; showLatest: boolean; scrollPercent?: number; showStop: boolean;
   theme: typeof color;
   onCloseFind: () => void;
   onInsertQuote: (text: string) => void;
@@ -170,19 +170,20 @@ const StatusBar = memo(function StatusBar({
           <Action label="×" ariaLabel="关闭查找" onPress={onCloseFind}/></Box>}/>
     </Row>;
   }
+  const latestLabel = showLatest ? (scrollPercent !== undefined ? `${scrollPercent}% ↓ 最新` : '↓ 最新') : '';
   const rightStatusWidth = (subagentBadge ? widthOf(subagentBadge) + 1 : 0)
-    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
+    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (latestLabel ? widthOf(latestLabel) + 1 : 0) + (showStop ? 9 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
   return <Row width={width} padding={2}>
     <Between
       left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
         : statusIsLiveActivity
-        ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} animating={animating}/>
+        ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
         : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
       right={<Box columnGap={1}>
         {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel="打开子代理面板"/>}
         {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue}/>}
-        {showLatest && <Action label="↓ 最新" padding={0} onPress={onLatest} tone={color.accent}/>}
+        {latestLabel && <Action label={latestLabel} padding={0} onPress={onLatest} tone={color.accent} ariaLabel="滚动到底部"/>}
         {showStop && <Action label="Esc Stop" padding={0} onPress={onStop} tone={color.secondary}/>}
       </Box>}/>
   </Row>;
@@ -240,7 +241,11 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     const timer = setTimeout(() => setCheck(undefined), 1500);
     return () => clearTimeout(timer);
   }, [check]);
-  const [palette, setPalette] = useState(color);
+  const [uiSettings, setUiSettings] = useState<UiSettings>(() => readUiSettings());
+  const [palette, setPalette] = useState(() => applyThemePreset(uiSettings.theme));
+  const [planMode, setPlanMode] = useState(false);
+  const [todoExpanded, setTodoExpanded] = useState(false);
+  const pendingPlanReviewRef = useRef(false);
   const [value, setValue] = useState<Draft>(() => draft());
   const [attachments, setAttachments] = useState(() => new Map<string, Attachment[]>());
   const attachmentsRef = useRef(attachments);
@@ -252,7 +257,6 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
   const [subagentCol, setSubagentCol] = useState<SubagentPanelColumn>('left');
   const [subagentPhaseIdx, setSubagentPhaseIdx] = useState(0);
   const [subagentAgentIdx, setSubagentAgentIdx] = useState(0);
-  const [uiSettings, setUiSettings] = useState<UiSettings>(() => readUiSettings());
   const autoOpenedRunRef = useRef<string>(undefined);
   const dismissedRunsRef = useRef<Set<string>>(new Set());
   const prevPhaseRef = useRef(state.phase);
@@ -369,13 +373,18 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, 0),
     [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0],
   );
+  const turnTodos = useMemo(() => extractTurnTodos(items), [items]);
+  const liveStreamChars = useMemo(() => busy ? streamOutputChars(items) : 0, [busy, items]);
+  const hasRunningTool = useMemo(() => busy && items.some(item => item.kind === 'tool' && item.status === 'running'), [busy, items]);
+  const rawTodoRows = todoDockHeight(turnTodos, todoExpanded);
   const dockBudget = Math.max(0, baseLayout.chatRows - 4);
   const effectiveWidgetRows = widgetDockRows > 0 && widgetDockRows <= dockBudget ? widgetDockRows : 0;
-  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows));
+  const effectiveTodoRows = rawTodoRows > 0 && rawTodoRows <= Math.max(0, dockBudget - effectiveWidgetRows) ? rawTodoRows : 0;
+  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows - effectiveTodoRows));
   const subagentDockRequested = subagentPanelOpen && activeSubagentRun && maxSubagentDock >= 8
     ? subagentPanelLayout(activeSubagentRun, baseLayout.lane, maxSubagentDock).totalHeight
     : 0;
-  const requestedDock = subagentDockRequested + effectiveWidgetRows;
+  const requestedDock = subagentDockRequested + effectiveTodoRows + effectiveWidgetRows;
   const layout = useMemo(
     () => requestedDock > 0
       ? layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, requestedDock)
@@ -383,7 +392,10 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, requestedDock, baseLayout],
   );
   const showWidgetDock = layout.dockHeight > 0 && effectiveWidgetRows > 0;
-  const subagentDockHeight = layout.dockHeight > 0 ? Math.max(0, layout.dockHeight - (showWidgetDock ? effectiveWidgetRows : 0)) : 0;
+  const showTodoDock = layout.dockHeight > 0 && effectiveTodoRows > 0 && Boolean(turnTodos);
+  const subagentDockHeight = layout.dockHeight > 0
+    ? Math.max(0, layout.dockHeight - (showWidgetDock ? effectiveWidgetRows : 0) - (showTodoDock ? effectiveTodoRows : 0))
+    : 0;
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const namedSession = oneLine(state.state?.sessionName ?? '');
@@ -490,6 +502,9 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     setSubagentPhaseIdx(0);
     setSubagentAgentIdx(0);
     setSubagentCol('left');
+    setPlanMode(false);
+    pendingPlanReviewRef.current = false;
+    setTodoExpanded(false);
     autoOpenedRunRef.current = undefined;
     dismissedRunsRef.current.clear();
     setFocus('draft');
@@ -563,13 +578,22 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     const started = prevTurnStartedRef.current;
     prevPhaseRef.current = state.phase;
     if (state.turnStartedAt !== undefined) prevTurnStartedRef.current = state.turnStartedAt;
-    if (!uiSettings.notifications) return;
+    if (prev === 'stopping' && state.phase !== 'stopping') {
+      pendingPlanReviewRef.current = false;
+      prevTurnStartedRef.current = undefined;
+      return;
+    }
     if (prev === 'working' && state.phase === 'ready') {
       const elapsed = started !== undefined ? Date.now() - started : 0;
-      if (elapsed >= 10_000 || latestTurnHasMultiSubagent) {
+      if (uiSettings.notifications && (elapsed >= 10_000 || latestTurnHasMultiSubagent)) {
         notifyTerminal('Pi Chat · ' + project, latestTurnHasMultiSubagent ? '子代理任务已完成' : '长任务已完成');
       }
       prevTurnStartedRef.current = undefined;
+      if (pendingPlanReviewRef.current) {
+        pendingPlanReviewRef.current = false;
+        const latestPlan = latestTurnAssistantText(chat.snapshot().items);
+        if (latestPlan) openPlanReview(latestPlan);
+      }
     }
   }, [state.phase, state.turnStartedAt, uiSettings.notifications, project, latestTurnHasMultiSubagent]);
 
@@ -808,6 +832,17 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       },
       {
         group: '界面与通知偏好（本地持久化）',
+        label: '界面主题色板 (theme)',
+        detail: THEME_PRESETS.find(t => t.id === uiSettings.theme)?.label ?? uiSettings.theme,
+        keepOpen: true,
+        action: () => {
+          const curIdx = THEME_PRESETS.findIndex(t => t.id === uiSettings.theme);
+          const nextPreset = THEME_PRESETS[(curIdx + 1) % THEME_PRESETS.length]!;
+          selectThemePreset(nextPreset.id);
+        },
+      },
+      {
+        group: '界面与通知偏好（本地持久化）',
         label: '长任务完成与确认桌面通知',
         detail: uiSettings.notifications ? '开启' : '关闭',
         active: uiSettings.notifications,
@@ -924,7 +959,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       placeholder: menu.kind === 'worktreeAdd' ? '输入新分支 / Worktree 名称（如 feat-ui）' : searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent' || menu.kind === 'inspect',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
-      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' ? menu.kind : quickPicker ? 'picker' : undefined,
+      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan' ? menu.kind : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
     };
   }
@@ -1422,6 +1457,95 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     });
   }
 
+  function selectThemePreset(preset: ThemePreset) {
+    const meta = THEME_PRESETS.find(t => t.id === preset);
+    if (!meta) return;
+    updateUiSettings({theme: preset});
+    setPalette(applyThemePreset(preset));
+    showFeedback(`已切换主题 · ${meta.label}`, 'success');
+  }
+
+  function openPlanReview(planText: string) {
+    const clean = planText.trim();
+    if (!clean) {
+      showFeedback('暂无可供审阅的方案内容');
+      return;
+    }
+    const preview = [
+      '实施计划预览',
+      'a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出',
+      '',
+      ...clean.split('\n').slice(0, 120),
+    ];
+    const options: Choice[] = [
+      {
+        group: '审阅操作',
+        label: '批准并开始执行',
+        detail: 'a',
+        preview,
+        action: () => {
+          setPlanMode(false);
+          pendingPlanReviewRef.current = false;
+          if (guardReady('执行计划')) {
+            void chat.prompt('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。');
+          }
+        },
+      },
+      {
+        group: '审阅操作',
+        label: '提出修改意见',
+        detail: 's',
+        preview,
+        action: () => {
+          setPlanMode(true);
+          setValue(draft('请修改上述方案：'));
+          setFocus('draft');
+        },
+      },
+      {
+        group: '审阅操作',
+        label: '查看完整方案（可滚动）',
+        detail: 'v',
+        preview,
+        action: () => {
+          setCodeOffset(0);
+          setSelection(0);
+          setMenu({
+            id: ++serial.current,
+            kind: 'code',
+            description: '完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅',
+            back: () => openPlanReview(clean),
+            options: clean.split('\n').map<Choice>(line => ({
+              label: cleanText(line),
+              tone: /^#{1,6}\s/.test(line) ? 'accent'
+                : /^\s*[-*]\s+\[[ xX]\]/.test(line) ? 'inlineCode'
+                : 'text',
+            })),
+          });
+        },
+      },
+      {
+        group: '审阅操作',
+        label: '复制方案 Markdown',
+        detail: 'c',
+        keepOpen: true,
+        preview,
+        action: () => copyText(clean, () => showFeedback('已复制方案内容', 'success')),
+      },
+      {
+        group: '审阅操作',
+        label: '退出审阅（关闭 Plan 模式）',
+        detail: 'q',
+        preview,
+        action: () => {
+          setPlanMode(false);
+          showFeedback('已退出 Plan 模式');
+        },
+      },
+    ];
+    showOptions('plan', options, '审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议');
+  }
+
   function newSession() {
     if (guardReady('新建会话')) {
       setFocus('draft');
@@ -1562,6 +1686,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
 
   function stop() {
     clearFeedback();
+    pendingPlanReviewRef.current = false;
     void chat.stop();
   }
 
@@ -1631,6 +1756,50 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       case '/worktree': openMenu('worktree'); return;
       case '/fork': openMenu('fork'); return;
       case '/tree': openMenu('tree'); return;
+      case '/plan':
+        if (arg.toLowerCase() === 'review') {
+          const latestPlan = [...items].reverse().find(i => i.kind === 'assistant' && i.text.trim());
+          if (latestPlan && latestPlan.kind === 'assistant') openPlanReview(latestPlan.text);
+          else showFeedback('当前会话暂无可审阅的回复方案');
+          return;
+        }
+        if (arg) {
+          if (!guardReady('启动 Plan 规划')) return;
+          setPlanMode(true);
+          pendingPlanReviewRef.current = true;
+          void chat.prompt(buildPlanPrompt(arg));
+          return;
+        }
+        setPlanMode(old => {
+          const next = !old;
+          if (!next) pendingPlanReviewRef.current = false;
+          showFeedback(next ? '已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅' : '已关闭 Plan 规划模式');
+          return next;
+        });
+        return;
+      case '/theme':
+        if (arg) {
+          const needle = arg.toLowerCase();
+          const matched = THEME_PRESETS.find(t => t.id === needle || t.label.toLowerCase().includes(needle));
+          if (matched) selectThemePreset(matched.id);
+          else showFeedback(`未找到主题 "${arg}" · 可选: ${THEME_PRESETS.map(t => t.id).join(', ')}`, 'warning');
+          return;
+        }
+        showOptions('actions', THEME_PRESETS.map(preset => ({
+          group: '主题色板',
+          label: preset.label,
+          detail: preset.description,
+          active: uiSettings.theme === preset.id,
+          action: () => selectThemePreset(preset.id),
+        })), '选择界面主题色板（自动本地持久化）');
+        return;
+      case '/todos':
+        if (!turnTodos) {
+          showFeedback('当前轮次暂无任务清单');
+          return;
+        }
+        setTodoExpanded(open => !open);
+        return;
       case '/settings': openMenu('settings'); return;
       case '/inspect': openMenu('inspect'); return;
       case '/help': openMenu('help'); return;
@@ -1695,6 +1864,9 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
                       : line.startsWith('-') && !line.startsWith('--- ') ? 'error'
                       : line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') ? 'muted'
                       : 'text',
+                    bg: line.startsWith('+') && !line.startsWith('+++ ') ? 'diffAddBg'
+                      : line.startsWith('-') && !line.startsWith('--- ') ? 'diffDelBg'
+                      : undefined,
                   })),
                 });
               },
@@ -1798,8 +1970,13 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
       setSubagentPanelOpen(false);
     }
-    void chat.prompt(rawText).then(ok => {
-      if (ok === false) restoreRejected(saved, [], targetSession, prevDraftSeq);
+    const outgoing = planMode ? buildPlanPrompt(rawText) : rawText;
+    if (planMode) pendingPlanReviewRef.current = true;
+    void chat.prompt(outgoing).then(ok => {
+      if (ok === false) {
+        if (planMode) pendingPlanReviewRef.current = false;
+        restoreRejected(saved, [], targetSession, prevDraftSeq);
+      }
     });
   }
 
@@ -1841,8 +2018,13 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
         setSubagentPanelOpen(false);
       }
-      void chat.prompt(prevDraft.text, prevFiles).then(ok => {
-        if (ok === false) restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+      const outgoing = planMode ? buildPlanPrompt(prevDraft.text || '请基于附件内容制定只读实施计划') : prevDraft.text;
+      if (planMode) pendingPlanReviewRef.current = true;
+      void chat.prompt(outgoing, prevFiles).then(ok => {
+        if (ok === false) {
+          if (planMode) pendingPlanReviewRef.current = false;
+          restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+        }
       });
     } else if (mode === 'followUp') {
       void chat.followUp(prevDraft.text, prevFiles).then(ok => {
@@ -2006,6 +2188,9 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
         else if (extension?.method !== 'input' || !key.return) setField(old => edit(old, input, key, modal.bodyWidth));
       } else if (key.return) {
         choose(safeSelection);
+      } else if (menu?.kind === 'plan' && !key.ctrl && !key.meta && ['a', 's', 'v', 'c', 'q'].includes(input.toLowerCase())) {
+        const keyMap: Record<string, number> = {a: 0, s: 1, v: 2, c: 3, q: 4};
+        choose(keyMap[input.toLowerCase()]!);
       } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || (!panel.search && (key.home || key.end))) {
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
         const page = modal && panel.codeOffset !== undefined ? Math.max(5, modal.count - 1) : 5;
@@ -2426,6 +2611,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
         setSubagentCol('left');
       }
     },
+    onToggleTodos: () => setTodoExpanded(open => !open),
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),
     onLatest: () => setOffset(undefined),
@@ -2474,6 +2660,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     onInspectSubagent: (agent: SubagentAgent) => callbacksRef.current.onInspectSubagent(agent),
     onPrevSubagentRun: () => callbacksRef.current.onPrevSubagentRun(),
     onNextSubagentRun: () => callbacksRef.current.onNextSubagentRun(),
+    onToggleTodos: () => callbacksRef.current.onToggleTodos(),
     onCloseFind: () => callbacksRef.current.onCloseFind(),
     onQueue: () => callbacksRef.current.onQueue(),
     onLatest: () => callbacksRef.current.onLatest(),
@@ -2631,6 +2818,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
   const hideComposer = dialogBottom > layout.formY;
   const showWelcome = layout.chatRows >= 4 && !items.length && !state.forkOrigin && !value.text && !files.length
     && !panel && !slashOpen && !mentionOpen && !find && !busy && !switching;
+  const scrollPercent = showLatest && bottom > 0 ? Math.round((top / bottom) * 100) : undefined;
   const bottomPad = height - 1 - layout.footerY;
   const selectionSpan = highlight ?? currentMatch;
   const focusedTool = focus === 'tools' ? toolFocus : undefined;
@@ -2680,22 +2868,23 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
                   onInspectAgent={ui.onInspectSubagent}
                   onPrevRun={ui.onPrevSubagentRun}
                   onNextRun={ui.onNextSubagentRun}/>}
+                {showTodoDock && turnTodos && <TodoDock summary={turnTodos} width={w} expanded={todoExpanded} theme={palette} onToggle={ui.onToggleTodos}/>}
                 {showWidgetDock && <ExtensionWidgets widgets={aboveWidgets} width={w} theme={palette}/>}
               </Box>
           )}
           <StatusBar width={w} hidden={Boolean(modal)} find={Boolean(find && findView)} findRow={findView?.rows[0]}
             matchCount={matches.length} matchIndex={matchIndex}
             toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={state.activity}
-            startedAt={state.turnStartedAt} animating={animating}
+            startedAt={state.turnStartedAt} streamChars={liveStreamChars} showRate={!hasRunningTool} animating={animating}
             statusText={statusText} statusTone={statusTone}
-            subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} showStop={showStop} theme={palette}
+            subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} scrollPercent={scrollPercent} showStop={showStop} theme={palette}
             onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onSubagents={ui.onSubagents} onQueue={ui.onQueue}
             onLatest={ui.onLatest} onStop={ui.onStop}/>
           {hideComposer
             ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
             : <Composer layout={layout} value={value.text} view={editor}
               model={model} thinking={thinking}
-              busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} theme={palette}
+              busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} planMode={planMode} theme={palette}
               onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
               filenames={filenames} onManage={ui.onManage}/>}
           <Row width={w}/>

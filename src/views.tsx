@@ -8,7 +8,7 @@ import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
 import {Spinner} from './spinner.js';
-import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, widthOf, wrap, wrapRows} from './text.js';
+import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, tokenizePromptLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
 import {
   formatAgentUsage, formatRunSummary, indexSubagents, isMultiAgentRun, isSubagentTool, runCounts,
@@ -69,6 +69,23 @@ export function Cut({text, width, tone = color.text, bold = false, italic = fals
   text: string; width: number; tone?: string; bold?: boolean; italic?: boolean;
 }) {
   return <Text color={tone} bold={bold} italic={italic} wrap="truncate-end">{clip(text, width)}</Text>;
+}
+
+export function PromptText({text, width, isFirstLine = false, bold = false}: {
+  text: string; width: number; isFirstLine?: boolean; bold?: boolean;
+}) {
+  const shown = clip(text, width);
+  if (!shown) return null;
+  const tokens = tokenizePromptLine(shown, isFirstLine);
+  if (tokens.length === 1 && tokens[0]!.kind === 'plain') {
+    return <Text color={color.text} bold={bold} wrap="truncate-end">{shown}</Text>;
+  }
+  return <Text wrap="truncate-end">{tokens.map((tok, idx) => {
+    if (tok.kind === 'command') return <Text key={idx} color={color.inlineCode} bold>{tok.text}</Text>;
+    if (tok.kind === 'mention') return <Text key={idx} color={color.codeKeyword} bold={bold}>{tok.text}</Text>;
+    if (tok.kind === 'shell') return <Text key={idx} color={color.warning} bold>{tok.text}</Text>;
+    return <Text key={idx} color={color.text} bold={bold}>{tok.text}</Text>;
+  })}</Text>;
 }
 
 export function Between({left, right}: {left?: ReactNode; right?: ReactNode}) {
@@ -1187,7 +1204,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     return <HitBox width={width} height={1} backgroundColor={color.bubble}
       onPress={onInfo} aria-role="button" aria-label="消息操作">
       <Text color={color.brand}>{first ? '  ❯ ' : '    '}</Text>
-      <Box flexGrow={1}>{highlighted ?? <Cut text={row.text} width={textWidth} bold={row.bold}/>}</Box>
+      <Box flexGrow={1}>{highlighted ?? <PromptText text={row.text} width={textWidth} isFirstLine={Boolean(first)} bold={row.bold}/>}</Box>
       {first && time && <Text color={color.muted}>{time}  </Text>}
     </HitBox>;
   }

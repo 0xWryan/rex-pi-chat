@@ -11,14 +11,16 @@ import {createElement} from 'react';
 
 import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, HELP_CHOICES} from '../dist/app-helpers.js';
 import {Chat} from '../dist/chat.js';
-import {draft, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
+import {draft, editorView, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
 import {addWorktree, gitDiffFiles, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
-import {collectEnvironmentChoices, contextBreakdown, rewindCheckpoints} from '../dist/inspector.js';
-import {DialogPanel, measurePanel, SlashPopup} from '../dist/panels.js';
+import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
+import {Composer, composerTriggerLayout, DialogPanel, formatSplitPreview, measurePanel, SlashPopup, TodoDock, todoDockHeight} from '../dist/panels.js';
 import {DEFAULT_UI_SETTINGS, findModelMatch, readUiSettings, recordRecentModel, writeUiSettings} from '../dist/settings.js';
+import {ActivityLine} from '../dist/spinner.js';
 import {SubagentPanel, subagentPanelLayout} from '../dist/subagent-panel.js';
 import {editInExternalEditor, parseCommandLine, TerminalInput} from '../dist/terminal.js';
-import {cleanText, widthOf} from '../dist/text.js';
+import {cleanText, tokenizePromptLine, widthOf} from '../dist/text.js';
+import {applyScheme, applyThemePreset, color as themeColor, THEME_PRESETS} from '../dist/theme.js';
 import {layoutFor} from '../dist/views.js';
 
 const noop = () => {};
@@ -46,8 +48,8 @@ test('Item 2: UiSettings persists locally and Chat RPC setting mutators update s
   t.after(() => rm(dir, {recursive: true, force: true}));
   const file = join(dir, 'settings.json');
   assert.deepEqual(readUiSettings(file), DEFAULT_UI_SETTINGS);
-  writeUiSettings({notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet']}, file);
-  assert.deepEqual(readUiSettings(file), {notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet']});
+  writeUiSettings({notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet'], theme: 'grok'}, file);
+  assert.deepEqual(readUiSettings(file), {notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet'], theme: 'grok'});
 
   const script = join(dir, 'fake-pi-settings');
   await writeFile(script, [
@@ -477,4 +479,199 @@ test('Daily upgrade 8: gitDiffFiles parses staged/unstaged/untracked counts and 
   assert.ok(out.includes('a.ts'));
   assert.ok(out.includes('+3 -1'));
   assert.ok(out.includes('const z = 3;'));
+});
+
+test('UI upgrades 1 & 2: Plan Review modal and TodoDock extraction + rendering', () => {
+  assert.ok(BUILTIN_COMMANDS.has('/plan') && BUILTIN_COMMANDS.has('/todos') && BUILTIN_COMMANDS.has('/theme'));
+  assert.ok(BUSY_SAFE_COMMANDS.has('/todos') && BUSY_SAFE_COMMANDS.has('/theme'));
+  assert.ok(buildPlanPrompt('优化构建速度').includes('只读规划阶段'));
+
+  const wideLayout = layoutFor(104, 28, 1);
+  const planPreview = ['实施计划预览', 'a 批准执行 · s 提出修改', '', '1. 拆分模块', '2. 补齐单测'];
+  const planPanel = {
+    title: 'Plan Review',
+    variant: 'plan',
+    options: [
+      {group: '审阅操作', label: '批准并开始执行', detail: 'a', preview: planPreview, action: noop},
+      {group: '审阅操作', label: '提出修改意见', detail: 's', preview: planPreview, action: noop},
+    ],
+  };
+  const metrics = measurePanel(wideLayout, planPanel, 0);
+  const planOut = cleanText(renderToString(createElement(Box, {width: 104, height: 26},
+    createElement(DialogPanel, {panel: planPanel, selected: 0, metrics, onClose: noop, onChoose: noop, onNavigate: noop, onSearch: noop, onField: noop}),
+  ), {columns: 104}));
+  assert.ok(planOut.includes('批准并开始执行'));
+  assert.ok(planOut.includes('1. 拆分模块'));
+  assert.ok(planOut.includes('v 全文'));
+
+  // latestTurnAssistantText must never leak a previous turn's assistant reply when the latest turn errored.
+  assert.equal(latestTurnAssistantText([
+    {kind: 'user', id: 'u1', text: 'old'},
+    {kind: 'assistant', id: 'a1', text: 'stale old reply'},
+    {kind: 'user', id: 'u2', text: 'new plan'},
+    {kind: 'error', id: 'e2', text: 'API timeout'},
+  ]), undefined);
+  assert.equal(latestTurnAssistantText([
+    {kind: 'user', id: 'u1', text: 'old'},
+    {kind: 'assistant', id: 'a1', text: 'old'},
+    {kind: 'user', id: 'u2', text: 'new plan'},
+    {kind: 'assistant', id: 'a2', text: 'fresh plan'},
+  ]), 'fresh plan');
+
+  // Extract todos from structured tool call and markdown checklist fallback (ignoring fenced code blocks).
+  const fencedOnly = [
+    {kind: 'user', id: 'u0', text: 'show example'},
+    {kind: 'assistant', id: 'a0', text: '```md\n- [x] example 1\n- [ ] example 2\n```'},
+  ];
+  assert.equal(extractTurnTodos(fencedOnly), undefined);
+
+  const longToolItems = [
+    {kind: 'user', id: 'u1', text: 'do work'},
+    {
+      kind: 'tool', id: 't1', name: 'update_plan', status: 'done', output: 'ok',
+      args: {
+        steps: [
+          {title: '步骤一', status: 'completed'},
+          {title: '步骤二', status: 'completed'},
+          {title: '步骤三', status: 'completed'},
+          {title: '步骤四进行中', status: 'in_progress'},
+          {title: '步骤五待办', status: 'pending'},
+        ],
+      },
+    },
+  ];
+  const fromTool = extractTurnTodos(longToolItems);
+  assert.equal(fromTool?.done, 3);
+  assert.equal(fromTool?.total, 5);
+  assert.equal(fromTool?.active?.text, '步骤四进行中');
+  assert.equal(todoDockHeight(fromTool, false), 1);
+  assert.equal(todoDockHeight(fromTool, true), 4);
+
+  const mdItems = [
+    {kind: 'user', id: 'u2', text: 'plan'},
+    {kind: 'assistant', id: 'a2', text: '- [x] 完成调研\n- [ ] 实现功能\n- [ ] 验证构建'},
+  ];
+  const fromMd = extractTurnTodos(mdItems);
+  assert.equal(fromMd?.done, 1);
+  assert.equal(fromMd?.total, 3);
+  assert.equal(fromMd?.active?.text, '实现功能');
+
+  // Expanded TodoDock centers its 3-row window on the active step instead of getting stuck on items 0..2.
+  const dockOut = cleanText(renderToString(createElement(TodoDock, {
+    summary: fromTool, width: 72, expanded: true, onToggle: noop,
+  }), {columns: 72}));
+  assert.ok(dockOut.includes('3/5'));
+  assert.ok(dockOut.includes('步骤四进行中'));
+  assert.ok(dockOut.includes('步骤五待办'));
+  assert.ok(dockOut.includes('+2 [收起]'));
+});
+
+test('UI upgrades 3, 4, 5, 6, 7, 8 & 9: Composer modes/highlighting/counter, diff bg tint, live tokens, modal progress, and themes', t => {
+  t.after(() => { applyThemePreset('default', 'dark'); });
+
+  // Item 4: prompt syntax tokenizer preserves exact characters and ignores filesystem paths in prose & !shell args
+  const tokens = tokenizePromptLine('/plan 检查 @src/app.tsx 和 /usr/local/bin/node 的渲染', true);
+  assert.equal(tokens.map(tok => tok.text).join(''), '/plan 检查 @src/app.tsx 和 /usr/local/bin/node 的渲染');
+  assert.equal(tokens[0]?.kind, 'command');
+  assert.ok(tokens.some(tok => tok.kind === 'mention' && tok.text === '@src/app.tsx'));
+  assert.ok(!tokens.some(tok => tok.kind === 'command' && tok.text.includes('usr')));
+  const shellTokens = tokenizePromptLine('!!ls /usr/local/bin @README.md', true);
+  assert.equal(shellTokens[0]?.kind, 'shell');
+  assert.equal(shellTokens[0]?.text, '!!ls');
+  assert.ok(!shellTokens.some(tok => tok.kind === 'command'));
+  assert.ok(shellTokens.some(tok => tok.kind === 'mention' && tok.text === '@README.md'));
+
+  // Items 3 & 8: Composer mode badges (! Shell, Plan) and multiline draft counter preserve exact lane width and modelOffset
+  const layout = layoutFor(90, 28, 3);
+  const longText = '第一行\n第二行\n!第三行';
+  const multiOut = cleanText(renderToString(createElement(Composer, {
+    layout, value: longText, view: editorView(draft(longText), layout.lane - 6, 3),
+    model: 'Claude Sonnet', thinking: 'High', ready: true, busy: false, planMode: true,
+    onEdit: noop, onModel: noop, onThinking: noop,
+  }), {columns: 90}));
+  for (const line of multiOut.split('\n')) assert.equal(widthOf(line), layout.lane);
+  assert.ok(multiOut.includes('3 行'));
+  assert.ok(multiOut.includes('◇ Plan 只读'));
+  const bottomLine = multiOut.split('\n').at(-1);
+  const anchors = composerTriggerLayout(layout.lane, 'Claude Sonnet', 'High');
+  assert.equal(widthOf(bottomLine.slice(0, bottomLine.indexOf(anchors.modelLabel))), anchors.modelOffset);
+
+  const shellLayout = layoutFor(90, 28, 1);
+  const shellOut = cleanText(renderToString(createElement(Composer, {
+    layout: shellLayout, value: '!npm test', view: editorView(draft('!npm test'), shellLayout.lane - 6, 1),
+    model: 'Claude Sonnet', thinking: 'High', ready: true, busy: false,
+    onEdit: noop, onModel: noop, onThinking: noop,
+  }), {columns: 90}));
+  assert.ok(shellOut.includes('! Shell'));
+
+  // Item 5: Diff preview classifies diffAddBg / diffDelBg backgrounds and renders split view cleanly
+  const diffPreviewLines = ['src/app.tsx (+2 -1)', '@@ -1,2 +1,3 @@', '-old line', '+new line'];
+  const formattedDiff = formatSplitPreview(diffPreviewLines, 40, true);
+  assert.equal(formattedDiff[2]?.bg, 'diffDelBg');
+  assert.equal(formattedDiff[2]?.tone, 'error');
+  assert.equal(formattedDiff[3]?.bg, 'diffAddBg');
+  assert.equal(formattedDiff[3]?.tone, 'success');
+  const diffLayout = layoutFor(100, 28, 1);
+  const diffPanel = {
+    title: 'Git changes',
+    variant: 'diff',
+    options: [{
+      group: 'Unstaged',
+      label: 'src/app.tsx',
+      detail: '+2 -1',
+      preview: diffPreviewLines,
+      action: noop,
+    }],
+  };
+  const diffMetrics = measurePanel(diffLayout, diffPanel, 0);
+  const rawDiffOut = renderToString(createElement(Box, {width: 100, height: 26},
+    createElement(DialogPanel, {panel: diffPanel, selected: 0, metrics: diffMetrics, onClose: noop, onChoose: noop, onNavigate: noop, onSearch: noop, onField: noop}),
+  ), {columns: 100});
+  if (rawDiffOut.includes('\x1b[')) {
+    assert.match(rawDiffOut, /\x1b\[(?:[0-9;]*;)?(?:4[0-7]|10[0-7]|48;[25];)/);
+  }
+  assert.ok(cleanText(rawDiffOut).includes('+new line'));
+
+  // Item 6: Live streaming chars & ActivityLine throughput
+  const streamItems = [
+    {kind: 'user', id: 'u1', text: 'old'},
+    {kind: 'assistant', id: 'a1', text: 'x'.repeat(5000)},
+    {kind: 'user', id: 'u2', text: 'new'},
+    {kind: 'thinking', id: 'th2', text: 't'.repeat(350)},
+    {kind: 'assistant', id: 'stream', text: 'a'.repeat(700)},
+  ];
+  assert.equal(streamOutputChars(streamItems), 1050);
+  const actOut = cleanText(renderToString(createElement(ActivityLine, {
+    text: 'Pi 正在回复…', width: 60, startedAt: Date.now() - 2000, streamChars: 1050, animating: true,
+  }), {columns: 60}));
+  assert.ok(actOut.includes('↓300 tok'));
+  assert.ok(actOut.includes('/s'));
+  const toolActOut = cleanText(renderToString(createElement(ActivityLine, {
+    text: '正在运行 bash…', width: 60, startedAt: Date.now() - 20000, streamChars: 1050, showRate: false, animating: true,
+  }), {columns: 60}));
+  assert.ok(toolActOut.includes('↓300 tok'));
+  assert.ok(!toolActOut.includes('/s'));
+
+  // Item 7: Paged DialogPanel shows range indicator in header with exact border width
+  const manyOptions = Array.from({length: 25}, (_, i) => ({label: `Item ${i + 1}`, action: noop}));
+  const pagedPanel = {title: 'Models', variant: 'picker', options: manyOptions};
+  const pagedLayout = layoutFor(80, 24, 1);
+  const pagedMetrics = measurePanel(pagedLayout, pagedPanel, 0);
+  const pagedOut = cleanText(renderToString(createElement(Box, {width: 80, height: 22},
+    createElement(DialogPanel, {panel: pagedPanel, selected: 0, metrics: pagedMetrics, onClose: noop, onChoose: noop, onNavigate: noop, onSearch: noop, onField: noop}),
+  ), {columns: 80}));
+  assert.ok(pagedOut.includes('/25'));
+  const pagedTop = pagedOut.split('\n').find(line => line.includes('┌─'));
+  assert.ok(pagedTop && widthOf(pagedTop.trim()) === pagedMetrics.width);
+
+  // Item 9: Theme presets switch palettes and explicit preset stays sticky across applyScheme
+  assert.equal(THEME_PRESETS.length, 4);
+  const grokPalette = applyThemePreset('grok');
+  assert.equal(grokPalette.brand, '#7CC4FA');
+  assert.equal(applyScheme('light').brand, '#7CC4FA');
+  const paperPalette = applyThemePreset('paper');
+  assert.equal(paperPalette.canvas, '#FBF9F5');
+  const defaultLight = applyThemePreset('default', 'light');
+  assert.equal(defaultLight.canvas, '#FAFAF9');
+  assert.equal(themeColor.canvas, '#FAFAF9');
 });

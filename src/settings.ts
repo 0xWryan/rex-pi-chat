@@ -2,12 +2,15 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 
+import {THEME_PRESETS, type ThemePreset} from './theme.js';
+
 export type UiSettings = {
   notifications: boolean;
   autoOpenSubagents: boolean;
   confirmQuitBusy: boolean;
   autoRetry: boolean;
   recentModels: string[];
+  theme: ThemePreset;
 };
 
 export const DEFAULT_UI_SETTINGS: UiSettings = {
@@ -16,7 +19,10 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   confirmQuitBusy: true,
   autoRetry: true,
   recentModels: [],
+  theme: 'default',
 };
+
+const VALID_THEMES = new Set<string>(THEME_PRESETS.map(t => t.id));
 
 export function modelKey(provider: string, modelId: string): string {
   return `${provider}/${modelId}`;
@@ -84,6 +90,7 @@ export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
       confirmQuitBusy: typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
       autoRetry: typeof obj.autoRetry === 'boolean' ? obj.autoRetry : DEFAULT_UI_SETTINGS.autoRetry,
       recentModels,
+      theme: typeof obj.theme === 'string' && VALID_THEMES.has(obj.theme) ? obj.theme as ThemePreset : DEFAULT_UI_SETTINGS.theme,
     };
   } catch {
     return {...DEFAULT_UI_SETTINGS, recentModels: []};
