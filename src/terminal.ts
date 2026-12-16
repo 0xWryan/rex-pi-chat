@@ -1,4 +1,7 @@
-import {spawn} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {StringDecoder} from 'node:string_decoder';
 import type {ReadStream} from 'node:tty';
@@ -9,7 +12,8 @@ export type TerminalEvent =
   | {kind: 'click'; x: number; y: number}
   | {kind: 'drag' | 'release'; x: number; y: number}
   | {kind: 'wheel'; x: number; y: number; delta: number}
-  | {kind: 'help'};
+  | {kind: 'help'}
+  | {kind: 'settings'};
 
 const pasteStart = '\x1b[200~';
 const pasteEnd = '\x1b[201~';
@@ -21,7 +25,9 @@ const schemeReport = /^\x1b\[\?997;([12])n/;
 const partialScheme = /^\x1b\[\?(?:9(?:9(?:7(?:;[12]?)?)?)?)?$/;
 const help = /^(?:\x1bOP|\x1b\[P|\x1b\[11~|\x1b\[57364(?:;1(?::[12])?)?u)/;
 const helpRelease = /^\x1b\[57364;1:3u/;
-const partial = /^\x1b(?:O|\[(?:<[\d;]*|1[1]?|2(?:0[0]?)?|5(?:7(?:3(?:6(?:4(?:;(?:1(?::[123]?)?)?)?)?)?)?)?)?)?$/;
+const settingsKey = /^(?:\x1bOQ|\x1b\[Q|\x1b\[12~|\x1b\[57365(?:;1(?::[12])?)?u)/;
+const settingsRelease = /^\x1b\[57365;1:3u/;
+const partial = /^\x1b(?:O|\[(?:<[\d;]*|1[12]?|2(?:0[0]?)?|5(?:7(?:3(?:6(?:[45](?:;(?:1(?::[123]?)?)?)?)?)?)?)?)?)?$/;
 
 // Ink owns the keyboard, IME and paste handling. Route SGR mouse reports and
 // F1 before those reports reach its keyboard decoder.
@@ -202,7 +208,7 @@ export class TerminalInput extends PassThrough {
         }
         continue;
       }
-      const release = helpRelease.exec(this.waiting);
+      const release = helpRelease.exec(this.waiting) ?? settingsRelease.exec(this.waiting);
       if (release) {
         this.waiting = this.waiting.slice(release[0].length);
         continue;
@@ -213,6 +219,14 @@ export class TerminalInput extends PassThrough {
         this.flushWheel();
         this.waiting = this.waiting.slice(shortcut[0].length);
         this.listener?.({kind: 'help'});
+        continue;
+      }
+      const settingsMatch = settingsKey.exec(this.waiting);
+      if (settingsMatch) {
+        flushKeyboard();
+        this.flushWheel();
+        this.waiting = this.waiting.slice(settingsMatch[0].length);
+        this.listener?.({kind: 'settings'});
         continue;
       }
       if (partial.test(this.waiting) || partialScheme.test(this.waiting)) {
@@ -321,4 +335,108 @@ export function copyToClipboard(text: string, onWrite?: (error?: Error | null) =
   }
 
   finish(new Error('剪贴板内容超出 OSC 52 上限'));
+}
+
+function sanitizeOscText(text: string): string {
+  return text.replace(/[\x00-\x1f\x7f;]+/g, ' ').trim();
+}
+
+export function notificationSequence(title: string, body: string, termProgram = process.env.TERM_PROGRAM): string {
+  const safeTitle = sanitizeOscText(title) || 'Pi Chat';
+  const safeBody = sanitizeOscText(body);
+  // Emit a single protocol per terminal to prevent duplicate notifications.
+  if (termProgram === 'iTerm.app') {
+    return `\x1b]9;${safeTitle}: ${safeBody}\x07`;
+  }
+  return `\x1b]777;notify;${safeTitle};${safeBody}\x07`;
+}
+
+export function notifyTerminal(title: string, body: string): void {
+  if (!process.stdout.isTTY) return;
+  try {
+    process.stdout.write(notificationSequence(title, body));
+  } catch {
+    // Best-effort notification.
+  }
+}
+
+export function parseCommandLine(command: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let quote: '"' | '\'' | undefined;
+  let hasToken = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i]!;
+    if (quote === '\'') {
+      if (ch === '\'') quote = undefined;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = undefined;
+      else if (ch === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\')) {
+        current += command[++i]!;
+      } else current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        args.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      current += command[++i]!;
+      hasToken = true;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) args.push(current);
+  return args;
+}
+
+export function editInExternalEditor(
+  initialText: string,
+  terminal: TerminalInput,
+  options?: {restoreMouse?: boolean; onAfterSpawn?: () => void},
+): {text?: string; error?: string} {
+  if (!process.stdout.isTTY || !process.stdin.isTTY) {
+    return {error: '仅交互终端支持外置编辑器'};
+  }
+  const editorCmd = (process.env.VISUAL || process.env.EDITOR || 'vi').trim();
+  const [bin, ...args] = parseCommandLine(editorCmd);
+  if (!bin) return {error: '未配置 $VISUAL / $EDITOR'};
+  let dir = '';
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'pi-chat-edit-'));
+    const file = join(dir, 'prompt.md');
+    writeFileSync(file, initialText, {mode: 0o600});
+    terminal.setRawMode(false);
+    // Leave Ink's alternate screen and disable mouse reporting before handing the TTY to $EDITOR.
+    process.stdout.write(mouseOff + '\x1b[?1049l');
+    const res = spawnSync(bin, [...args, file], {stdio: 'inherit'});
+    if (res.error) return {error: res.error.message};
+    if (res.status !== 0 && res.status !== null) return {error: `${bin} 退出码 ${res.status}`};
+    return {text: readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')};
+  } catch (error) {
+    return {error: error instanceof Error ? error.message : String(error)};
+  } finally {
+    // Re-enter Ink's alternate screen, clear any residue, and restore mouse mode only when not in nativeSelect.
+    const restoreSeq = '\x1b[?1049h\x1b[H\x1b[2J\x1b[6 q' + (options?.restoreMouse === false ? '' : mouseOn);
+    try { process.stdout.write(restoreSeq); } catch { /* ignore */ }
+    try { terminal.setRawMode(true); } catch { /* ignore */ }
+    try { options?.onAfterSpawn?.(); } catch { /* ignore */ }
+    if (dir) {
+      try { rmSync(dir, {recursive: true, force: true}); } catch { /* ignore */ }
+    }
+  }
 }

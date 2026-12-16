@@ -2,14 +2,15 @@ import type {Attachment} from './attachments.js';
 import type {Chat, Dialog} from './chat.js';
 import type {Choice, SlashItem} from './panels.js';
 import type {Point} from './pointer.js';
-import {oneLine} from './text.js';
+import {oneLine, userText} from './text.js';
 import type {Item} from './transcript.js';
 import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
   | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
-  | 'branches' | 'sessions' | 'fork' | 'help' | 'archive' | 'actions' | 'rename'
-  | 'context' | 'files' | 'commands' | 'code' | 'attachments' | 'changelog';
+  | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'help' | 'archive' | 'actions' | 'rename'
+  | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd'
+  | 'files' | 'commands' | 'code' | 'attachments' | 'changelog' | 'subagent' | 'supervisor';
 
 export type Menu = {
   id: number;
@@ -17,43 +18,55 @@ export type Menu = {
   kind: MenuKind;
   options?: Choice[];
   description?: string;
+  back?: () => void;
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
   changelog: 'Changelog',
   diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
   actions: '更多操作', archive: '已归档', rename: '重命名会话', context: 'Context',
-  files: '引用项目路径', commands: '命令', code: '代码',
-  models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', fork: '分叉会话', help: '快捷键与用量',
+  settings: 'Settings', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree',
+  files: '引用项目路径', commands: '命令面板', code: '代码', subagent: 'Subagent', supervisor: '子代理决策',
+  models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', dashboard: 'Dashboard',
+  fork: '分叉会话', rewind: 'Rewind 检查点', tree: '会话分支树', help: '快捷键与用量',
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
+  diff: '搜索改动文件…',
   archive: '搜索已归档会话…',
   files: '搜索项目文件，可附加行号（再按 @ 输入字符）…',
-  commands: '搜索命令…',
+  commands: '搜索命令与设置…',
   models: '搜索模型或提供商…',
   branches: '搜索本地分支…',
   sessions: '搜索标题或聊天内容…',
+  dashboard: '搜索工作区会话…',
   fork: '搜索分叉点消息…',
+  rewind: '搜索回退检查点…',
+  tree: '搜索分支节点…',
 };
 
 export const HELP_CHOICES: Choice[] = [
-  {label: '跳到上一条 / 下一条提问', detail: 'Ctrl+↑ / Ctrl+↓'},
-  {label: '查找会话内容', detail: 'Ctrl+F · ↑ ↓ 跳转'},
-  {label: '添加或管理附件 / 粘贴图片', detail: 'Ctrl+G / Ctrl+V'},
-  {label: '拖选复制 / 原生选择模式', detail: '鼠标拖动 / Ctrl+Y'},
-  {label: '命令面板 / 引用文件', detail: 'Ctrl+K / @'},
-  {label: '发送 / 运行中引导', detail: 'Enter'},
-  {label: '换行 / 运行中排队跟进', detail: 'Shift+Enter / Alt+Enter'},
-  {label: '直接执行 Shell（!! 忽略上下文）', detail: '!cmd / !!cmd'},
-  {label: '展开 / 折叠全部工具与思考', detail: 'Ctrl+O'},
-  {label: '切换推理级别（循环 / 菜单）', detail: 'Shift+Tab / Ctrl+T'},
-  {label: '切换模型 / 分支', detail: 'Ctrl+P · Ctrl+L / /branch'},
-  {label: '展开 / 收起左侧会话栏', detail: 'Ctrl+B'},
-  {label: '新建 / 搜索会话 / 分叉', detail: 'Ctrl+N / Ctrl+R / /fork'},
-  {label: 'Compact context / Rex 分屏', detail: '/compact / /split'},
-  {label: '停止生成 / 退出', detail: 'Esc · Ctrl+C / Ctrl+Q'},
-  {label: '滚动 / 跟随最新', detail: 'PgUp · PgDn / Ctrl+End'},
+  {group: '编辑与发送', label: '发送 / 运行中引导', detail: 'Enter'},
+  {group: '编辑与发送', label: '换行 / 运行中排队跟进', detail: 'Shift+Enter / Alt+Enter'},
+  {group: '编辑与发送', label: '双击清空草稿 / 空草稿打开 Rewind', detail: 'Esc Esc'},
+  {group: '编辑与发送', label: '删除至行首 / 删除前词 / 行首行尾', detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E'},
+  {group: '编辑与发送', label: '外置 $EDITOR 编辑长草稿', detail: 'Ctrl+X / /edit'},
+  {group: '编辑与发送', label: '直接执行 Shell（!! 忽略上下文）', detail: '!cmd / !!cmd'},
+  {group: '编辑与发送', label: '添加或管理附件 / 粘贴图片', detail: 'Ctrl+G / Ctrl+V'},
+  {group: '导航与查找', label: '命令面板 / 行内 @ 文件模糊补全', detail: 'Ctrl+K / @file'},
+  {group: '导航与查找', label: '查找会话内容 / 跳转提问', detail: 'Ctrl+F / Ctrl+↑↓'},
+  {group: '导航与查找', label: '拖选复制 / 原生选择模式', detail: '鼠标拖动 / Ctrl+Y'},
+  {group: '导航与查找', label: '滚动 / 跟随最新', detail: 'PgUp · PgDn / Ctrl+End'},
+  {group: '子代理与工具', label: '打开 / 聚焦子代理运行面板', detail: 'Ctrl+A（空草稿）/ /agents'},
+  {group: '子代理与工具', label: '面板快捷操作（引导 / 复制 / 打开）', detail: 's / c / o / Enter'},
+  {group: '子代理与工具', label: '展开 / 折叠全部工具与思考', detail: 'Ctrl+O'},
+  {group: '子代理与工具', label: '模型选单 / 快切轮换 / 推理级别', detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
+  {group: '会话与 Git', label: '多会话总览 / 分支树 / 检查点回退', detail: '/dashboard · /tree · /rewind'},
+  {group: '会话与 Git', label: '克隆会话 / 重载配置 / 双栏 Diff', detail: '/clone · /reload · /diff'},
+  {group: '会话与 Git', label: '设置面板 / 环境诊断 / Worktree', detail: 'F2 · /settings · /inspect · /worktree'},
+  {group: '会话与 Git', label: '展开侧栏 / 新建 / 搜索会话', detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
+  {group: '会话与 Git', label: 'Compact context / Rex 分屏', detail: '/compact / /split'},
+  {group: '会话与 Git', label: '停止生成 / 安全退出', detail: 'Esc · Ctrl+C / Ctrl+Q'},
 ];
 
 export const SOURCE_BADGES: Record<string, string> = {
@@ -68,35 +81,53 @@ export const MAX_ATTACHMENT_SESSIONS = 8;
 
 export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
   return [
-    {command: '/new', description: '新建空白会话'},
+    {command: '/new', description: '新建空白会话 (/clear)'},
+    {command: '/clear', description: '清空并新建空白会话 (/new 别名)'},
+    {command: '/clone', description: '完整克隆当前会话开平行分支'},
+    {command: '/reload', description: '重载 Pi 扩展、Skills 与规则配置'},
     {command: '/archive', description: '查看并恢复已归档会话'},
-    {command: '/context', description: 'Context window'},
+    {command: '/context', description: 'Context window 与占比拆解'},
+    {command: '/dashboard', description: '多会话总览与预览面板'},
     {command: '/resume', description: '切换或搜索历史会话'},
-    {command: '/model', description: '切换模型与提供商'},
+    {command: '/rewind', description: '回退到历史检查点 (Esc Esc)'},
+    {command: '/model', description: '切换模型 (/model 关键词直切)'},
     {command: '/thinking', description: '调整推理思考强度'},
     {command: '/branch', description: '切换本地 Git 分支'},
+    {command: '/worktree', description: '查看或新建隔离 Git Worktree'},
     {command: '/compact', description: 'Compact context'},
     {command: '/fork', description: '从历史消息分叉新会话'},
+    {command: '/tree', description: '查看并切换会话分支树'},
+    {command: '/settings', description: '开关运行设置与通知偏好'},
+    {command: '/inspect', description: '查看扩展、Skills、子代理与规则诊断'},
     {command: '/name', description: '重命名当前会话 (/name 标题)'},
-    {command: '/diff', description: '审阅工作区变更'},
+    {command: '/diff', description: '双栏审阅工作区 Git 变更'},
+    {command: '/files', description: '按目录浏览并引用项目文件或目录'},
     {command: '/status', description: '查看 Git 工作区状态'},
     {command: '/copy', description: '复制最近一条 AI 回复'},
     {command: '/export', description: '导出当前会话为 HTML'},
     {command: '/expand', description: '展开或折叠全部工具与思考'},
+    {command: '/edit', description: '在 $EDITOR 中编辑当前草稿 (Ctrl+X)'},
+    {command: '/agents', description: '打开或收起子代理运行面板'},
+    {command: '/notify', description: '开关长任务完成与确认提醒'},
     ...(hasWorkspace ? [{command: '/split', description: '在 Rex 中打开右侧分屏终端', badge: 'Rex'}] : []),
     {command: '/help', description: '查看快捷键与会话用量'},
     {command: '/changelog', description: '查看 Pi Chat 更新记录'},
+    {command: '/quit', description: '退出 Pi Chat (Ctrl+Q)'},
+    {command: '/exit', description: '退出 Pi Chat (/quit 别名)'},
   ];
 }
 
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
-  '/new', '/archive', '/context', '/resume', '/model', '/thinking', '/branch', '/changelog',
-  '/compact', '/fork', '/name', '/diff', '/status', '/copy', '/export', '/expand', '/split', '/help',
+  '/new', '/clear', '/clone', '/reload', '/archive', '/context', '/dashboard', '/resume', '/rewind', '/model',
+  '/thinking', '/branch', '/worktree', '/changelog', '/compact', '/fork', '/tree', '/settings', '/inspect', '/name',
+  '/diff', '/files', '/status', '/copy', '/export', '/expand', '/edit', '/agents', '/notify', '/split', '/help',
+  '/quit', '/exit',
 ]);
 
 // Read-only UI commands that are safe to run while Pi is busy streaming/working.
 export const BUSY_SAFE_COMMANDS: ReadonlySet<string> = new Set([
-  '/help', '/copy', '/expand', '/diff', '/status', '/context', '/archive', '/resume', '/split', '/changelog',
+  '/help', '/copy', '/expand', '/edit', '/agents', '/notify', '/tree', '/settings', '/inspect', '/dashboard', '/worktree',
+  '/diff', '/files', '/status', '/context', '/archive', '/resume', '/split', '/changelog', '/quit', '/exit',
 ]);
 
 export function isBuiltinOrBash(text: string): boolean {
@@ -136,7 +167,8 @@ export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, b
 }
 
 export function clampDragPoint(eventX: number, eventY: number, layout: Layout, top: number): Point {
-  const clampedY = clamp(eventY, layout.chatY, Math.max(layout.chatY, layout.statusY - 1));
+  const chatBottom = layout.chatY + layout.chatRows;
+  const clampedY = clamp(eventY, layout.chatY, Math.max(layout.chatY, chatBottom - 1));
   return {x: eventX - layout.laneLeft - 2, y: top + clampedY - layout.chatY};
 }
 
@@ -239,4 +271,107 @@ export function extensionChoices(chat: Chat, dialog: Dialog): Choice[] {
     ];
   }
   return [];
+}
+
+export type TreeNodeLike = {
+  entry: {
+    id: string;
+    type: string;
+    timestamp?: string;
+    message?: {role?: string; content?: unknown};
+  };
+  children: TreeNodeLike[];
+  label?: string;
+};
+
+export type FlatTreeRow = {
+  entryId: string;
+  label: string;
+  detail: string;
+  active: boolean;
+  isLeaf: boolean;
+  canFork: boolean;
+};
+
+export function flattenSessionTree(roots: readonly TreeNodeLike[], leafId: string | null | undefined): FlatTreeRow[] {
+  const activeIds = new Set<string>();
+  const markActive = (node: TreeNodeLike): boolean => {
+    let hit = Boolean(leafId && node.entry.id === leafId);
+    for (const child of node.children) {
+      if (markActive(child)) hit = true;
+    }
+    if (hit) activeIds.add(node.entry.id);
+    return hit;
+  };
+  for (const root of roots) markActive(root);
+
+  // Compress non-user entries by walking through them and surfacing user turns & branch points.
+  type DisplayNode = {
+    entryId: string;
+    text: string;
+    timestamp?: string;
+    active: boolean;
+    isLeaf: boolean;
+    canFork: boolean;
+    children: DisplayNode[];
+  };
+
+  const collectDisplay = (node: TreeNodeLike): DisplayNode[] => {
+    const childDisplays = node.children.flatMap(collectDisplay);
+    const isUser = node.entry.type === 'message' && node.entry.message?.role === 'user';
+    const isLeaf = Boolean(leafId && node.entry.id === leafId);
+    if (!isUser) {
+      if (isLeaf && childDisplays.length === 0 && node.label?.trim()) {
+        return [{
+          entryId: node.entry.id,
+          text: oneLine(node.label),
+          timestamp: node.entry.timestamp,
+          active: true,
+          isLeaf: true,
+          canFork: false,
+          children: [],
+        }];
+      }
+      return childDisplays;
+    }
+    const raw = userText(node.entry.message?.content as Parameters<typeof userText>[0]);
+    const text = oneLine(node.label || raw) || '(空消息)';
+    return [{
+      entryId: node.entry.id,
+      text,
+      timestamp: node.entry.timestamp,
+      active: activeIds.has(node.entry.id),
+      isLeaf: isLeaf || (activeIds.has(node.entry.id) && childDisplays.every(c => !c.active)),
+      canFork: true,
+      children: childDisplays,
+    }];
+  };
+
+  const displayRoots = roots.flatMap(collectDisplay);
+  const rows: FlatTreeRow[] = [];
+
+  const render = (node: DisplayNode, prefix: string, isLast: boolean, isRoot: boolean) => {
+    const branch = isRoot ? '' : (isLast ? '└─ ' : '├─ ');
+    const dot = node.active ? '● ' : '○ ';
+    const parsedTime = node.timestamp ? new Date(node.timestamp) : undefined;
+    const time = parsedTime && Number.isFinite(parsedTime.getTime()) ? parsedTime.toTimeString().slice(0, 5) : '';
+    const detail = [time, node.isLeaf ? '当前' : node.active ? '主路径' : '分支'].filter(Boolean).join(' · ');
+    rows.push({
+      entryId: node.entryId,
+      label: prefix + branch + dot + node.text,
+      detail,
+      active: node.isLeaf,
+      isLeaf: node.isLeaf,
+      canFork: node.canFork,
+    });
+    const nextPrefix = isRoot ? '' : prefix + (isLast ? '   ' : '│  ');
+    for (let i = 0; i < node.children.length; i++) {
+      render(node.children[i]!, nextPrefix, i === node.children.length - 1, false);
+    }
+  };
+
+  for (let i = 0; i < displayRoots.length; i++) {
+    render(displayRoots[i]!, '', i === displayRoots.length - 1, true);
+  }
+  return rows;
 }

@@ -105,9 +105,10 @@ async function main(): Promise<void> {
   terminal.setRawMode(true);
   rawActive = true;
   try {
+    let clearScreen = () => {};
     const app = render(
       <IconTeardown icons={icons} onUnmount={closeIcons}>
-        <App chat={chat} terminal={terminal}/>
+        <App chat={chat} terminal={terminal} onRedraw={() => { clearScreen(); safeStdoutWrite('\x1b[H\x1b[2J'); }}/>
       </IconTeardown>,
       {
         onRender: icons?.onRender,
@@ -115,6 +116,7 @@ async function main(): Promise<void> {
         exitOnCtrlC: false, kittyKeyboard: {mode: 'auto'},
       },
     );
+    clearScreen = () => app.clear();
     // Ink can paint the previous, wider layout before useWindowSize updates.
     // Discard its wrapped rows before the next incremental frame in the alternate screen.
     let previousColumns = process.stdout.columns;

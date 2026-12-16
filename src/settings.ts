@@ -1,0 +1,100 @@
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
+
+export type UiSettings = {
+  notifications: boolean;
+  autoOpenSubagents: boolean;
+  confirmQuitBusy: boolean;
+  autoRetry: boolean;
+  recentModels: string[];
+};
+
+export const DEFAULT_UI_SETTINGS: UiSettings = {
+  notifications: true,
+  autoOpenSubagents: true,
+  confirmQuitBusy: true,
+  autoRetry: true,
+  recentModels: [],
+};
+
+export function modelKey(provider: string, modelId: string): string {
+  return `${provider}/${modelId}`;
+}
+
+export function recordRecentModel(list: readonly string[], provider: string, modelId: string, limit = 8): string[] {
+  const key = modelKey(provider, modelId);
+  return [key, ...list.filter(item => item !== key)].slice(0, limit);
+}
+
+export function findModelMatch<T extends {provider: string; id: string; name?: string}>(
+  models: readonly T[],
+  rawQuery: string,
+): T | undefined {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return undefined;
+  let best: {model: T; rank: number; len: number} | undefined;
+  for (const model of models) {
+    const id = model.id.toLowerCase();
+    const provider = model.provider.toLowerCase();
+    const full = `${provider}/${id}`;
+    const name = (model.name ?? '').toLowerCase();
+    let rank = -1;
+    if (full === query || id === query) rank = 0;
+    else if (name && name === query) rank = 1;
+    else if (id.startsWith(query) || full.startsWith(query)) rank = 2;
+    else if (name && name.startsWith(query)) rank = 3;
+    else if (id.includes(query)) rank = 4;
+    else if (name && name.includes(query)) rank = 5;
+    else if (full.includes(query) || `${provider} ${name}`.includes(query)) rank = 6;
+    if (rank < 0) continue;
+    const len = id.length;
+    if (!best || rank < best.rank || (rank === best.rank && len < best.len)) {
+      best = {model, rank, len};
+    }
+  }
+  return best?.model;
+}
+
+export function agentDir(): string {
+  const raw = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (!raw) return join(homedir(), '.pi', 'agent');
+  if (raw === '~') return homedir();
+  if (raw.startsWith('~/') || (process.platform === 'win32' && raw.startsWith('~\\'))) {
+    return join(homedir(), raw.slice(2));
+  }
+  return resolve(raw);
+}
+
+export function uiSettingsPath(): string {
+  return join(agentDir(), 'pi-chat', 'settings.json');
+}
+
+export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {...DEFAULT_UI_SETTINGS, recentModels: []};
+    const obj = raw as Record<string, unknown>;
+    const recentModels = Array.isArray(obj.recentModels)
+      ? obj.recentModels.filter((item): item is string => typeof item === 'string' && item.includes('/')).slice(0, 8)
+      : [];
+    return {
+      notifications: typeof obj.notifications === 'boolean' ? obj.notifications : DEFAULT_UI_SETTINGS.notifications,
+      autoOpenSubagents: typeof obj.autoOpenSubagents === 'boolean' ? obj.autoOpenSubagents : DEFAULT_UI_SETTINGS.autoOpenSubagents,
+      confirmQuitBusy: typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
+      autoRetry: typeof obj.autoRetry === 'boolean' ? obj.autoRetry : DEFAULT_UI_SETTINGS.autoRetry,
+      recentModels,
+    };
+  } catch {
+    return {...DEFAULT_UI_SETTINGS, recentModels: []};
+  }
+}
+
+export function writeUiSettings(settings: UiSettings, filePath = uiSettingsPath()): void {
+  try {
+    mkdirSync(dirname(filePath), {recursive: true, mode: 0o700});
+    writeFileSync(filePath, JSON.stringify(settings, null, 2) + '\n', {mode: 0o600});
+  } catch {
+    // Best-effort local preference persistence.
+  }
+}

@@ -4,26 +4,36 @@ import {memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, 
 
 import {
   BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp, clampDragPoint, extensionChoices,
-  HELP_CHOICES, isBuiltinOrBash, MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES,
+  flattenSessionTree, HELP_CHOICES, isBuiltinOrBash, MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES,
   mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, SEARCH_LABELS,
   setBounded, setBoundedMap, SOURCE_BADGES, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
 import type {Chat, Snapshot} from './chat.js';
-import {createEditorLayout, draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
-import {gitReview} from './git.js';
+import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
+import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
+import {collectEnvironmentChoices, contextBreakdown, rewindCheckpoints} from './inspector.js';
 import {
-  CHANGELOG, Composer, DialogPanel, measurePanel, Sidebar, sidebarLines, Welcome,
-  slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
+  CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
+  Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
+import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettings, type UiSettings} from './settings.js';
 import {ActivityLine} from './spinner.js';
-import {copyToClipboard, mouseOff, mouseOn, schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
-import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, thinkingName, userText, widthOf} from './text.js';
+import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
+import {
+  aggregateSubagentUsage, formatAgentModalLines, indexSubagents, isMultiAgentRun, readSubagentTrace, runCounts,
+  type SubagentAgent,
+} from './subagents.js';
+import {
+  copyToClipboard, editInExternalEditor, mouseOff, mouseOn, notifyTerminal, schemeOff, schemeOn,
+  type TerminalEvent, type TerminalInput,
+} from './terminal.js';
+import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, shortTokens, thinkingName, userText, widthOf} from './text.js';
 import {applyScheme} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
@@ -50,7 +60,7 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
   onModel?: () => void;
 }) {
   const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
-  const pressable = Boolean(row.tool || linked);
+  const pressable = Boolean(row.tool || (row.supervisor && !row.supervisor.resolved) || row.turnFiles || linked);
   const handlePress = useCallback(({x}: Point) => onAction(row, 'press', x), [onAction, row]);
   const handleCopy = useCallback(() => onAction(row, 'copy'), [onAction, row]);
   const handleFork = useCallback(() => onAction(row, 'fork'), [onAction, row]);
@@ -135,18 +145,19 @@ function footerMetrics(width: number, ctxGauge?: ReturnType<typeof contextGauge>
 const StatusBar = memo(function StatusBar({
   width, hidden, find, findRow, matchCount, matchIndex,
   toast, statusIsLiveActivity, activity, startedAt, animating,
-  statusText, statusTone, queueBadge, showLatest, showStop,
-  onCloseFind, onInsertQuote, onQueue, onLatest, onStop, theme,
+  statusText, statusTone, subagentBadge, queueBadge, showLatest, showStop,
+  onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
 }: {
   width: number; hidden: boolean;
   find: boolean; findRow?: string; matchCount: number; matchIndex: number;
   toast?: Feedback;
   statusIsLiveActivity: boolean; activity: string; startedAt?: number; animating: boolean;
   statusText: string; statusTone: string;
-  queueBadge: string; showLatest: boolean; showStop: boolean;
+  subagentBadge: string; queueBadge: string; showLatest: boolean; showStop: boolean;
   theme: typeof color;
   onCloseFind: () => void;
   onInsertQuote: (text: string) => void;
+  onSubagents: () => void;
   onQueue: () => void;
   onLatest: () => void;
   onStop: () => void;
@@ -159,7 +170,8 @@ const StatusBar = memo(function StatusBar({
           <Action label="×" ariaLabel="关闭查找" onPress={onCloseFind}/></Box>}/>
     </Row>;
   }
-  const rightStatusWidth = (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
+  const rightStatusWidth = (subagentBadge ? widthOf(subagentBadge) + 1 : 0)
+    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (showLatest ? 7 : 0) + (showStop ? 9 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
   return <Row width={width} padding={2}>
     <Between
@@ -168,6 +180,7 @@ const StatusBar = memo(function StatusBar({
         ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} animating={animating}/>
         : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
       right={<Box columnGap={1}>
+        {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel="打开子代理面板"/>}
         {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue}/>}
         {showLatest && <Action label="↓ 最新" padding={0} onPress={onLatest} tone={color.accent}/>}
         {showStop && <Action label="Esc Stop" padding={0} onPress={onStop} tone={color.secondary}/>}
@@ -208,12 +221,13 @@ const FooterBar = memo(function FooterBar({
   </Row>;
 });
 
-export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
+export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalInput; onRedraw?: () => void}) {
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
   const {columns, rows: height} = useWindowSize();
   const {exit} = useApp();
   const {setCursorPosition} = useCursor();
   const [pointer] = useState(() => new Pointer());
+  const [, setRedrawTick] = useState(0);
   const [find, setFind] = useState<Draft>();
   const [matchIndex, setMatchIndex] = useState(0);
   const [highlight, setHighlight] = useState<Range>();
@@ -232,7 +246,29 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const picking = useRef(false);
-  const [focus, setFocus] = useState<'draft' | 'tools'>('draft');
+  const [focus, setFocus] = useState<'draft' | 'tools' | 'subagents'>('draft');
+  const [subagentPanelOpen, setSubagentPanelOpen] = useState(false);
+  const [subagentRunId, setSubagentRunId] = useState<string>();
+  const [subagentCol, setSubagentCol] = useState<SubagentPanelColumn>('left');
+  const [subagentPhaseIdx, setSubagentPhaseIdx] = useState(0);
+  const [subagentAgentIdx, setSubagentAgentIdx] = useState(0);
+  const [uiSettings, setUiSettings] = useState<UiSettings>(() => readUiSettings());
+  const autoOpenedRunRef = useRef<string>(undefined);
+  const dismissedRunsRef = useRef<Set<string>>(new Set());
+  const prevPhaseRef = useRef(state.phase);
+  const prevTurnStartedRef = useRef<number | undefined>(state.turnStartedAt);
+  const lastNotifiedDialogRef = useRef<string | undefined>(undefined);
+  const lastNotifiedSupervisorRef = useRef<string | undefined>(undefined);
+  const lastEscapeAtRef = useRef(0);
+  const quitArmedAtRef = useRef(0);
+
+  const updateUiSettings = useCallback((patch: Partial<UiSettings>) => {
+    setUiSettings(old => {
+      const next = {...old, ...patch};
+      writeUiSettings(next);
+      return next;
+    });
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarOffset, setSidebarOffset] = useState(0);
   const [offset, setOffset] = useState<number>();
@@ -245,6 +281,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const [codeOffset, setCodeOffset] = useState(0);
   const [slashSelection, setSlashSelection] = useState(0);
   const [dismissedSlashStart, setDismissedSlashStart] = useState<number>();
+  const [mentionSelection, setMentionSelection] = useState(0);
+  const [dismissedMentionStart, setDismissedMentionStart] = useState<number>();
+  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
+  const mentionFilesLoadedAt = useRef(0);
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
   const [feedback, setFeedback] = useState<Feedback>();
@@ -269,6 +309,49 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const items = useMemo<Item[]>(() => state.pending
     ? [...state.items, {kind: 'user', id: 'pending-prompt', text: state.pending}]
     : state.items, [state.items, state.pending]);
+  const subagentRuns = useMemo(() => indexSubagents(items, state.asyncSubagents).runs, [items, state.asyncSubagents]);
+  const multiSubagentRuns = useMemo(() => subagentRuns.filter(isMultiAgentRun), [subagentRuns]);
+  const latestMultiRun = multiSubagentRuns.at(-1);
+  useEffect(() => {
+    if (!latestMultiRun) {
+      if (subagentPanelOpen && !subagentRuns.length) {
+        setSubagentPanelOpen(false);
+        if (focus === 'subagents') setFocus('draft');
+      }
+      return;
+    }
+    const active = latestMultiRun.status === 'running' || latestMultiRun.status === 'pending';
+    if (uiSettings.autoOpenSubagents && active && autoOpenedRunRef.current !== latestMultiRun.id && !dismissedRunsRef.current.has(latestMultiRun.id)) {
+      autoOpenedRunRef.current = latestMultiRun.id;
+      setSubagentRunId(latestMultiRun.id);
+      setSubagentPhaseIdx(0);
+      setSubagentAgentIdx(0);
+      setSubagentCol('left');
+      setSubagentPanelOpen(true);
+    }
+  }, [latestMultiRun?.id, latestMultiRun?.status, subagentRuns.length, subagentPanelOpen, focus, uiSettings.autoOpenSubagents]);
+
+  const pendingSupervisorByRun = useMemo(() => {
+    const map = new Map<string, Extract<Item, {kind: 'supervisor'}>>();
+    for (const item of items) {
+      if (item.kind === 'supervisor' && !item.resolved && item.runId) {
+        map.set(item.runId, item);
+      }
+    }
+    return map;
+  }, [items]);
+  const pendingSupervisorRunIds = useMemo(() => new Set(pendingSupervisorByRun.keys()), [pendingSupervisorByRun]);
+
+  const activeSubagentRunIndex = useMemo(() => {
+    if (!subagentRuns.length) return -1;
+    if (subagentRunId) {
+      const idx = subagentRuns.findIndex(r => r.id === subagentRunId);
+      if (idx >= 0) return idx;
+    }
+    return subagentRuns.length - 1;
+  }, [subagentRuns, subagentRunId]);
+  const activeSubagentRun = activeSubagentRunIndex >= 0 ? subagentRuns[activeSubagentRunIndex] : undefined;
+
   const requestedSidebar = sidebarOpen && columns >= 90 ? clamp(Math.floor(columns * 0.22), 26, 30) : 0;
   const effectiveMainWidth = columns - (requestedSidebar > 0 && columns - requestedSidebar - 1 >= 34 ? requestedSidebar + 1 : 0);
   const draftWidth = Math.max(4, laneWidth(effectiveMainWidth) - 6);
@@ -280,10 +363,27 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
   const files = useMemo(() => attachments.get(sessionId ?? '') ?? [], [attachments, sessionId]);
   const filenames = useMemo(() => files.map(file => file.name), [files]);
-  const layout = useMemo(
-    () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0),
+  const aboveWidgets = state.widgets;
+  const widgetDockRows = extensionWidgetsHeight(aboveWidgets);
+  const baseLayout = useMemo(
+    () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, 0),
     [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0],
   );
+  const dockBudget = Math.max(0, baseLayout.chatRows - 4);
+  const effectiveWidgetRows = widgetDockRows > 0 && widgetDockRows <= dockBudget ? widgetDockRows : 0;
+  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows));
+  const subagentDockRequested = subagentPanelOpen && activeSubagentRun && maxSubagentDock >= 8
+    ? subagentPanelLayout(activeSubagentRun, baseLayout.lane, maxSubagentDock).totalHeight
+    : 0;
+  const requestedDock = subagentDockRequested + effectiveWidgetRows;
+  const layout = useMemo(
+    () => requestedDock > 0
+      ? layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, requestedDock)
+      : baseLayout,
+    [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, requestedDock, baseLayout],
+  );
+  const showWidgetDock = layout.dockHeight > 0 && effectiveWidgetRows > 0;
+  const subagentDockHeight = layout.dockHeight > 0 ? Math.max(0, layout.dockHeight - (showWidgetDock ? effectiveWidgetRows : 0)) : 0;
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const namedSession = oneLine(state.state?.sessionName ?? '');
@@ -322,8 +422,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
   const [layoutChat] = useState(createChatLayout);
   const content = useMemo(
-    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel, state.forkOrigin, state.modelNames),
-    [layoutChat, items, layout.lane, visibleExpanded, activeModel, state.forkOrigin, state.modelNames, palette],
+    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel, state.forkOrigin, state.modelNames, state.asyncSubagents),
+    [layoutChat, items, layout.lane, visibleExpanded, activeModel, state.forkOrigin, state.modelNames, state.asyncSubagents, palette],
   );
 
   const findQuery = find?.text.trim() ?? '';
@@ -385,6 +485,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     setOffset(positions.current.get(sessionId));
     setExpanded(new Set());
     setToolFocus(undefined);
+    setSubagentPanelOpen(false);
+    setSubagentRunId(undefined);
+    setSubagentPhaseIdx(0);
+    setSubagentAgentIdx(0);
+    setSubagentCol('left');
+    autoOpenedRunRef.current = undefined;
+    dismissedRunsRef.current.clear();
     setFocus('draft');
     historyIndex.current = -1;
   }, [sessionId]);
@@ -432,7 +539,57 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (!extension) return;
     setField(draft(extension.method === 'editor' ? extension.prefill : ''));
     setSelection(0);
-  }, [extension?.id]);
+    if (uiSettings.notifications && lastNotifiedDialogRef.current !== extension.id) {
+      lastNotifiedDialogRef.current = extension.id;
+      notifyTerminal('Pi Chat · 需要确认', oneLine(extension.title) || '扩展请求确认');
+    }
+  }, [extension?.id, uiSettings.notifications]);
+
+  // Notify when a long turn (>= 10s) or a multi-agent run in THIS turn finishes.
+  const latestTurnHasMultiSubagent = useMemo(() => {
+    if (!latestMultiRun) return false;
+    let lastUserIdx = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]!.kind === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    return latestMultiRun.anchor > lastUserIdx;
+  }, [items, latestMultiRun]);
+
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    const started = prevTurnStartedRef.current;
+    prevPhaseRef.current = state.phase;
+    if (state.turnStartedAt !== undefined) prevTurnStartedRef.current = state.turnStartedAt;
+    if (!uiSettings.notifications) return;
+    if (prev === 'working' && state.phase === 'ready') {
+      const elapsed = started !== undefined ? Date.now() - started : 0;
+      if (elapsed >= 10_000 || latestTurnHasMultiSubagent) {
+        notifyTerminal('Pi Chat · ' + project, latestTurnHasMultiSubagent ? '子代理任务已完成' : '长任务已完成');
+      }
+      prevTurnStartedRef.current = undefined;
+    }
+  }, [state.phase, state.turnStartedAt, uiSettings.notifications, project, latestTurnHasMultiSubagent]);
+
+  // Notify when an unresolved subagent supervisor decision arrives.
+  const latestUnresolvedSupervisor = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const entry = items[i]!;
+      if (entry.kind === 'supervisor' && !entry.resolved) return entry;
+    }
+    return undefined;
+  }, [items]);
+  useEffect(() => {
+    if (!uiSettings.notifications || !latestUnresolvedSupervisor) return;
+    if (lastNotifiedSupervisorRef.current === latestUnresolvedSupervisor.requestId) return;
+    lastNotifiedSupervisorRef.current = latestUnresolvedSupervisor.requestId;
+    notifyTerminal(
+      'Pi Chat · 子代理请求决策',
+      `${latestUnresolvedSupervisor.agent}：${oneLine(latestUnresolvedSupervisor.message)}`,
+    );
+  }, [latestUnresolvedSupervisor?.requestId, uiSettings.notifications]);
 
   // Built-in + Pi dynamic slash commands for autocomplete
   const allSlashItems = useMemo<SlashItem[]>(() => {
@@ -478,8 +635,50 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     setSlashSelection(0);
   }, [slashPrefix]);
 
+  // Inline @file fuzzy completion popup
+  const mention = useMemo(() => mentionAtCursor(value), [value]);
+  const mentionDismissed = mention !== undefined && dismissedMentionStart === mention.start;
+  const mentionActive = Boolean(mention && !menu && !extension && !find && focus === 'draft' && !mentionDismissed && !slashOpen);
+  useEffect(() => {
+    if (dismissedMentionStart !== undefined && (!mention || mention.start !== dismissedMentionStart)) {
+      setDismissedMentionStart(undefined);
+    }
+  }, [mention?.start, dismissedMentionStart]);
+  useEffect(() => {
+    if (!mentionActive) return;
+    if (mentionFiles.length > 0 && Date.now() - mentionFilesLoadedAt.current < 15_000) return;
+    const controller = new AbortController();
+    void projectFiles(chat.options.cwd, '', controller.signal).then(results => {
+      if (!controller.signal.aborted) {
+        mentionFilesLoadedAt.current = Date.now();
+        setMentionFiles(results);
+      }
+    });
+    return () => controller.abort();
+  }, [mentionActive, chat.options.cwd, mentionFiles.length]);
+  const mentionPaths = useMemo(
+    () => mentionActive && mention ? matchPaths(mentionFiles, mention.query).slice(0, 30) : [],
+    [mentionActive, mentionFiles, mention?.query],
+  );
+  const mentionItems = useMemo<SlashItem[]>(() => mentionPaths.map(rawPath => {
+    const suffix = rawPath.match(/:\d+(?:-\d+)?$/)?.[0] ?? '';
+    const cleanPath = suffix ? rawPath.slice(0, rawPath.length - suffix.length) : rawPath;
+    const dir = dirname(cleanPath);
+    return {
+      id: rawPath,
+      command: '@' + basename(cleanPath) + suffix,
+      description: dir === '.' ? './' : dir,
+      badge: '文件',
+    };
+  }), [mentionPaths]);
+  const mentionOpen = mentionItems.length > 0 && !small;
+  const safeMentionSelection = mentionItems.length ? clamp(mentionSelection, 0, mentionItems.length - 1) : 0;
+  useEffect(() => {
+    setMentionSelection(0);
+  }, [mention?.query, mentionActive]);
+
   const filter = query.text.trim().toLowerCase();
-  const historySearch = menu?.kind === 'sessions' || menu?.kind === 'archive';
+  const historySearch = menu?.kind === 'sessions' || menu?.kind === 'archive' || menu?.kind === 'dashboard';
   useEffect(() => {
     if (!historySearch || !filter || !menu) return;
     const kind = menu.kind;
@@ -520,8 +719,137 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       });
   }, [menu?.kind, sessions, sessionId, historyHits, filter]);
 
+  const dashboardChoices = useMemo<Choice[]>(() => {
+    if (menu?.kind !== 'dashboard') return [];
+    const activeList = sessions.filter(s => !s.archived);
+    const ordered = [
+      ...activeList.filter(s => s.id === sessionId),
+      ...activeList.filter(s => s.id !== sessionId && s.pinned),
+      ...activeList.filter(s => s.id !== sessionId && !s.pinned),
+    ];
+    return ordered.map(session => {
+      const isCurrent = session.id === sessionId;
+      const group = isCurrent ? '当前会话' : session.pinned ? '已置顶' : '最近会话';
+      const meta = [
+        session.messages ? `${session.messages} 条消息` : '',
+        relativeTime(session.modified),
+        session.pinned ? '已置顶' : '',
+      ].filter(Boolean).join(' · ');
+      const matched = historyHits?.filter === filter && historyHits.kind === 'dashboard' && historyHits.ids.has(session.id);
+      const previewText = session.preview ? oneLine(session.preview) : '(暂无对话预览)';
+      const previewLines = [
+        session.title,
+        meta || '工作区会话',
+        '',
+        '最近内容',
+        previewText,
+        ...(session.parent ? ['', '分叉自：' + basename(session.parent)] : []),
+        '',
+        isCurrent ? '当前正在查看此会话' : '按 Enter 切换到此会话',
+      ];
+      return {
+        group,
+        label: session.title,
+        search: matched ? filter : session.preview,
+        detail: relativeTime(session.modified) || undefined,
+        active: isCurrent,
+        preview: previewLines,
+        action: () => {
+          if (isCurrent) showFeedback('已在当前会话');
+          else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+          setFocus('draft');
+        },
+      };
+    });
+  }, [menu?.kind, sessions, sessionId, historyHits, filter]);
+
+  const settingsChoices = useMemo<Choice[]>(() => {
+    if (menu?.kind !== 'settings') return [];
+    const s = state.state;
+    const autoCompaction = Boolean(s?.autoCompactionEnabled);
+    const steering = s?.steeringMode ?? 'all';
+    const followUp = s?.followUpMode ?? 'all';
+    return [
+      {
+        group: 'Pi 运行设置',
+        label: '自动压缩上下文 (autoCompaction)',
+        detail: autoCompaction ? '开启' : '关闭',
+        active: autoCompaction,
+        keepOpen: true,
+        action: () => { if (guardReady('修改设置')) void chat.setAutoCompaction(!autoCompaction); },
+      },
+      {
+        group: 'Pi 运行设置',
+        label: '引导消息模式 (steeringMode)',
+        detail: steering,
+        keepOpen: true,
+        action: () => { if (guardReady('修改设置')) void chat.setSteeringMode(steering === 'all' ? 'one-at-a-time' : 'all'); },
+      },
+      {
+        group: 'Pi 运行设置',
+        label: '跟进队列模式 (followUpMode)',
+        detail: followUp,
+        keepOpen: true,
+        action: () => { if (guardReady('修改设置')) void chat.setFollowUpMode(followUp === 'all' ? 'one-at-a-time' : 'all'); },
+      },
+      {
+        group: 'Pi 运行设置',
+        label: '失败自动重试 (autoRetry)',
+        detail: uiSettings.autoRetry ? '开启' : '关闭',
+        active: uiSettings.autoRetry,
+        keepOpen: true,
+        action: () => {
+          if (!guardReady('修改设置')) return;
+          const next = !uiSettings.autoRetry;
+          updateUiSettings({autoRetry: next});
+          void chat.setAutoRetry(next);
+          showFeedback(next ? '已开启失败自动重试' : '已关闭失败自动重试');
+        },
+      },
+      {
+        group: '界面与通知偏好（本地持久化）',
+        label: '长任务完成与确认桌面通知',
+        detail: uiSettings.notifications ? '开启' : '关闭',
+        active: uiSettings.notifications,
+        keepOpen: true,
+        action: () => {
+          const next = !uiSettings.notifications;
+          updateUiSettings({notifications: next});
+          showFeedback(next ? '已开启桌面通知' : '已关闭桌面通知');
+        },
+      },
+      {
+        group: '界面与通知偏好（本地持久化）',
+        label: '多子代理启动时自动展开面板',
+        detail: uiSettings.autoOpenSubagents ? '开启' : '关闭',
+        active: uiSettings.autoOpenSubagents,
+        keepOpen: true,
+        action: () => {
+          const next = !uiSettings.autoOpenSubagents;
+          updateUiSettings({autoOpenSubagents: next});
+          showFeedback(next ? '已开启自动展开子代理面板' : '已关闭自动展开子代理面板');
+        },
+      },
+      {
+        group: '界面与通知偏好（本地持久化）',
+        label: '运行中 / 有草稿时双击 Ctrl+Q 退出',
+        detail: uiSettings.confirmQuitBusy ? '开启' : '关闭',
+        active: uiSettings.confirmQuitBusy,
+        keepOpen: true,
+        action: () => {
+          const next = !uiSettings.confirmQuitBusy;
+          updateUiSettings({confirmQuitBusy: next});
+          showFeedback(next ? '已开启安全退出确认' : '已关闭安全退出确认');
+        },
+      },
+    ];
+  }, [menu?.kind, state.state, uiSettings, updateUiSettings]);
+
   const searchLabel = menu ? SEARCH_LABELS[menu.kind] : undefined;
-  const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices : menu?.options;
+  const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices
+    : menu?.kind === 'dashboard' ? dashboardChoices
+    : menu?.kind === 'settings' ? settingsChoices
+    : menu?.options;
   const fileSearch = menu?.kind === 'files' && !!filter;
   useEffect(() => {
     if (!fileSearch) return;
@@ -537,6 +865,16 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   const filtered = useMemo(() => (searchLabel && filter ? choices?.filter(option =>
     (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? '')).toLocaleLowerCase().includes(filter)) : choices),
     [searchLabel, filter, choices]);
+
+  const contextTokens = state.stats?.contextUsage?.tokens ?? undefined;
+  const contextSegments = useMemo(
+    () => menu?.kind === 'context' ? contextBreakdown(items, contextTokens) : undefined,
+    [menu?.kind, items, contextTokens],
+  );
+  const contextSubUsage = useMemo(
+    () => menu?.kind === 'context' ? aggregateSubagentUsage(items) : undefined,
+    [menu?.kind, items],
+  );
 
   let panel: ChoicePanel | undefined;
   if (extension) {
@@ -555,25 +893,38 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       branches: '本地分支',
       sessions: '会话历史',
       fork: '选择分叉点',
+      rewind: '选择要回退的检查点',
+      tree: '分支树 · 回车分叉切换',
     };
+    const subMetrics: [string, string][] = contextSubUsage && contextSubUsage.agents > 0
+      ? [
+        ['Subagents', `${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`],
+        ...(contextSubUsage.input || contextSubUsage.output
+          ? [['Subagent tokens', `↑${shortTokens(contextSubUsage.input)} / ↓${shortTokens(contextSubUsage.output)}`] as [string, string]]
+          : []),
+        ...(contextSubUsage.cost > 0 ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]] : []),
+      ]
+      : [];
     panel = {
       title: MENU_NAMES[menu.kind],
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
+      breakdown: contextSegments,
       metrics: menu.kind === 'context' && state.stats ? [
         ['Input', state.stats.tokens.input.toLocaleString('en-US')],
         ['Output', state.stats.tokens.output.toLocaleString('en-US')],
         ['Cache read', state.stats.tokens.cacheRead.toLocaleString('en-US')],
         ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
+        ...subMetrics,
       ] : undefined,
-      field: menu.kind === 'rename' ? field : undefined,
+      field: menu.kind === 'rename' || menu.kind === 'worktreeAdd' ? field : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
       options: fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, action: () => addReference(path)})) : filtered,
       description: menu.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
-      placeholder: searchLabel,
-      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'diff',
-      codeOffset: menu.kind === 'code' || menu.kind === 'diff' ? codeOffset : undefined,
-      variant: menu.kind === 'context' || menu.kind === 'actions' ? menu.kind : quickPicker ? 'picker' : undefined,
+      placeholder: menu.kind === 'worktreeAdd' ? '输入新分支 / Worktree 名称（如 feat-ui）' : searchLabel,
+      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent' || menu.kind === 'inspect',
+      codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
+      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' ? menu.kind : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
     };
   }
@@ -784,9 +1135,40 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       setField(draft(sessionTitle));
       return showOptions(kind, []);
     }
+    if (kind === 'worktreeAdd') {
+      setField(draft());
+      return showOptions(kind, [], '在仓库同级目录创建隔离 Git Worktree 并切出对应分支');
+    }
+    if (kind === 'settings') {
+      return showOptions(kind, [], '回车切换设置 · 本地偏好自动保存到 ~/.pi/agent/pi-chat/settings.json');
+    }
+    if (kind === 'rewind') {
+      const checkpoints = rewindCheckpoints(items);
+      if (!checkpoints.length) {
+        showFeedback('当前会话暂无可回退的检查点');
+        return;
+      }
+      const options: Choice[] = [...checkpoints].reverse().map(cp => {
+        const meta = [
+          `#${cp.turnIndex + 1}`,
+          cp.changedFiles ? `改 ${cp.changedFiles} 文件` : '',
+          cp.toolCount ? `${cp.toolCount} 工具` : '',
+        ].filter(Boolean).join(' · ');
+        return {
+          label: oneLine(cp.text) || '(空消息)',
+          detail: meta,
+          action: () => { if (guardReady('回退检查点')) void chat.revisit(cp.turnIndex, false); },
+        };
+      });
+      return showOptions(kind, options, '选择后将从该轮分叉并恢复提问到输入框，原会话保持不变');
+    }
     if (kind === 'commands') {
+      const settingsCmds = new Set(['/settings', '/inspect', '/context', '/notify', '/help', '/changelog']);
       return showOptions(kind, allSlashItems.map(item => ({
-        label: item.command, detail: item.description, action: () => runWithDraft(item, value),
+        group: item.fromPi ? 'Pi 扩展与技能' : settingsCmds.has(item.command) ? '设置与诊断' : '会话与工作流',
+        label: item.command,
+        detail: item.description,
+        action: () => runWithDraft(item, value),
       })));
     }
     if (kind === 'context') {
@@ -803,7 +1185,46 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     setMenu({id, kind, options: kind === 'help' ? HELP_CHOICES : undefined});
     setQuery(draft());
     setSelection(Math.max(0, kind === 'sessions' ? sessions.filter(s => !s.archived).findIndex(session => session.id === sessionId) : 0));
-    if (kind === 'sessions' || kind === 'archive') void chat.refreshSessions();
+    if (kind === 'sessions' || kind === 'archive' || kind === 'dashboard') void chat.refreshSessions();
+    if (kind === 'inspect') {
+      void collectEnvironmentChoices(chat.options.cwd, state, state.commands).then(options => {
+        if (serial.current !== id) return;
+        setMenu({id, kind, options});
+      }).catch(error => menuError(error, id, kind));
+    }
+    if (kind === 'worktree') {
+      void listWorktrees(chat.options.cwd).then(trees => {
+        if (serial.current !== id) return;
+        const options: Choice[] = [
+          {
+            group: '操作',
+            label: '+ 新建隔离 Worktree',
+            detail: '创建新分支工作树',
+            action: () => openMenu('worktreeAdd'),
+          },
+          ...trees.map(wt => ({
+            group: '已有 Worktrees',
+            label: wt.branch + (wt.detached ? ' (detached)' : ''),
+            detail: basename(wt.path),
+            active: wt.current,
+            action: () => {
+              if (wt.current) {
+                showFeedback('已在当前 Worktree · ' + wt.path);
+                return;
+              }
+              if (workspace) {
+                void splitWorkspace(workspace, wt.path, 'right')
+                  .then(() => showFeedback('已在 Rex 分屏打开 ' + basename(wt.path), 'success'))
+                  .catch(() => copyText(wt.path, () => showFeedback('已复制路径 · ' + wt.path, 'success')));
+              } else {
+                copyText(wt.path, () => showFeedback('已复制路径 · ' + wt.path, 'success'));
+              }
+            },
+          })),
+        ];
+        setMenu({id, kind, options, description: trees.length ? '回车在 Rex 分屏打开或复制 Worktree 路径' : '当前目录不是 Git 仓库'});
+      }).catch(error => menuError(error, id, kind));
+    }
     if (kind === 'branches') {
       void chat.branches().then(({head, names}) => {
         if (serial.current !== id) return;
@@ -823,15 +1244,34 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       void chat.models().then(models => {
         if (serial.current !== id) return;
         const currentModel = chat.snapshot().state?.model;
-        const ordered = [...models].sort((a, b) => a.provider.localeCompare(b.provider));
-        const options = ordered.map(item => ({
+        const byKey = new Map(models.map(item => [modelKey(item.provider, item.id), item]));
+        const recentKeys = new Set<string>();
+        const recentOptions: Choice[] = [];
+        for (const key of uiSettings.recentModels) {
+          const item = byKey.get(key);
+          if (!item || recentKeys.has(key)) continue;
+          recentKeys.add(key);
+          recentOptions.push({
+            label: modelName(item),
+            group: '最近使用',
+            detail: oneLine(item.provider),
+            search: item.id + ' ' + item.provider,
+            active: item.id === currentModel?.id && item.provider === currentModel?.provider,
+            action: () => switchModelWithRecent(item.provider, item.id, modelName(item)),
+          });
+        }
+        const ordered = [...models]
+          .filter(item => !recentKeys.has(modelKey(item.provider, item.id)))
+          .sort((a, b) => a.provider.localeCompare(b.provider));
+        const providerOptions: Choice[] = ordered.map(item => ({
           label: modelName(item),
           group: oneLine(item.provider),
           search: item.id + ' ' + item.provider,
           active: item.id === currentModel?.id && item.provider === currentModel?.provider,
-          action: () => { if (guardReady('切换模型')) void chat.setModel(item.provider, item.id); },
+          action: () => switchModelWithRecent(item.provider, item.id, modelName(item)),
         }));
-        setMenu({id, kind, options, description: options.length ? undefined : '先在 Pi 中登录或配置模型。'});
+        const options = [...recentOptions, ...providerOptions];
+        setMenu({id, kind, options, description: options.length ? '回车切换 · 也可用 /model 关键词直切或 Ctrl+P 轮换' : '先在 Pi 中登录或配置模型。'});
         setSelection(Math.max(0, options.findIndex(item => item.active)));
       }).catch(error => menuError(error, id, kind));
     }
@@ -859,6 +1299,35 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         setSelection(0);
       }).catch(error => menuError(error, id, kind));
     }
+    if (kind === 'tree') {
+      void chat.sessionTree().then(({tree, leafId}) => {
+        if (serial.current !== id) return;
+        const flat = flattenSessionTree(tree, leafId);
+        const options: Choice[] = flat.map(node => ({
+          label: node.label,
+          detail: node.detail,
+          active: node.active,
+          group: '当前会话分支',
+          action: () => {
+            if (node.isLeaf) showFeedback('已在当前分支节点');
+            else if (!node.canFork) showFeedback('该节点不可分叉');
+            else if (guardReady('切换分支节点')) void chat.forkAtEntry(node.entryId);
+          },
+        }));
+        if (state.forkOrigin?.parent) {
+          const parentPath = state.forkOrigin.parent;
+          const parentSession = sessions.find(s => s.path === parentPath);
+          options.push({
+            label: '↑ ' + (parentSession?.title || basename(parentPath)),
+            detail: '原会话',
+            group: '关联会话',
+            action: () => { if (guardReady('切换会话')) void chat.switchSession(parentPath); },
+          });
+        }
+        setMenu({id, kind, options, description: options.length ? undefined : '当前会话暂无分支节点'});
+        setSelection(Math.max(0, options.findIndex(o => o.active)));
+      }).catch(error => menuError(error, id, kind));
+    }
   }
 
   function menuError(error: unknown, id: number, kind: MenuKind) {
@@ -866,12 +1335,17 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function closeMenu() {
+    if (!extension && menu?.back) {
+      menu.back();
+      return;
+    }
+    const returnToSubagents = !extension && menu?.kind === 'subagent' && subagentPanelOpen;
     if (extension) chat.reply({cancelled: true});
     else {
       serial.current++;
       setMenu(undefined);
     }
-    setFocus('draft');
+    setFocus(returnToSubagents ? 'subagents' : 'draft');
   }
 
   function choose(index: number) {
@@ -879,10 +1353,73 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       closeMenu();
       return;
     }
-    const action = panel?.options?.[index]?.action;
-    if (!action) return;
-    if (!extension) closeMenu();
-    action();
+    const option = panel?.options?.[index];
+    if (!option?.action) return;
+    if (!extension && !option.keepOpen) closeMenu();
+    option.action();
+  }
+
+  function openExternalEditor(initialText: string) {
+    const edited = editInExternalEditor(initialText, terminal, {
+      restoreMouse: !nativeSelect,
+      onAfterSpawn: () => {
+        onRedraw?.();
+        setRedrawTick(tick => tick + 1);
+      },
+    });
+    if (edited.error) showFeedback('外置编辑器失败 · ' + edited.error, 'warning');
+    else if (edited.text !== undefined) {
+      historyIndex.current = -1;
+      setValue(draft(edited.text));
+      setFocus('draft');
+    }
+  }
+
+  function switchModelWithRecent(provider: string, modelId: string, label?: string) {
+    if (!guardReady('切换模型')) return;
+    const prev = chat.snapshot().state?.model;
+    void chat.setModel(provider, modelId).then(ok => {
+      if (!ok) return;
+      let nextRecent = uiSettings.recentModels;
+      if (prev) nextRecent = recordRecentModel(nextRecent, prev.provider, prev.id);
+      nextRecent = recordRecentModel(nextRecent, provider, modelId);
+      updateUiSettings({recentModels: nextRecent});
+      if (label) showFeedback('已切换模型 · ' + label, 'success');
+    });
+  }
+
+  function quickCycleModel() {
+    if (!guardReady('切换模型')) return;
+    const recent = uiSettings.recentModels;
+    if (recent.length >= 2) {
+      const current = chat.snapshot().state?.model;
+      const curKey = current ? modelKey(current.provider, current.id) : '';
+      const curIdx = recent.indexOf(curKey);
+      const nextKey = recent[(curIdx >= 0 ? curIdx + 1 : 0) % recent.length]!;
+      const slashIdx = nextKey.indexOf('/');
+      if (slashIdx > 0) {
+        const provider = nextKey.slice(0, slashIdx);
+        const modelId = nextKey.slice(slashIdx + 1);
+        const label = state.modelNames.get(nextKey) ?? modelId;
+        void chat.setModel(provider, modelId).then(ok => {
+          if (ok) {
+            showFeedback('已轮换模型 · ' + label, 'success');
+          } else {
+            // Prune stale/unavailable model from recentModels and fall back to Pi's cycle_model.
+            updateUiSettings({recentModels: uiSettings.recentModels.filter(item => item !== nextKey)});
+            void chat.cycleModel().then(next => {
+              if (next) showFeedback('已轮换模型 · ' + modelName(next), 'success');
+              else openMenu('models');
+            });
+          }
+        });
+        return;
+      }
+    }
+    void chat.cycleModel().then(next => {
+      if (next) showFeedback('已轮换模型 · ' + modelName(next), 'success');
+      else openMenu('models');
+    });
   }
 
   function newSession() {
@@ -913,6 +1450,82 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       copyText(last.text, () => showFeedback('已复制最近一条回复', 'success'));
     } else {
       showFeedback('当前会话暂无可复制的回复');
+    }
+  }
+
+  function openSupervisorDecision(requestId: string, agent: string) {
+    const sendReply = (msg: string) => {
+      const command = `请回复子代理 ${agent} 的决策请求 (replyTo: "${requestId}")：${msg}`;
+      if (chat.snapshot().phase === 'working') void chat.steer(command);
+      else if (guardReady('回复子代理')) void chat.prompt(command);
+    };
+    showOptions('supervisor', [
+      {label: '✓ 批准执行', detail: '允许子代理继续', action: () => sendReply('批准执行，请按计划继续。')},
+      {label: '⏸ 继续待命', detail: '暂不执行新操作', action: () => sendReply('暂不执行新操作，请保持待命。')},
+      {
+        label: '✎ 自定义回复 / 改派任务',
+        detail: '填入输入框',
+        action: () => {
+          setValue(draft(`回复子代理 ${agent} (replyTo: "${requestId}")：`));
+          setFocus('draft');
+        },
+      },
+    ], `${agent} · ${requestId.slice(0, 8)}`);
+  }
+
+  function inspectSubagent(agent: SubagentAgent) {
+    setCodeOffset(0);
+    const id = ++serial.current;
+    const hasTraceFile = Boolean(agent.sessionFile || agent.transcriptPath);
+    const initial = formatAgentModalLines(agent);
+    setMenu({
+      id,
+      kind: 'subagent',
+      options: initial,
+      description: hasTraceFile ? `${agent.name} · 正在加载完整轨迹…` : agent.name,
+    });
+    setQuery(draft());
+    setSelection(0);
+    if (hasTraceFile) {
+      void readSubagentTrace(agent).then(traceLines => {
+        if (serial.current !== id) return;
+        setMenu({id, kind: 'subagent', options: traceLines, description: agent.name});
+      }).catch(() => undefined);
+    }
+  }
+
+  function openSubagentPanel(runId?: string, takeFocus = true) {
+    if (!subagentRuns.length) {
+      showFeedback('当前会话暂无子代理运行记录');
+      return;
+    }
+    const target = (runId && subagentRuns.find(r => r.id === runId)) || activeSubagentRun || subagentRuns.at(-1)!;
+    dismissedRunsRef.current.delete(target.id);
+    setSubagentRunId(target.id);
+    setSubagentPhaseIdx(0);
+    setSubagentAgentIdx(0);
+    setSubagentCol('left');
+    setSubagentPanelOpen(true);
+    if (takeFocus) setFocus('subagents');
+  }
+
+  function closeSubagentPanel() {
+    if (activeSubagentRun) dismissedRunsRef.current.add(activeSubagentRun.id);
+    setSubagentPanelOpen(false);
+    if (focus === 'subagents') setFocus('draft');
+  }
+
+  function toggleSubagentPanel() {
+    if (!subagentRuns.length) {
+      showFeedback('当前会话暂无子代理运行记录');
+      return;
+    }
+    if (subagentPanelOpen && focus === 'subagents') {
+      closeSubagentPanel();
+    } else if (subagentPanelOpen) {
+      setFocus('subagents');
+    } else {
+      openSubagentPanel(undefined, true);
     }
   }
 
@@ -974,39 +1587,129 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   }
 
   function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
-    if (!BUSY_SAFE_COMMANDS.has(cmd) && !guardReady('执行命令')) {
+    const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
+    if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady('执行命令')) {
       if (preserveDraft) setValue(preserveDraft);
       return;
     }
     if (preserveDraft) setValue(preserveDraft);
     switch (cmd) {
-      case '/new': newSession(); return;
+      case '/new':
+      case '/clear': newSession(); return;
+      case '/clone':
+        void chat.cloneSession().then(ok => { if (ok) showFeedback('已克隆当前会话', 'success'); });
+        return;
+      case '/reload':
+        showFeedback('正在重载 Pi 配置与扩展…');
+        void chat.reload().then(ok => { if (ok) showFeedback('已重载 Pi 配置与扩展', 'success'); });
+        return;
       case '/archive': openMenu('archive'); return;
       case '/context': openMenu('context'); return;
+      case '/dashboard': openMenu('dashboard'); return;
       case '/resume': openMenu('sessions'); return;
-      case '/model': openMenu('models'); return;
+      case '/rewind': openMenu('rewind'); return;
+      case '/model':
+        if (arg) {
+          const reqSerial = serial.current;
+          void chat.models().then(models => {
+            if (serial.current !== reqSerial || chat.snapshot().phase !== 'ready') return;
+            const match = findModelMatch(models, arg);
+            if (match) {
+              switchModelWithRecent(match.provider, match.id, modelName(match));
+            } else {
+              showFeedback(`未找到匹配 "${arg}" 的模型`, 'warning');
+              openMenu('models');
+              setQuery(draft(arg));
+            }
+          }).catch(error => showFeedback('获取模型列表失败 · ' + errorText(error), 'warning'));
+        } else {
+          openMenu('models');
+        }
+        return;
       case '/thinking': openMenu('levels'); return;
       case '/branch': openMenu('branches'); return;
+      case '/worktree': openMenu('worktree'); return;
       case '/fork': openMenu('fork'); return;
+      case '/tree': openMenu('tree'); return;
+      case '/settings': openMenu('settings'); return;
+      case '/inspect': openMenu('inspect'); return;
       case '/help': openMenu('help'); return;
       case '/changelog': openMenu('changelog'); return;
+      case '/quit':
+      case '/exit':
+        exit();
+        return;
       case '/copy': copyLastAssistant(); return;
       case '/expand': toggleAllExpand(); return;
+      case '/edit': openExternalEditor(preserveDraft?.text ?? value.text); return;
+      case '/agents': toggleSubagentPanel(); return;
+      case '/notify': {
+        const next = !uiSettings.notifications;
+        updateUiSettings({notifications: next});
+        showFeedback(next ? '已开启完成与确认通知' : '已关闭桌面通知');
+        return;
+      }
       case '/diff': {
         const id = ++serial.current;
         setCodeOffset(0);
         setSelection(0);
+        setQuery(draft());
         setMenu({id, kind: 'diff'});
-        void gitReview(chat.options.cwd).then(lines => {
+        void gitDiffFiles(chat.options.cwd).then(diffFiles => {
           if (serial.current !== id) return;
-          const options = (lines.length ? lines : ['工作区没有变更']).map<Choice>(line => ({
-            label: cleanText(line), tone: line.startsWith('+') ? 'success' : line.startsWith('-') ? 'error' :
-              line.startsWith('@@') || line.startsWith('diff --') ? 'muted' : 'text',
-          }));
-          setMenu({id, kind: 'diff', options});
+          if (!diffFiles.length) {
+            setMenu({id, kind: 'diff', options: [], description: '工作区没有变更'});
+            return;
+          }
+          const totalAdded = diffFiles.reduce((sum, f) => sum + f.added, 0);
+          const totalDeleted = diffFiles.reduce((sum, f) => sum + f.deleted, 0);
+          const diffDesc = `${diffFiles.length} 个改动文件 · +${totalAdded} -${totalDeleted} · 回车展开单文件完整 Diff`;
+          const options: Choice[] = diffFiles.map((file, fileIdx) => {
+            const statParts = [file.added ? `+${file.added}` : '', file.deleted ? `-${file.deleted}` : ''].filter(Boolean);
+            const statLabel = statParts.join(' ') || (file.section === 'Untracked' ? 'new' : '0');
+            const bodyLines = file.lines.length > 1 && file.lines[0]?.startsWith('diff --git ')
+              ? file.lines.slice(1)
+              : file.lines;
+            return {
+              group: file.section,
+              label: file.path,
+              detail: statLabel,
+              search: `${file.path} ${file.section}`,
+              preview: [`${file.path}  (${statLabel})`, ...bodyLines.map(cleanText)],
+              action: () => {
+                setCodeOffset(0);
+                setSelection(0);
+                setMenu({
+                  id: ++serial.current,
+                  kind: 'code',
+                  description: `${file.path} · ${file.section} · ${statLabel} · Esc 返回文件列表`,
+                  back: () => {
+                    setCodeOffset(0);
+                    setQuery(draft());
+                    setMenu({id: ++serial.current, kind: 'diff', options, description: diffDesc});
+                    setSelection(fileIdx);
+                  },
+                  options: file.lines.map<Choice>(line => ({
+                    label: cleanText(line),
+                    tone: line.startsWith('+') && !line.startsWith('+++ ') ? 'success'
+                      : line.startsWith('-') && !line.startsWith('--- ') ? 'error'
+                      : line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') ? 'muted'
+                      : 'text',
+                  })),
+                });
+              },
+            };
+          });
+          setMenu({
+            id,
+            kind: 'diff',
+            options,
+            description: diffDesc,
+          });
         }).catch(e => menuError(e, id, 'diff'));
         return;
       }
+      case '/files': pickReference(); return;
       case '/status': showGitStatus(); return;
       case '/split': openRexSplit(); return;
       case '/compact':
@@ -1040,7 +1743,8 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     const cmd = rawCmd!.toLowerCase();
     const arg = rest.join(' ').trim();
     if (BUILTIN_COMMANDS.has(cmd)) {
-      if (!BUSY_SAFE_COMMANDS.has(cmd) && !guardReady('执行命令')) return;
+      const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
+      if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady('执行命令')) return;
       pushBoundedHistory(historyRef.current, rawText);
       historyIndex.current = -1;
       setValue(draft());
@@ -1091,6 +1795,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       });
       return;
     }
+    if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
+      setSubagentPanelOpen(false);
+    }
     void chat.prompt(rawText).then(ok => {
       if (ok === false) restoreRejected(saved, [], targetSession, prevDraftSeq);
     });
@@ -1131,6 +1838,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     clearFeedback();
 
     if (live.phase === 'ready') {
+      if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
+        setSubagentPanelOpen(false);
+      }
       void chat.prompt(prevDraft.text, prevFiles).then(ok => {
         if (ok === false) restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
@@ -1162,6 +1872,15 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
     runBuiltin(item.command.toLowerCase(), '', saved);
+  }
+
+  function chooseMention(index: number) {
+    const path = mentionPaths[clamp(index, 0, Math.max(0, mentionPaths.length - 1))];
+    if (!path || !mention) return;
+    const trailingSpace = value.text[value.cursor] === ' ' ? '' : ' ';
+    const formatted = '@' + (/\s/.test(path) ? JSON.stringify(path) : path) + trailingSpace;
+    historyIndex.current = -1;
+    setValue(replaceSlash(value, mention.start, formatted));
   }
 
   function chooseSlash(index: number, completeOnly = false) {
@@ -1233,6 +1952,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
     if (key.ctrl && input.toLowerCase() === 'q') {
+      const hasLiveAsync = Boolean(state.asyncSubagents?.runs.some(r => r.state === 'running' || r.state === 'queued'));
+      const needsConfirm = uiSettings.confirmQuitBusy && (busy || hasLiveAsync || Boolean(value.text.trim()));
+      const now = Date.now();
+      if (needsConfirm && now - quitArmedAtRef.current > 2000) {
+        quitArmedAtRef.current = now;
+        showFeedback('仍有运行中任务或草稿 · 2 秒内再按 Ctrl+Q 确认退出', 'warning');
+        return;
+      }
       exit();
       return;
     }
@@ -1258,6 +1985,22 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
           else if (oneLine(field.text)) {
             closeMenu();
             void chat.renameSession(oneLine(field.text)).then(ok => { if (ok) showFeedback('会话已重命名'); });
+          }
+        } else if (menu?.kind === 'worktreeAdd' && !extension) {
+          if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
+          else if (oneLine(field.text)) {
+            const name = oneLine(field.text);
+            closeMenu();
+            showFeedback('正在创建 Worktree · ' + name + '…');
+            void addWorktree(chat.options.cwd, name).then(target => {
+              if (workspace) {
+                void splitWorkspace(workspace, target, 'right')
+                  .then(() => showFeedback('已创建并在分屏打开 ' + basename(target), 'success'))
+                  .catch(() => copyText(target, () => showFeedback('已创建 Worktree · ' + target, 'success')));
+              } else {
+                copyText(target, () => showFeedback('已创建 Worktree · ' + target, 'success'));
+              }
+            }).catch(error => showFeedback('创建 Worktree 失败 · ' + errorText(error), 'warning'));
           }
         } else if (key.return && !key.shift && !key.meta) chat.reply({value: field.text});
         else if (extension?.method !== 'input' || !key.return) setField(old => edit(old, input, key, modal.bodyWidth));
@@ -1308,6 +2051,22 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
 
+    // Inline @file mention autocomplete handling
+    if (mentionOpen) {
+      if (key.escape) {
+        setDismissedMentionStart(mention?.start);
+        return;
+      }
+      if (key.upArrow || key.downArrow) {
+        setMentionSelection(old => (clamp(old, 0, mentionItems.length - 1) + (key.upArrow ? -1 : 1) + mentionItems.length) % mentionItems.length);
+        return;
+      }
+      if (key.tab || (key.return && !key.shift && !key.meta)) {
+        chooseMention(safeMentionSelection);
+        return;
+      }
+    }
+
     // Inline slash autocomplete handling
     if (slashOpen) {
       if (key.escape) {
@@ -1329,13 +2088,49 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     }
 
     if (key.escape || (key.ctrl && input === 'c')) {
+      if (focus === 'subagents' && !key.ctrl) {
+        closeSubagentPanel();
+        return;
+      }
       if (busy) stop();
       else if (key.ctrl) exit();
-      else setFocus('draft');
+      else if (focus !== 'draft') setFocus('draft');
+      else {
+        const hasDraft = Boolean(value.text.trim());
+        const hasUserTurn = items.some(item => item.kind === 'user');
+        if (!hasDraft && !hasUserTurn) {
+          lastEscapeAtRef.current = 0;
+          return;
+        }
+        const now = Date.now();
+        if (now - lastEscapeAtRef.current <= 450) {
+          lastEscapeAtRef.current = 0;
+          if (hasDraft) {
+            pushBoundedHistory(historyRef.current, value.text);
+            historyIndex.current = -1;
+            setValue(draft());
+            showFeedback('已清空草稿（按 ↑ 可恢复）');
+          } else {
+            openMenu('rewind');
+          }
+        } else {
+          lastEscapeAtRef.current = now;
+          showFeedback(hasDraft ? '再按一次 Esc 清空草稿' : '再按一次 Esc 打开 Rewind 检查点');
+        }
+      }
       return;
     }
     if (key.ctrl) {
       switch (input.toLowerCase()) {
+        case 'a':
+          // Preserve Emacs Ctrl+A (jump to line start) while editing non-empty draft text.
+          if (focus !== 'draft' || !value.text.length) {
+            toggleSubagentPanel();
+            return;
+          }
+          break;
+        case 'x': openExternalEditor(value.text); return;
+        case ',': openMenu('settings'); return;
         case 'v': void pickAttachment('clipboard'); return;
         case 'g': manageAttachments(); return;
         case 'b': columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'); return;
@@ -1343,7 +2138,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         case 'l': openMenu('models'); return;
         case 'n': newSession(); return;
         case 'r': openMenu('sessions'); return;
-        case 'p': openMenu('models'); return;
+        case 'p': quickCycleModel(); return;
         case 't': openMenu('levels'); return;
         case 'o': toggleAllExpand(); return;
       }
@@ -1359,10 +2154,81 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
     if (key.tab) {
-      if (focus === 'draft' && selectTool(0)) {
+      if (focus === 'subagents') {
+        setFocus('draft');
+      } else if (focus === 'draft' && selectTool(0)) {
         setFocus('tools');
       } else {
         setFocus('draft');
+      }
+      return;
+    }
+    if (focus === 'subagents' && activeSubagentRun && subagentDockHeight > 0) {
+      const multiPhase = activeSubagentRun.phases.length > 1;
+      const safePhase = clamp(subagentPhaseIdx, 0, Math.max(0, activeSubagentRun.phases.length - 1));
+      const phaseAgents = multiPhase ? (activeSubagentRun.phases[safePhase]?.agents ?? []) : activeSubagentRun.agents;
+      const safeAgent = clamp(subagentAgentIdx, 0, Math.max(0, phaseAgents.length - 1));
+      if (key.upArrow || key.downArrow) {
+        const delta = key.upArrow ? -1 : 1;
+        if (multiPhase && subagentCol === 'left') {
+          const nextPhase = clamp(safePhase + delta, 0, Math.max(0, activeSubagentRun.phases.length - 1));
+          setSubagentPhaseIdx(nextPhase);
+          setSubagentAgentIdx(0);
+        } else {
+          setSubagentAgentIdx(clamp(safeAgent + delta, 0, Math.max(0, phaseAgents.length - 1)));
+        }
+      } else if (multiPhase && key.rightArrow) {
+        setSubagentCol('right');
+      } else if (multiPhase && key.leftArrow) {
+        setSubagentCol('left');
+      } else if (input === '[' && activeSubagentRunIndex > 0) {
+        const prevRun = subagentRuns[activeSubagentRunIndex - 1]!;
+        setSubagentRunId(prevRun.id);
+        setSubagentPhaseIdx(0);
+        setSubagentAgentIdx(0);
+        setSubagentCol('left');
+      } else if (input === ']' && activeSubagentRunIndex < subagentRuns.length - 1) {
+        const nextRun = subagentRuns[activeSubagentRunIndex + 1]!;
+        setSubagentRunId(nextRun.id);
+        setSubagentPhaseIdx(0);
+        setSubagentAgentIdx(0);
+        setSubagentCol('left');
+      } else if (key.return || input === ' ') {
+        if (multiPhase && subagentCol === 'left' && phaseAgents.length > 1) {
+          setSubagentCol('right');
+        } else {
+          const targetAgent = phaseAgents[safeAgent];
+          if (targetAgent) {
+            const pendingSup = targetAgent.runId ? pendingSupervisorByRun.get(targetAgent.runId) : undefined;
+            if (pendingSup) openSupervisorDecision(pendingSup.requestId, pendingSup.agent);
+            else inspectSubagent(targetAgent);
+          }
+        }
+      } else if (input.toLowerCase() === 's') {
+        const targetAgent = phaseAgents[safeAgent];
+        if (targetAgent) {
+          const ref = targetAgent.runId ? ` (id: "${targetAgent.runId}")` : '';
+          setValue(draft(`请引导子代理 ${targetAgent.name}${ref}：`));
+          setFocus('draft');
+        }
+      } else if (input.toLowerCase() === 'c') {
+        const targetAgent = phaseAgents[safeAgent];
+        const payload = targetAgent?.output || targetAgent?.error || targetAgent?.task || '';
+        if (payload) copyText(payload, () => showFeedback(`已复制 ${targetAgent!.name} 输出`, 'success'));
+        else showFeedback('该子代理暂无可复制的输出');
+      } else if (input.toLowerCase() === 'o') {
+        const targetAgent = phaseAgents[safeAgent];
+        const filePath = targetAgent?.sessionFile || targetAgent?.transcriptPath;
+        if (!filePath) showFeedback('该子代理暂无本地轨迹文件');
+        else if (workspace) {
+          void openInRex(workspace, filePath).catch(() => copyText(filePath, () => showFeedback('已复制轨迹路径', 'success')));
+        } else {
+          copyText(filePath, () => showFeedback('已复制轨迹路径 · ' + basename(filePath), 'success'));
+        }
+      } else if (input.toLowerCase() === 'x' && busy) {
+        stop();
+      } else if (input === '?') {
+        openMenu('help');
       }
       return;
     }
@@ -1373,11 +2239,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     if (focus === 'tools') {
       if (key.upArrow || key.downArrow) selectTool(key.upArrow ? -1 : 1);
       if ((key.return || input === ' ') && toolFocus) toggleTool(toolFocus);
-      return;
-    }
-
-    if (input === '@' && !key.meta && !key.ctrl && !/\S$/.test(value.text.slice(0, value.cursor))) {
-      pickReference();
+      if (input === '?') openMenu('help');
       return;
     }
 
@@ -1440,13 +2302,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       return;
     }
     if (small) return;
-    if (event.kind !== 'help' && event.kind !== 'wheel') {
+    if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
       const point = clampDragPoint(event.x, event.y, layout, top);
       if (event.kind === 'click') {
         drag.current = undefined;
         setHighlight(undefined);
-        if (!panel && !slashOpen && items.length && point.x >= 0 && point.x < layout.lane - 4
-          && event.y >= layout.chatY && event.y < layout.statusY) {
+        if (!panel && !slashOpen && !mentionOpen && items.length && point.x >= 0 && point.x < layout.lane - 4
+          && event.y >= layout.chatY && event.y < layout.chatY + layout.chatRows) {
           drag.current = {origin: point, screenOrigin: {x: event.x, y: event.y}, moved: false};
           return;
         }
@@ -1475,12 +2337,19 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         if (menu?.kind === 'help') closeMenu();
         else openMenu('help');
       }
+    } else if (event.kind === 'settings') {
+      if (!extension) {
+        if (menu?.kind === 'settings') closeMenu();
+        else openMenu('settings');
+      }
     } else if (event.kind === 'wheel') {
       if (panel) {
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
         setSelection(old => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
       } else if (slashOpen) {
         setSlashSelection(old => clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1));
+      } else if (mentionOpen) {
+        setMentionSelection(old => clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1));
       } else if (layout.sidebarWidth > 0 && event.x < layout.sidebarWidth) {
         setSidebarOffset(old => clamp(Math.min(old, sideMax) + event.delta, 0, sideMax));
       } else if (!(find && currentMatch)) {
@@ -1493,6 +2362,9 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       } else if (slashOpen) {
         const hit = pointer.press(event, 'main', LAYER.popup);
         if (!hit) setDismissedSlashStart(slash?.start);
+      } else if (mentionOpen) {
+        const hit = pointer.press(event, 'main', LAYER.popup);
+        if (!hit) setDismissedMentionStart(mention?.start);
       } else {
         pointer.press(event, 'main');
       }
@@ -1501,7 +2373,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   // Trackpad gestures can drift across cells without changing the scroll target.
   const wheelRegion = useEffectEvent((x: number) =>
-    panel || slashOpen ? 'menu' : x < layout.sidebarWidth ? 'sidebar' : 'chat');
+    panel || slashOpen || mentionOpen ? 'menu' : x < layout.sidebarWidth ? 'sidebar' : 'chat');
   useEffect(() => {
     const unsubscribe = terminal.listen(terminalEvent, wheelRegion);
     if (process.stdout.isTTY) process.stdout.write(schemeOn);
@@ -1525,6 +2397,35 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onManage: manageAttachments,
     onContext: () => openMenu('context'),
     onStop: stop,
+    onSubagents: () => openSubagentPanel(undefined, true),
+    onFocusSubagents: () => setFocus('subagents'),
+    onCloseSubagents: closeSubagentPanel,
+    onSelectSubagentPhase: (index: number) => {
+      setSubagentCol('left');
+      setSubagentPhaseIdx(index);
+      setSubagentAgentIdx(0);
+    },
+    onSelectSubagentAgent: (index: number) => {
+      if (activeSubagentRun && activeSubagentRun.phases.length > 1) setSubagentCol('right');
+      setSubagentAgentIdx(index);
+    },
+    onInspectSubagent: inspectSubagent,
+    onPrevSubagentRun: () => {
+      if (activeSubagentRunIndex > 0) {
+        setSubagentRunId(subagentRuns[activeSubagentRunIndex - 1]!.id);
+        setSubagentPhaseIdx(0);
+        setSubagentAgentIdx(0);
+        setSubagentCol('left');
+      }
+    },
+    onNextSubagentRun: () => {
+      if (activeSubagentRunIndex < subagentRuns.length - 1) {
+        setSubagentRunId(subagentRuns[activeSubagentRunIndex + 1]!.id);
+        setSubagentPhaseIdx(0);
+        setSubagentAgentIdx(0);
+        setSubagentCol('left');
+      }
+    },
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),
     onLatest: () => setOffset(undefined),
@@ -1543,6 +2444,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
       setFocus('draft');
     },
     onChooseSlash: (index: number) => chooseSlash(index),
+    onChooseMention: (index: number) => chooseMention(index),
     onCloseMenu: closeMenu,
     onChooseMenu: choose,
     onSearchClick: ({x}: Point) => {
@@ -1564,6 +2466,14 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onManage: () => callbacksRef.current.onManage(),
     onContext: () => callbacksRef.current.onContext(),
     onStop: () => callbacksRef.current.onStop(),
+    onSubagents: () => callbacksRef.current.onSubagents(),
+    onFocusSubagents: () => callbacksRef.current.onFocusSubagents(),
+    onCloseSubagents: () => callbacksRef.current.onCloseSubagents(),
+    onSelectSubagentPhase: (index: number) => callbacksRef.current.onSelectSubagentPhase(index),
+    onSelectSubagentAgent: (index: number) => callbacksRef.current.onSelectSubagentAgent(index),
+    onInspectSubagent: (agent: SubagentAgent) => callbacksRef.current.onInspectSubagent(agent),
+    onPrevSubagentRun: () => callbacksRef.current.onPrevSubagentRun(),
+    onNextSubagentRun: () => callbacksRef.current.onNextSubagentRun(),
     onCloseFind: () => callbacksRef.current.onCloseFind(),
     onQueue: () => callbacksRef.current.onQueue(),
     onLatest: () => callbacksRef.current.onLatest(),
@@ -1578,13 +2488,16 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     onCollapse: () => callbacksRef.current.onCollapse(),
     onSelectSession: (session: Session) => callbacksRef.current.onSelectSession(session),
     onChooseSlash: (index: number) => callbacksRef.current.onChooseSlash(index),
+    onChooseMention: (index: number) => callbacksRef.current.onChooseMention(index),
     onCloseMenu: () => callbacksRef.current.onCloseMenu(),
     onChooseMenu: (index: number) => callbacksRef.current.onChooseMenu(index),
     onSearchClick: (pt: Point) => callbacksRef.current.onSearchClick(pt),
     onFieldClick: (pt: Point) => callbacksRef.current.onFieldClick(pt),
   }), []);
 
-  const rawOverlay = modal ?? (slashOpen ? slashBounds(layout, slashMatches.length) : undefined);
+  const rawOverlay = modal
+    ?? (slashOpen ? slashBounds(layout, slashMatches.length)
+      : mentionOpen ? slashBounds(layout, mentionItems.length) : undefined);
   const overlayRect = useMemo(
     () => rawOverlay ? {x: rawOverlay.x, y: rawOverlay.y, width: rawOverlay.width, height: rawOverlay.height} : undefined,
     [rawOverlay?.x, rawOverlay?.y, rawOverlay?.width, rawOverlay?.height],
@@ -1604,6 +2517,13 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
     : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
   const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
+  const subagentBadge = (() => {
+    if (subagentDockHeight > 0 || !activeSubagentRun) return '';
+    if (!isMultiAgentRun(activeSubagentRun) && activeSubagentRun.status !== 'running') return '';
+    const counts = runCounts(activeSubagentRun);
+    const finished = counts.done + counts.failed + counts.stopped;
+    return `子代理 ${finished}/${counts.total}`;
+  })();
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
 
@@ -1673,6 +2593,25 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         return showOptions('code', row.code.source.split('\n').map(label => ({label})), subtitle);
       }
     } else if (action === 'press') {
+      if (row.supervisor && !row.supervisor.resolved) {
+        return openSupervisorDecision(row.supervisor.requestId, row.supervisor.agent);
+      }
+      if (row.turnFiles?.length) {
+        const options: Choice[] = [
+          {label: '查看完整工作区 Diff', detail: '/diff', action: () => runBuiltin('/diff', '')},
+          ...row.turnFiles.map(file => ({
+            label: file.path,
+            detail: [file.added ? `+${file.added}` : '', file.removed ? `-${file.removed}` : ''].filter(Boolean).join(' '),
+            action: () => void openProjectFile(chat.options.cwd, file.path).catch(() => showFeedback('无法打开 ' + file.path, 'warning')),
+          })),
+        ];
+        return showOptions('actions', options, `本轮修改 ${row.turnFiles.length} 个文件`);
+      }
+      if (row.subagentAgentId && row.subagentRunId) {
+        const run = subagentRuns.find(r => r.id === row.subagentRunId);
+        const agent = run?.agents.find(a => a.id === row.subagentAgentId);
+        if (agent) return inspectSubagent(agent);
+      }
       if (row.tool) {
         setToolFocus(row.tool);
         return toggleTool(row.tool);
@@ -1688,9 +2627,10 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
 
   // Keep a clear gutter around dialogs. Never paint message styles or graphics under them.
   const dialogBottom = modal ? modal.y + modal.height : 0;
+  const hideDock = Boolean(modal && dialogBottom > layout.dockY);
   const hideComposer = dialogBottom > layout.formY;
   const showWelcome = layout.chatRows >= 4 && !items.length && !state.forkOrigin && !value.text && !files.length
-    && !panel && !slashOpen && !find && !busy && !switching;
+    && !panel && !slashOpen && !mentionOpen && !find && !busy && !switching;
   const bottomPad = height - 1 - layout.footerY;
   const selectionSpan = highlight ?? currentMatch;
   const focusedTool = focus === 'tools' ? toolFocus : undefined;
@@ -1716,13 +2656,40 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
             onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
             onChangelog={ui.onChangelog} onQuit={ui.onQuit}/>
+          {layout.dockHeight > 0 && (
+            hideDock
+              ? <Box width={w} height={layout.dockHeight} flexShrink={0}/>
+              : <Box width={w} height={layout.dockHeight} flexDirection="column" flexShrink={0}>
+                {subagentDockHeight > 0 && activeSubagentRun && <SubagentPanel
+                  run={activeSubagentRun}
+                  runIndex={activeSubagentRunIndex}
+                  runCount={subagentRuns.length}
+                  width={w}
+                  maxHeight={subagentDockHeight}
+                  focused={focus === 'subagents' && !panel}
+                  column={subagentCol}
+                  selectedPhase={subagentPhaseIdx}
+                  selectedAgent={subagentAgentIdx}
+                  busy={busy}
+                  pendingSupervisorRunIds={pendingSupervisorRunIds}
+                  theme={palette}
+                  onFocus={ui.onFocusSubagents}
+                  onClose={ui.onCloseSubagents}
+                  onSelectPhase={ui.onSelectSubagentPhase}
+                  onSelectAgent={ui.onSelectSubagentAgent}
+                  onInspectAgent={ui.onInspectSubagent}
+                  onPrevRun={ui.onPrevSubagentRun}
+                  onNextRun={ui.onNextSubagentRun}/>}
+                {showWidgetDock && <ExtensionWidgets widgets={aboveWidgets} width={w} theme={palette}/>}
+              </Box>
+          )}
           <StatusBar width={w} hidden={Boolean(modal)} find={Boolean(find && findView)} findRow={findView?.rows[0]}
             matchCount={matches.length} matchIndex={matchIndex}
             toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={state.activity}
             startedAt={state.turnStartedAt} animating={animating}
             statusText={statusText} statusTone={statusTone}
-            queueBadge={queueBadge} showLatest={showLatest} showStop={showStop} theme={palette}
-            onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onQueue={ui.onQueue}
+            subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} showStop={showStop} theme={palette}
+            onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onSubagents={ui.onSubagents} onQueue={ui.onQueue}
             onLatest={ui.onLatest} onStop={ui.onStop}/>
           {hideComposer
             ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
@@ -1740,6 +2707,7 @@ export function App({chat, terminal}: {chat: Chat; terminal: TerminalInput}) {
         </Box>
       </IconOverlay.Provider>
       {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={safeSlashSelection} theme={palette} onChoose={ui.onChooseSlash}/>}
+      {mentionOpen && <SlashPopup layout={layout} items={mentionItems} selected={safeMentionSelection} theme={palette} onChoose={ui.onChooseMention}/>}
       {modal && panel && <DialogPanel panel={panel} selected={safeSelection} metrics={modal}
         fieldView={panelFieldView} searchView={panelSearchView} theme={palette}
         onNavigate={setSelection} onClose={ui.onCloseMenu} onChoose={ui.onChooseMenu} onSearch={ui.onSearchClick} onField={ui.onFieldClick}/>}

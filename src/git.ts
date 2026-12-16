@@ -1,4 +1,7 @@
 import {spawn} from 'node:child_process';
+import {existsSync} from 'node:fs';
+import {lstat, open, realpath} from 'node:fs/promises';
+import {basename, dirname, join, resolve, sep} from 'node:path';
 
 export type GitHead = {name: string; detached: boolean};
 export type GitStatus = {
@@ -223,4 +226,194 @@ export async function gitReview(cwd: string): Promise<string[]> {
   const untracked = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000);
   if (untracked) sections.push('Untracked', '', ...untracked.split('\n'));
   return sections;
+}
+
+export type GitDiffFile = {
+  path: string;
+  section: 'Unstaged' | 'Staged' | 'Untracked';
+  added: number;
+  deleted: number;
+  lines: string[];
+};
+
+function parseUnifiedDiffBlocks(raw: string, section: 'Unstaged' | 'Staged'): GitDiffFile[] {
+  if (!raw.trim()) return [];
+  const blocks: string[][] = [];
+  for (const line of raw.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      blocks.push([line]);
+    } else if (blocks.length) {
+      blocks[blocks.length - 1]!.push(line);
+    }
+  }
+  const files: GitDiffFile[] = [];
+  for (const lines of blocks) {
+    let filePath = '';
+    let added = 0;
+    let deleted = 0;
+    let inHunk = false;
+    for (const line of lines) {
+      if (line.startsWith('@@')) {
+        inHunk = true;
+        continue;
+      }
+      if (!inHunk) {
+        if (line.startsWith('+++ b/')) filePath = line.slice('+++ b/'.length);
+        else if (!filePath && line.startsWith('--- a/')) filePath = line.slice('--- a/'.length);
+      } else {
+        if (line.startsWith('+')) added++;
+        else if (line.startsWith('-')) deleted++;
+      }
+    }
+    if (!filePath) {
+      const header = lines[0] ?? '';
+      const bIdx = header.lastIndexOf(' b/');
+      filePath = bIdx >= 0 ? header.slice(bIdx + 3) : header.slice('diff --git '.length);
+    }
+    files.push({path: filePath, section, added, deleted, lines});
+  }
+  return files;
+}
+
+async function readUntrackedPreview(cwd: string, relPath: string): Promise<{added: number; lines: string[]}> {
+  let fh: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    const fullPath = join(cwd, relPath);
+    const info = await lstat(fullPath);
+    if (!info.isFile()) return {added: 0, lines: ['(非普通文件)']};
+    fh = await open(fullPath, 'r');
+    const buf = Buffer.alloc(32 * 1024);
+    const {bytesRead} = await fh.read(buf, 0, buf.length, 0);
+    const slice = buf.subarray(0, bytesRead);
+    if (slice.includes(0)) return {added: 0, lines: ['(二进制新文件)']};
+    const text = slice.toString('utf8').replace(/\r\n?/g, '\n');
+    const rawLines = text.split('\n');
+    if (rawLines.length > 1 && rawLines.at(-1) === '') rawLines.pop();
+    const preview = rawLines.slice(0, 160).map(line => '+' + line);
+    if (info.size > buf.length) preview.push('… 文件较大，仅预览前 32 KiB');
+    else if (rawLines.length > 160) preview.push(`… 其余 ${rawLines.length - 160} 行已省略`);
+    return {added: rawLines.length, lines: [`diff --git a/${relPath} b/${relPath}`, 'new file (untracked)', ...preview]};
+  } catch {
+    return {added: 0, lines: ['(无法读取文件内容)']};
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
+export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
+  try {
+    const files: GitDiffFile[] = [];
+    for (const staged of [false, true]) {
+      const flags = staged ? ['--cached'] : [];
+      const diff = await git(cwd, [...SAFE_READ_FLAGS, 'diff', ...flags, '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000);
+      if (diff) files.push(...parseUnifiedDiffBlocks(diff, staged ? 'Staged' : 'Unstaged'));
+    }
+    const untrackedRaw = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000);
+    const untrackedList = untrackedRaw ? untrackedRaw.split('\n').filter(Boolean).slice(0, 50) : [];
+    const untrackedPreviews = await Promise.all(untrackedList.map(async relPath => {
+      const {added, lines} = await readUntrackedPreview(cwd, relPath);
+      return {path: relPath, section: 'Untracked' as const, added, deleted: 0, lines};
+    }));
+    files.push(...untrackedPreviews);
+    return files;
+  } catch (error) {
+    const stderr = error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
+      ? error.stderr : '';
+    if (/not a git repository/i.test(stderr)) {
+      throw new Error('当前目录不是 Git 仓库');
+    }
+    throw error;
+  }
+}
+
+export type GitWorktree = {
+  path: string;
+  branch: string;
+  head: string;
+  detached: boolean;
+  bare: boolean;
+  current: boolean;
+};
+
+export async function listWorktrees(cwd: string): Promise<GitWorktree[]> {
+  const out = await git(cwd, [...SAFE_READ_FLAGS, 'worktree', 'list', '--porcelain'], 5000);
+  if (!out) return [];
+  let realCwd = resolve(cwd);
+  try { realCwd = await realpath(cwd); } catch { /* ignore */ }
+  const rawEntries: Array<{wt: GitWorktree; realWt: string}> = [];
+  for (const block of out.split(/\n\n+/)) {
+    let wtPath = '';
+    let head = '';
+    let branch = '';
+    let detached = false;
+    let bare = false;
+    for (const line of block.split('\n')) {
+      if (line.startsWith('worktree ')) wtPath = line.slice('worktree '.length).trim();
+      else if (line.startsWith('HEAD ')) head = line.slice('HEAD '.length).trim().slice(0, 7);
+      else if (line.startsWith('branch ')) branch = line.slice('branch '.length).trim().replace(/^refs\/heads\//, '');
+      else if (line === 'detached') detached = true;
+      else if (line === 'bare') bare = true;
+    }
+    if (!wtPath) continue;
+    let realWt = resolve(wtPath);
+    try { realWt = await realpath(wtPath); } catch { /* ignore */ }
+    rawEntries.push({
+      realWt,
+      wt: {
+        path: wtPath,
+        branch: branch || (bare ? '(bare)' : head || 'HEAD'),
+        head,
+        detached,
+        bare,
+        current: false,
+      },
+    });
+  }
+  // Pick the single worktree with the longest matching path prefix so nested worktrees
+  // (e.g. <repo>/.worktrees/feat) do not mark both the parent repo and child worktree as current.
+  let bestIdx = -1;
+  let bestLen = -1;
+  for (let i = 0; i < rawEntries.length; i++) {
+    const candidate = rawEntries[i]!.realWt;
+    const matches = realCwd === candidate || realCwd.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep);
+    if (matches && candidate.length > bestLen) {
+      bestIdx = i;
+      bestLen = candidate.length;
+    }
+  }
+  if (bestIdx >= 0) rawEntries[bestIdx]!.wt.current = true;
+  return rawEntries.map(entry => entry.wt);
+}
+
+export function isValidWorktreeBranchName(name: string): boolean {
+  if (!name || name === '@' || name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.startsWith('.') || name.endsWith('.')) {
+    return false;
+  }
+  if (/[\x00-\x1f\x7f\s~^:?*[\]\\]|\.\.|\/\/|@\{/.test(name)) {
+    return false;
+  }
+  for (const segment of name.split('/')) {
+    if (!segment || segment.startsWith('.') || segment.endsWith('.lock')) return false;
+  }
+  return true;
+}
+
+export async function addWorktree(cwd: string, rawName: string): Promise<string> {
+  const name = rawName.trim();
+  if (!isValidWorktreeBranchName(name)) {
+    throw new Error('分支/Worktree 名称不合法');
+  }
+  const top = await git(cwd, [...SAFE_READ_FLAGS, 'rev-parse', '--show-toplevel']);
+  const safeSlug = name.replace(/\//g, '-');
+  const target = join(dirname(top), `${basename(top)}-${safeSlug}`);
+  if (existsSync(target)) {
+    throw new Error(`目标目录已存在: ${target}`);
+  }
+  const branches = await localBranches(cwd).catch((): string[] => []);
+  if (branches.includes(name)) {
+    await git(cwd, ['worktree', 'add', '--', target, name], 30_000);
+  } else {
+    await git(cwd, ['worktree', 'add', '-b', name, '--', target], 30_000);
+  }
+  return target;
 }

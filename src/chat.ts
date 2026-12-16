@@ -7,6 +7,9 @@ import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus}
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
 import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, type ForkOrigin, type Session} from './sessions.js';
 import {cleanText, contentText, errorText, modelName, oneLine, userText} from './text.js';
+import {
+  activeDetailsActivity, isSubagentTool, parseAsyncWidgetSnapshot, type AsyncStatusSnapshot,
+} from './subagents.js';
 import {sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
@@ -15,6 +18,7 @@ export type Dialog = Extract<RpcExtensionUIRequest, {method: 'select' | 'confirm
 type DraftUpdate = {sequence: number; text: string; mode: 'replace' | 'prepend'; sessionId?: string; files?: Attachment[]};
 
 export type SlashCommand = Data<'get_commands'>['commands'][number];
+export type ExtensionWidget = {key: string; lines: string[]; placement: 'aboveEditor' | 'belowEditor'};
 
 export type Snapshot = {
   phase: Phase; activity: string; notice?: {text: string; error: boolean};
@@ -25,6 +29,8 @@ export type Snapshot = {
   branch?: GitHead; git?: GitStatus;
   dialog?: Dialog; draft?: DraftUpdate; title?: string; pending?: string;
   queue?: {steering: readonly string[]; followUp: readonly string[]}; queuedCount: number; turnStartedAt?: number;
+  asyncSubagents?: AsyncStatusSnapshot;
+  widgets: readonly ExtensionWidget[];
 };
 
 const FLUSH_INTERVAL_MS = 30;
@@ -32,14 +38,17 @@ const MAX_BASH_STREAM_CHARS = 262_144;
 
 export class Chat {
   private value: Snapshot = {
-    phase: 'connecting', activity: '正在连接 Pi…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0,
+    phase: 'connecting', activity: '正在连接 Pi…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
   };
   private readonly listeners = new Set<() => void>();
   private readonly transcript = new Transcript();
-  private readonly rpc: PiProcess;
+  private rpc: PiProcess;
   private readonly dialogs: Dialog[] = [];
   private readonly dialogTimers = new Map<string, NodeJS.Timeout>();
   private readonly statuses = new Map<string, string>();
+  private readonly asyncWidgets = new Map<string, AsyncStatusSnapshot>();
+  private readonly customWidgets = new Map<string, ExtensionWidget>();
+  private readonly runningTools = new Map<string, {name: string; args?: unknown; details?: unknown}>();
   private readonly modelCatalog = new Map<string, string>();
   private modelsLoaded = false;
   private version = 0;
@@ -56,13 +65,24 @@ export class Chat {
   private preflightStopRequested = false;
   private nativeSettled = false;
   private cyclingLevel = false;
+  private cyclingModel = false;
+  private reloading = false;
   private legacyTimer?: NodeJS.Timeout;
   private flushTimer?: NodeJS.Timeout;
   private pendingActivity?: string;
   private disposed = false;
 
   constructor(readonly options: PiOptions) {
-    this.rpc = new PiProcess(options, event => this.event(event), error => this.offline(error));
+    this.rpc = this.createRpc(options.session);
+  }
+
+  private createRpc(session?: string): PiProcess {
+    const rpc = new PiProcess(
+      {...this.options, ...(session ? {session} : {})},
+      event => { if (this.rpc === rpc) this.event(event); },
+      error => { if (this.rpc === rpc) this.offline(error); },
+    );
+    return rpc;
   }
 
   snapshot = (): Snapshot => this.value;
@@ -364,6 +384,15 @@ export class Chat {
     });
   }
 
+  async sessionTree(): Promise<Data<'get_tree'>> {
+    return this.rpc.call({type: 'get_tree'});
+  }
+
+  async forkAtEntry(entryId: string): Promise<boolean> {
+    if (this.value.phase !== 'ready') return false;
+    return this.forkEntry(entryId);
+  }
+
   async revisit(turn: number, retry: boolean): Promise<void> {
     const state = this.value.state;
     if (!state || this.value.phase !== 'ready') return;
@@ -459,6 +488,75 @@ export class Chat {
     }
   }
 
+  async cloneSession(): Promise<boolean> {
+    if (this.value.phase !== 'ready') return false;
+    this.set({phase: 'switching', activity: '正在克隆会话…', notice: undefined});
+    try {
+      const result = await this.rpc.call({type: 'clone'}, 0);
+      if (result?.cancelled) {
+        this.set({phase: 'ready', activity: this.statusLine()});
+        this.notice('Pi 取消了会话克隆');
+        return false;
+      }
+      await this.loadHistory();
+      return this.snapshot().phase === 'ready';
+    } catch (error) {
+      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
+      this.notice('克隆失败 · ' + errorText(error), true);
+      return false;
+    }
+  }
+
+  async reload(): Promise<boolean> {
+    if (this.disposed || this.reloading || (this.value.phase !== 'ready' && this.value.phase !== 'offline')) return false;
+    this.reloading = true;
+    const session = this.value.state?.sessionFile ?? this.options.session;
+    const previous = this.rpc;
+    const next = this.createRpc(session);
+    this.rpc = next;
+    this.version++;
+    this.workEpoch++;
+    this.stateRefreshEpoch++;
+    clearTimeout(this.legacyTimer);
+    this.legacyTimer = undefined;
+    this.cancelFlush();
+    this.activeWork = undefined;
+    this.activeBashToolId = undefined;
+    this.activeBashOutput = '';
+    this.runStarted = false;
+    this.promptPreflight = false;
+    this.preflightStopRequested = false;
+    this.dialogs.length = 0;
+    for (const timer of this.dialogTimers.values()) clearTimeout(timer);
+    this.dialogTimers.clear();
+    this.statuses.clear();
+    this.asyncWidgets.clear();
+    this.customWidgets.clear();
+    this.runningTools.clear();
+    this.modelCatalog.clear();
+    this.modelsLoaded = false;
+    this.set({
+      phase: 'connecting',
+      activity: '正在重载 Pi 配置与扩展…',
+      notice: undefined,
+      dialog: undefined,
+      widgets: [],
+      asyncSubagents: undefined,
+    });
+    try {
+      await previous.close().catch(() => undefined);
+      if (this.disposed || this.rpc !== next) return false;
+      next.start();
+      await this.loadHistory();
+      return this.snapshot().phase === 'ready';
+    } catch (error) {
+      if (this.rpc === next) this.offline(error);
+      return false;
+    } finally {
+      this.reloading = false;
+    }
+  }
+
   async switchSession(path?: string): Promise<boolean> {
     if (this.value.phase !== 'ready' || (path && path === this.value.state?.sessionFile)) return false;
     this.set({phase: 'switching', activity: '正在读取会话…', notice: undefined});
@@ -492,12 +590,45 @@ export class Chat {
       .catch(() => this.value.state?.model?.reasoning ? ['off', 'minimal', 'low', 'medium', 'high'] : ['off']);
   }
 
-  async setModel(provider: string, modelId: string): Promise<void> {
-    await this.changeSetting(() => this.rpc.call({type: 'set_model', provider, modelId}));
+  async setModel(provider: string, modelId: string): Promise<boolean> {
+    return this.changeSetting(() => this.rpc.call({type: 'set_model', provider, modelId}));
+  }
+
+  async cycleModel(): Promise<RpcSessionState['model'] | undefined> {
+    if (this.value.phase !== 'ready' || this.cyclingModel) return undefined;
+    this.cyclingModel = true;
+    try {
+      const res = await this.rpc.call({type: 'cycle_model'});
+      if (res?.model) {
+        this.stateRefreshEpoch++;
+        await this.refreshState();
+      }
+      return this.value.state?.model ?? res?.model;
+    } catch {
+      return undefined;
+    } finally {
+      this.cyclingModel = false;
+    }
   }
 
   async setLevel(level: RpcSessionState['thinkingLevel']): Promise<void> {
     await this.changeSetting(() => this.rpc.call({type: 'set_thinking_level', level}));
+  }
+
+  async setSteeringMode(mode: 'all' | 'one-at-a-time'): Promise<void> {
+    await this.changeSetting(() => this.rpc.call({type: 'set_steering_mode', mode}));
+  }
+
+  async setFollowUpMode(mode: 'all' | 'one-at-a-time'): Promise<void> {
+    await this.changeSetting(() => this.rpc.call({type: 'set_follow_up_mode', mode}));
+  }
+
+  async setAutoCompaction(enabled: boolean): Promise<void> {
+    await this.changeSetting(() => this.rpc.call({type: 'set_auto_compaction', enabled}));
+  }
+
+  async setAutoRetry(enabled: boolean): Promise<void> {
+    await this.changeSetting(() => this.rpc.call({type: 'set_auto_retry', enabled}));
   }
 
   async cycleLevel(): Promise<RpcSessionState['thinkingLevel'] | undefined> {
@@ -602,15 +733,17 @@ export class Chat {
     }
   }
 
-  private async changeSetting(change: () => Promise<unknown>): Promise<void> {
-    if (this.value.phase !== 'ready') return;
+  private async changeSetting(change: () => Promise<unknown>): Promise<boolean> {
+    if (this.value.phase !== 'ready') return false;
     this.set({phase: 'switching', activity: '正在更新设置…', notice: undefined});
     try {
       await change();
       this.stateRefreshEpoch++;
       await this.refreshState();
+      return true;
     } catch (error) {
       this.notice(errorText(error), true);
+      return false;
     } finally {
       if (this.snapshot().phase === 'switching') this.set({phase: 'ready', activity: this.statusLine()});
     }
@@ -641,6 +774,9 @@ export class Chat {
     this.activeWork = state.isStreaming ? 'prompt' : undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
+    this.runningTools.clear();
+    this.asyncWidgets.clear();
+    this.customWidgets.clear();
     if ('entries' in history) {
       this.transcript.resetEntries(history.entries, (provider, id) => this.resolveModelName(provider, id));
     } else {
@@ -653,6 +789,8 @@ export class Chat {
       pending: undefined,
       queue: undefined,
       queuedCount: state.pendingMessageCount ?? 0,
+      asyncSubagents: undefined,
+      widgets: [],
       phase: state.isStreaming ? 'working' : 'ready',
       activity: state.isStreaming ? 'Pi 正在运行…' : this.statusLine(),
       turnStartedAt: state.isStreaming ? (this.value.turnStartedAt ?? Date.now()) : undefined,
@@ -757,24 +895,60 @@ export class Chat {
         return;
       case 'tool_execution_start': {
         this.cancelFlush();
-        this.transcript.tool(event.toolCallId, {name: event.toolName, args: event.args, status: 'running'});
-        const nextActivity = '正在运行 ' + oneLine(event.toolName) + '…';
+        const parentId = 'parentToolCallId' in event && typeof event.parentToolCallId === 'string'
+          ? event.parentToolCallId : undefined;
+        this.transcript.tool(event.toolCallId, {
+          name: event.toolName,
+          args: event.args,
+          status: 'running',
+          startedAt: Date.now(),
+          ...(parentId ? {parentId} : {}),
+        });
+        if (!parentId) {
+          this.runningTools.set(event.toolCallId, {name: event.toolName, args: event.args});
+        }
+        const nextActivity = this.runningToolsActivity() ?? ('正在运行 ' + oneLine(event.toolName) + '…');
         this.set({
           items: this.transcript.snapshot(),
           ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
         });
         return;
       }
-      case 'tool_execution_update':
-        this.transcript.tool(event.toolCallId, {name: event.toolName, status: 'running', output: contentText(event.partialResult?.content)});
-        this.scheduleFlush();
+      case 'tool_execution_update': {
+        const parentId = 'parentToolCallId' in event && typeof event.parentToolCallId === 'string'
+          ? event.parentToolCallId : undefined;
+        const partial = event.partialResult as {content?: unknown; details?: unknown} | undefined;
+        this.transcript.tool(event.toolCallId, {
+          name: event.toolName,
+          status: 'running',
+          output: contentText(partial?.content),
+          ...(parentId ? {parentId} : {}),
+          ...(partial && 'details' in partial ? {details: partial.details} : {}),
+        });
+        const tracked = !parentId ? this.runningTools.get(event.toolCallId) : undefined;
+        if (tracked && partial && 'details' in partial) {
+          tracked.details = partial.details;
+        }
+        this.scheduleFlush(this.runningToolsActivity());
         return;
+      }
       case 'tool_execution_end': {
         this.cancelFlush();
+        const parentId = 'parentToolCallId' in event && typeof event.parentToolCallId === 'string'
+          ? event.parentToolCallId : undefined;
+        const result = event.result as {content?: unknown; details?: unknown} | undefined;
         this.transcript.tool(event.toolCallId, {
-          name: event.toolName, status: event.isError ? 'failed' : 'done', output: contentText(event.result?.content), duration: event.durationMs,
+          name: event.toolName,
+          status: event.isError ? 'failed' : 'done',
+          output: contentText(result?.content),
+          duration: event.durationMs,
+          ...(parentId ? {parentId} : {}),
+          ...(result && 'details' in result ? {details: result.details} : {}),
         });
-        const nextActivity = '正在整理工具结果…';
+        if (!parentId) {
+          this.runningTools.delete(event.toolCallId);
+        }
+        const nextActivity = this.runningToolsActivity() ?? '正在整理工具结果…';
         this.set({
           items: this.transcript.snapshot(),
           ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
@@ -848,6 +1022,45 @@ export class Chat {
         else this.statuses.delete(event.statusKey);
         this.activity(this.statusLine());
         break;
+      case 'setWidget': {
+        if (!event.widgetLines?.length) {
+          const removedAsync = this.asyncWidgets.delete(event.widgetKey);
+          const removedCustom = this.customWidgets.delete(event.widgetKey);
+          if (removedAsync || removedCustom) {
+            this.set({
+              ...(removedAsync ? {asyncSubagents: this.mergedAsyncSubagents()} : {}),
+              ...(removedCustom ? {widgets: [...this.customWidgets.values()]} : {}),
+            });
+          }
+        } else {
+          const parsed = parseAsyncWidgetSnapshot(event.widgetLines);
+          if (parsed) {
+            const removedCustom = this.customWidgets.delete(event.widgetKey);
+            this.asyncWidgets.set(event.widgetKey, parsed);
+            this.set({
+              asyncSubagents: this.mergedAsyncSubagents(),
+              ...(removedCustom ? {widgets: [...this.customWidgets.values()]} : {}),
+            });
+          } else {
+            const cleaned = event.widgetLines.map(line => cleanText(line)).filter(line => line.trim().length > 0);
+            const removedAsync = this.asyncWidgets.delete(event.widgetKey);
+            if (cleaned.length) {
+              this.customWidgets.set(event.widgetKey, {
+                key: event.widgetKey,
+                lines: cleaned,
+                placement: event.widgetPlacement === 'belowEditor' ? 'belowEditor' : 'aboveEditor',
+              });
+            } else {
+              this.customWidgets.delete(event.widgetKey);
+            }
+            this.set({
+              widgets: [...this.customWidgets.values()],
+              ...(removedAsync ? {asyncSubagents: this.mergedAsyncSubagents()} : {}),
+            });
+          }
+        }
+        break;
+      }
       case 'select':
       case 'confirm':
       case 'input':
@@ -880,6 +1093,7 @@ export class Chat {
     this.workEpoch++;
     this.stateRefreshEpoch++;
     this.activeWork = undefined;
+    this.runningTools.clear();
     this.preflightStopRequested = false;
     this.transcript.finish(aborted);
     const items = this.transcript.snapshot();
@@ -912,6 +1126,9 @@ export class Chat {
     this.activeWork = undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
+    this.runningTools.clear();
+    this.asyncWidgets.clear();
+    this.customWidgets.clear();
     this.promptPreflight = false;
     this.preflightStopRequested = false;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
@@ -922,6 +1139,8 @@ export class Chat {
     this.set({
       phase: 'offline', activity: '', dialog: undefined,
       items: this.transcript.snapshot(), pending: undefined, queue: undefined, queuedCount: 0, turnStartedAt: undefined,
+      asyncSubagents: undefined,
+      widgets: [],
     });
   }
 
@@ -1012,6 +1231,32 @@ export class Chat {
 
   private statusLine(): string {
     return [...this.statuses.values()].join('  ·  ');
+  }
+
+  private mergedAsyncSubagents(): AsyncStatusSnapshot | undefined {
+    if (!this.asyncWidgets.size) return undefined;
+    const runs = [...this.asyncWidgets.values()].flatMap(s => s.runs);
+    if (!runs.length) return undefined;
+    return {runs};
+  }
+
+  private runningToolsActivity(): string | undefined {
+    if (!this.runningTools.size) return undefined;
+    const entries = [...this.runningTools.entries()];
+    if (entries.length === 1) {
+      const [, info] = entries[0]!;
+      return activeDetailsActivity(info.name, info.details, info.args) ?? ('正在运行 ' + oneLine(info.name) + '…');
+    }
+    let subagentCount = 0;
+    for (const [id, info] of entries) {
+      if (isSubagentTool({kind: 'tool', id, name: info.name, args: info.args, details: info.details, status: 'running', output: ''})) {
+        subagentCount++;
+      }
+    }
+    if (subagentCount >= 2) {
+      return `正在运行 ${subagentCount} 个并发子代理…`;
+    }
+    return `正在运行 ${entries.length} 个工具…`;
   }
 
   private setDraft(text: string, mode: DraftUpdate['mode'], files?: Attachment[]): void {

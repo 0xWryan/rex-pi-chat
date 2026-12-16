@@ -7,12 +7,27 @@ export type ModelState = {provider?: string; id: string; name?: string; level?: 
 export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
 type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; reply?: ReplyDetails};
 export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean};
+export type SupervisorRequestItem = {
+  kind: 'supervisor';
+  id: string;
+  requestId: string;
+  runId?: string;
+  agent: string;
+  reason?: string;
+  message: string;
+  resolved?: boolean;
+  replyText?: string;
+};
 export type ToolItem = {
   kind: 'tool'; id: string; name: string; args?: unknown;
   status: 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'incomplete';
   output: string; duration?: number;
+  startedAt?: number;
+  parentId?: string;
+  details?: unknown;
+  asyncResult?: {status: string; durationMs?: number; output?: string; sessionFile?: string};
 };
-export type Item = MessageItem | ThinkingItem | ToolItem | ModelChangeItem;
+export type Item = MessageItem | ThinkingItem | ToolItem | ModelChangeItem | SupervisorRequestItem;
 
 function normLevel(level?: string): string | undefined {
   return level && level !== 'off' ? level : undefined;
@@ -133,6 +148,7 @@ export class Transcript {
         this.message({
           role: 'custom', customType: entry.customType, content: entry.content,
           display: entry.display, timestamp: Date.parse(entry.timestamp),
+          ...('details' in entry && entry.details !== undefined ? {details: entry.details} : {}),
         });
       }
     }
@@ -320,12 +336,23 @@ export class Transcript {
       }
       case 'toolResult':
         this.tool(message.toolCallId, {
-          name: message.toolName, output: contentText(message.content), status: message.isError ? 'failed' : 'done',
+          name: message.toolName,
+          output: contentText(message.content),
+          status: message.isError ? 'failed' : 'done',
+          ...('details' in message && message.details !== undefined ? {details: message.details} : {}),
         });
         break;
-      case 'custom':
+      case 'custom': {
+        if (message.customType === 'subagent-notify') {
+          this.applySubagentNotify(message);
+          break;
+        }
+        if (message.customType === 'subagent_supervisor_request') {
+          if (this.addSupervisorRequest(message)) break;
+        }
         if (message.display) this.add('notice', contentText(message.content));
         break;
+      }
       case 'bashExecution':
         this.tool('shell-' + (++this.sequence), {
           name: 'bash', args: {command: message.command}, output: cleanText(message.output),
@@ -342,11 +369,17 @@ export class Transcript {
     if (update.status !== undefined) cleanUpdate.status = update.status;
     if (update.output !== undefined) cleanUpdate.output = capToolOutput(update.output);
     if (update.duration !== undefined) cleanUpdate.duration = update.duration;
+    if (update.startedAt !== undefined) cleanUpdate.startedAt = update.startedAt;
+    if (update.parentId !== undefined) cleanUpdate.parentId = update.parentId;
+    if (update.details !== undefined) cleanUpdate.details = update.details;
+    if (update.asyncResult !== undefined) cleanUpdate.asyncResult = update.asyncResult;
 
     const position = this.tools.get(id);
     const previous = position === undefined ? this.partialTools.get(id) : this.entries[position];
-    const entry: ToolItem = previous?.kind === 'tool'
-      ? {...previous, ...cleanUpdate}
+    const prevTool = previous?.kind === 'tool' ? previous : undefined;
+    const startedAt = prevTool?.startedAt ?? cleanUpdate.startedAt;
+    const entry: ToolItem = prevTool
+      ? {...prevTool, ...cleanUpdate, ...(startedAt !== undefined ? {startedAt} : {})}
       : {kind: 'tool', id, name: '工具', status: 'waiting', output: '', ...cleanUpdate};
     this.partialTools.delete(id);
     if (position === undefined) {
@@ -354,6 +387,92 @@ export class Transcript {
       this.entries.push(entry);
     } else {
       this.entries[position] = entry;
+    }
+    if (entry.name === 'subagent_supervisor' && entry.args && typeof entry.args === 'object') {
+      const args = entry.args as {replyTo?: unknown; message?: unknown};
+      if (typeof args.replyTo === 'string' && args.replyTo) {
+        const replyText = typeof args.message === 'string' ? cleanText(args.message).trim() : undefined;
+        for (const [idx, item] of this.entries.entries()) {
+          if (item.kind === 'supervisor' && item.requestId === args.replyTo) {
+            this.entries[idx] = {...item, resolved: true, ...(replyText ? {replyText} : {})};
+          }
+        }
+      }
+    }
+  }
+
+  private addSupervisorRequest(message: Extract<PiMessage, {role: 'custom'}>): boolean {
+    const details = 'details' in message && message.details && typeof message.details === 'object'
+      ? message.details as {requestId?: unknown; id?: unknown; runId?: unknown; agent?: unknown; reason?: unknown; message?: unknown}
+      : undefined;
+    const rawText = cleanText(contentText(message.content)).trim();
+    const requestId = (typeof details?.requestId === 'string' && details.requestId)
+      || (typeof details?.id === 'string' && details.id)
+      || ('sup-' + (++this.sequence));
+    const runId = typeof details?.runId === 'string' ? details.runId : undefined;
+    const agent = (typeof details?.agent === 'string' && details.agent.trim()) || 'subagent';
+    const reason = typeof details?.reason === 'string' ? details.reason : undefined;
+    // Strip boilerplate header/footer lines emitted by pi-subagents supervisor prompt
+    const bodyLines: string[] = [];
+    for (const line of rawText.split('\n')) {
+      const trimmed = line.trim();
+      if (/^(Subagent needs a supervisor decision\.|Run:|Agent:|Child index:|Reply with:|Live guidance:)/i.test(trimmed)) continue;
+      if (/^subagent_supervisor\(|^subagent\(\{/.test(trimmed)) continue;
+      bodyLines.push(line);
+    }
+    const cleanBody = (typeof details?.message === 'string' && details.message.trim())
+      || bodyLines.join('\n').trim()
+      || rawText;
+    if (!cleanBody) return false;
+    this.entries.push({
+      kind: 'supervisor',
+      id: 'supervisor-' + (++this.sequence),
+      requestId,
+      ...(runId ? {runId} : {}),
+      agent,
+      ...(reason ? {reason} : {}),
+      message: cleanBody,
+    });
+    return true;
+  }
+
+  private applySubagentNotify(message: Extract<PiMessage, {role: 'custom'}>): void {
+    const details = 'details' in message && message.details && typeof message.details === 'object'
+      ? message.details as {runs?: unknown}
+      : undefined;
+    if (!Array.isArray(details?.runs)) return;
+    const rawNotify = cleanText(contentText(message.content)).trim();
+    const cleanedNotify = rawNotify
+      .split('\n')
+      .filter(line => !/^(Background task (?:completed|failed|stopped):|Retention-managed async directory:|Session file:|Parent action:)/i.test(line.trim()))
+      .join('\n')
+      .trim() || rawNotify;
+    for (const raw of details.runs) {
+      if (!raw || typeof raw !== 'object') continue;
+      const run = raw as {runId?: unknown; status?: unknown; durationMs?: unknown; output?: unknown; sessionValue?: unknown; sessionFile?: unknown};
+      const runId = typeof run.runId === 'string' ? run.runId : '';
+      if (!runId) continue;
+      const status = typeof run.status === 'string' ? run.status : 'completed';
+      const durationMs = typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) ? run.durationMs : undefined;
+      const output = typeof run.output === 'string' && run.output.trim() ? run.output : cleanedNotify;
+      const sessionFile = (typeof run.sessionFile === 'string' && run.sessionFile)
+        || (typeof run.sessionValue === 'string' && run.sessionValue)
+        || undefined;
+      for (const [index, entry] of this.entries.entries()) {
+        if (entry.kind !== 'tool' || !entry.details || typeof entry.details !== 'object') continue;
+        const td = entry.details as {asyncId?: unknown; runId?: unknown};
+        if (td.asyncId === runId || td.runId === runId) {
+          this.entries[index] = {
+            ...entry,
+            asyncResult: {
+              status,
+              ...(durationMs !== undefined ? {durationMs} : {}),
+              ...(output ? {output} : {}),
+              ...(sessionFile ? {sessionFile} : {}),
+            },
+          };
+        }
+      }
     }
   }
 
@@ -393,7 +512,39 @@ export function toolArguments(args: unknown): {summary: string; detail: string; 
   const fields = new Map(entries);
   const prominent = ['command', 'path', 'file_path', 'pattern', 'query']
     .map(key => fields.get(key)).find(value => typeof value === 'string' && value);
-  const summary = typeof prominent === 'string' ? oneLine(prominent) : '';
+  let summary = typeof prominent === 'string' ? oneLine(prominent) : '';
+  if (!summary) {
+    const nested = fields.get('args');
+    const nestedFields = nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? new Map(Object.entries(nested as Record<string, unknown>))
+      : undefined;
+    const action = fields.get('action');
+    const workflow = fields.get('workflow');
+    const tasks = fields.get('tasks') ?? nestedFields?.get('tasks');
+    const chain = fields.get('chain') ?? nestedFields?.get('chain');
+    const label = fields.get('label');
+    const agent = fields.get('agent') ?? fields.get('role') ?? fields.get('subagent_type');
+    const task = fields.get('task') ?? fields.get('description') ?? fields.get('prompt');
+    if (typeof action === 'string' && action.trim()) {
+      const options = fields.get('options');
+      const topic = options && typeof options === 'object' && 'topic' in options && typeof options.topic === 'string'
+        ? options.topic : '';
+      summary = topic ? `${oneLine(action)} · ${oneLine(topic)}` : oneLine(action);
+    } else if (Array.isArray(tasks) && tasks.length > 0) {
+      const prefix = typeof workflow === 'string' && workflow.trim() ? oneLine(workflow) : 'parallel';
+      summary = `${prefix} (${tasks.length} tasks)`;
+    } else if (Array.isArray(chain) && chain.length > 0) {
+      summary = `chain (${chain.length} steps)`;
+    } else if (typeof label === 'string' && label.trim()) {
+      summary = oneLine(label);
+    } else if (typeof agent === 'string' && agent.trim()) {
+      summary = typeof task === 'string' && task.trim()
+        ? `${oneLine(agent)} · ${oneLine(task)}`
+        : oneLine(agent);
+    } else if (typeof task === 'string' && task.trim()) {
+      summary = oneLine(task);
+    }
+  }
 
   // Synthesize readable unified diff for edit tools carrying oldText/newText or old_string/new_string.
   const oldStr = fields.get('oldText') ?? fields.get('old_string');

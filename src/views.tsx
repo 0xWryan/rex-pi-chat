@@ -3,14 +3,20 @@ import {memo, type ReactNode} from 'react';
 
 import type {Snapshot} from './chat.js';
 import type {ForkOrigin} from './sessions.js';
-import {renderDiffLines, renderHistoryMarkdown, renderMarkdown, type RenderedRow} from './markdown.js';
+import {highlightCodeLine, renderDiffLines, renderHistoryMarkdown, renderMarkdown, type RenderedRow} from './markdown.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
 import {Spinner} from './spinner.js';
 import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
-import {toolArguments, type Item, type ModelState, type ReplyDetails, type ThinkingItem, type ToolItem} from './transcript.js';
+import {
+  formatAgentUsage, formatRunSummary, indexSubagents, isMultiAgentRun, isSubagentTool, runCounts,
+  type AsyncStatusSnapshot, type SubagentAgent, type SubagentRun,
+} from './subagents.js';
+import {
+  toolArguments, type Item, type ModelState, type ReplyDetails, type SupervisorRequestItem, type ThinkingItem, type ToolItem,
+} from './transcript.js';
 
 export {color};
 
@@ -21,11 +27,12 @@ export type Layout = {
   footerY: number;
   inputRows: number; inputY: number; formY: number; formHeight: number; statusY: number;
   chatY: number; chatRows: number;
+  dockY: number; dockHeight: number;
 };
 
 export const laneWidth = (columns: number) => Math.max(8, Math.min(columns - 4, Math.floor(columns * 0.91), 108));
 
-export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth = 0, attachments = false): Layout {
+export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth = 0, attachments = false, requestedDock = 0): Layout {
   const sidebar = sidebarWidth > 0 && columns - sidebarWidth - 1 >= 34 ? sidebarWidth : 0;
   const mainLeft = sidebar > 0 ? sidebar + 1 : 0;
   const mainWidth = columns - mainLeft;
@@ -36,12 +43,17 @@ export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth
   const formY = footerY - formHeight - 1;
   const chatY = rows >= 18 ? 1 : 0;
   const statusY = formY - 1;
+  const available = Math.max(0, statusY - chatY);
+  const dockHeight = requestedDock > 0 && available >= requestedDock + 4 ? requestedDock : 0;
+  const chatRows = Math.max(0, available - dockHeight);
+  const dockY = chatY + chatRows;
   return {
     columns, rows, sidebarWidth: sidebar, mainLeft,
     lane, laneLeft: mainLeft + Math.floor((mainWidth - lane) / 2),
     footerY,
     inputRows, inputY: formY + 1, formY, formHeight, statusY,
-    chatY, chatRows: Math.max(0, statusY - chatY),
+    chatY, chatRows,
+    dockY, dockHeight,
   };
 }
 
@@ -88,6 +100,8 @@ export const Toast = memo(function Toast({feedback, width, onQuote}: {
   </Box>;
 });
 
+export type TurnFileChange = {path: string; added: number; removed: number};
+
 export type ChatRow = RenderedRow & {
   bubble?: {textWidth: number; turn: number; edge?: 'top' | 'bottom'; first?: boolean; time?: string};
   status?: {text: string; tone: string};
@@ -102,6 +116,10 @@ export type ChatRow = RenderedRow & {
   forkTurn?: number;
   forkBanner?: boolean;
   divider?: boolean;
+  subagentRunId?: string;
+  subagentAgentId?: string;
+  supervisor?: {requestId: string; runId?: string; agent: string; resolved?: boolean};
+  turnFiles?: TurnFileChange[];
 };
 
 const MAX_TOOL_OUTPUT_LINES = 80;
@@ -116,6 +134,7 @@ const thinkingCache = new WeakMap<Item, {width: number; anchor: number; open: bo
 const toolCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
 const errorCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
 const noticeCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
+const supervisorCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
 
 function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string {
   if (!expanded.size) return '';
@@ -236,6 +255,7 @@ const TOOL_LABELS: Record<string, string> = {
   grep: '搜索',
   find: '查找',
   ls: '目录',
+  subagent: '子代理',
 };
 
 function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['status']> {
@@ -272,13 +292,53 @@ function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overf
   }
 }
 
-function toolRows(item: ToolItem, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
+const EXT_TO_LANG: Record<string, string> = {
+  ts: 'ts', tsx: 'tsx', mts: 'ts', cts: 'ts',
+  js: 'js', jsx: 'jsx', mjs: 'js', cjs: 'js',
+  py: 'py', rb: 'rb', go: 'go', rs: 'rs', java: 'java', kt: 'kotlin',
+  c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', hpp: 'cpp', cs: 'cs', swift: 'swift',
+  sh: 'sh', bash: 'bash', zsh: 'sh',
+  json: 'json', yaml: 'yaml', yml: 'yaml', toml: 'toml',
+  html: 'html', htm: 'html', xml: 'xml', css: 'css', scss: 'css', sql: 'sql', md: 'md',
+};
+
+function inferLangFromPath(path?: string): string {
+  if (!path) return '';
+  const dot = path.lastIndexOf('.');
+  if (dot < 0 || dot === path.length - 1) return '';
+  return EXT_TO_LANG[path.slice(dot + 1).toLowerCase()] ?? '';
+}
+
+function bashTailLines(output: string, limit = 2): string[] {
+  if (!output) return [];
+  const lines = output.split('\n').map(line => oneLine(line)).filter(Boolean);
+  return lines.slice(-limit);
+}
+
+function extractWritePreview(item: ToolItem): {content: string; lang: string} | undefined {
+  if (item.name !== 'write' || !item.args || typeof item.args !== 'object') return undefined;
+  const args = item.args as {content?: unknown; path?: unknown; file_path?: unknown};
+  if (typeof args.content !== 'string' || !args.content.length) return undefined;
+  const filePath = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+  return {content: args.content, lang: inferLangFromPath(filePath)};
+}
+
+function toolRows(
+  item: ToolItem,
+  width: number,
+  open: boolean,
+  spinner: string,
+  anchor: number,
+  childTools?: readonly ToolItem[],
+): ChatRow[] {
   const spinKey = item.status === 'running' ? spinner : '';
-  const cached = toolCache.get(item);
+  const hasChildren = Boolean(childTools?.length);
+  const cached = !hasChildren ? toolCache.get(item) : undefined;
   if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
     return cached.rows;
   }
   const {summary, detail, diff} = toolArguments(item.args);
+  const writePreview = !diff ? extractWritePreview(item) : undefined;
   const label = TOOL_LABELS[item.name] ?? (oneLine(item.name) || '工具');
   const title = summary
     ? `${label}  ${ansi.fgText}${summary}${ansi.fgReset}`
@@ -296,10 +356,79 @@ function toolRows(item: ToolItem, width: number, open: boolean, spinner: string,
     continued: false,
     anchor,
   }];
+  if (!open && item.name === 'bash' && item.status === 'running') {
+    for (const tailLine of bashTailLines(item.output, 2)) {
+      rows.push({
+        text: tailLine,
+        tone: color.faint,
+        marker: '│',
+        markerTone: color.border,
+        skipSelection: true,
+        continued: false,
+        anchor,
+      });
+    }
+  }
   if (open) {
+    if (childTools?.length) {
+      rows.push({text: `子步骤 (${childTools.length})`, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      for (const child of childTools.slice(-MAX_TOOL_OUTPUT_LINES)) {
+        const childLabel = TOOL_LABELS[child.name] ?? (oneLine(child.name) || '工具');
+        const childSummary = toolArguments(child.args).summary;
+        const icon = child.status === 'failed' ? '✗' : child.status === 'running' ? spinner : child.status === 'done' ? '✓' : '→';
+        const line = `${icon} ${childLabel}${childSummary ? ' ' + childSummary : ''}`;
+        rows.push({
+          text: line,
+          tone: child.status === 'failed' ? color.error : color.secondary,
+          surface: color.tool,
+          marker: '│',
+          markerTone: color.border,
+          continued: false,
+          anchor,
+        });
+      }
+    }
     if (diff) {
       rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       pushDiffSection(rows, diff, width, '行变更', anchor);
+    } else if (writePreview) {
+      const allLines = writePreview.content.split('\n');
+      const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
+      const numWidth = String(shown.length).length;
+      rows.push({
+        text: `写入预览 (${allLines.length} 行)`,
+        tone: color.muted,
+        surface: color.tool,
+        marker: '│',
+        markerTone: color.border,
+        continued: false,
+        anchor,
+      });
+      for (const [idx, rawLine] of shown.entries()) {
+        const num = String(idx + 1).padStart(numWidth, ' ');
+        const highlighted = highlightCodeLine(rawLine, writePreview.lang);
+        const prefix = `${ansi.fgMuted}${num} ${ansi.fgReset}`;
+        rows.push({
+          text: prefix + highlighted,
+          tone: color.text,
+          surface: color.diffAddBg,
+          marker: '+',
+          markerTone: color.success,
+          continued: false,
+          anchor,
+        });
+      }
+      if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
+        rows.push({
+          text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行内容`,
+          tone: color.muted,
+          surface: color.tool,
+          marker: '│',
+          markerTone: color.border,
+          continued: false,
+          anchor,
+        });
+      }
     }
     const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
     const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
@@ -328,12 +457,12 @@ function toolRows(item: ToolItem, width: number, open: boolean, spinner: string,
           });
         }
       }
-    } else if (!diff) {
+    } else if (!diff && !writePreview && !hasChildren) {
       rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
     }
     const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
       && widthOf(title) <= width - 7 - widthOf(status.text);
-    if (detail && !diff && !argumentsVisible) {
+    if (detail && !diff && !writePreview && !argumentsVisible) {
       rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const rawLine of detail.split('\n')) {
         const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
@@ -343,7 +472,109 @@ function toolRows(item: ToolItem, width: number, open: boolean, spinner: string,
       }
     }
   }
-  toolCache.set(item, {width, anchor, open, palette: color, spinner: spinKey, rows});
+  if (!hasChildren) toolCache.set(item, {width, anchor, open, palette: color, spinner: spinKey, rows});
+  return rows;
+}
+
+function subagentAgentStatus(agent: SubagentAgent, spinner: string): NonNullable<ChatRow['status']> {
+  switch (agent.status) {
+    case 'failed': return {text: '✗ 失败', tone: color.error};
+    case 'running': return {text: spinner + ' 运行中', tone: color.codeKeyword};
+    case 'pending': return {text: '○ 等待', tone: color.faint};
+    case 'stopped': return {text: '已停止', tone: color.warning};
+    case 'done': return {
+      text: agent.durationMs && agent.durationMs >= 100 ? '✓ ' + formatDuration(agent.durationMs) : '✓ 完成',
+      tone: color.success,
+    };
+  }
+}
+
+function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
+  const counts = runCounts(run);
+  const running = run.status === 'running' || run.status === 'pending';
+  const failed = counts.failed > 0;
+  const headerTone = failed ? color.error : running ? color.secondary : color.muted;
+  const status: NonNullable<ChatRow['status']> = running
+    ? {text: spinner + ' 运行中', tone: color.codeKeyword}
+    : failed
+      ? {text: `✗ ${counts.failed} 失败`, tone: color.error}
+      : run.status === 'stopped'
+        ? {text: '已停止', tone: color.warning}
+        : {
+          text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : '✓ 完成',
+          tone: color.success,
+        };
+
+  const rows: ChatRow[] = [{
+    text: formatRunSummary(run),
+    tone: headerTone,
+    marker: running ? spinner : (open ? '▾' : '▸'),
+    markerTone: running ? color.codeKeyword : headerTone,
+    status,
+    running,
+    spinMarker: running,
+    spinStatus: running,
+    tool: run.id,
+    subagentRunId: run.id,
+    children: run.agents.map(a => a.id),
+    continued: false,
+    anchor,
+  }];
+
+  if (open) {
+    const showPhases = run.phases.length > 1;
+    for (const phase of run.phases) {
+      if (showPhases) {
+        rows.push({
+          text: `阶段 ${phase.index} · ${phase.title}`,
+          tone: color.muted,
+          surface: color.tool,
+          marker: '│',
+          markerTone: color.border,
+          continued: false,
+          anchor,
+        });
+      }
+      for (const agent of phase.agents) {
+        const lastAct = agent.activities.at(-1)?.label;
+        const detail = agent.error
+          ? oneLine(agent.error)
+          : agent.status === 'running' && lastAct
+            ? '→ ' + lastAct
+            : oneLine(agent.task) || formatAgentUsage(agent);
+        const title = detail
+          ? `${ansi.fgText}${agent.name}${ansi.fgReset}  ${detail}`
+          : `${ansi.fgText}${agent.name}${ansi.fgReset}`;
+        rows.push({
+          text: title,
+          tone: agent.status === 'failed' ? color.error : color.muted,
+          surface: color.tool,
+          marker: '│',
+          markerTone: agent.status === 'failed' ? color.error : agent.status === 'running' ? color.codeKeyword : color.border,
+          status: subagentAgentStatus(agent, spinner),
+          running: agent.status === 'running',
+          spinStatus: agent.status === 'running',
+          tool: 'subagent-item:' + agent.id,
+          subagentRunId: run.id,
+          subagentAgentId: agent.id,
+          continued: false,
+          anchor,
+        });
+      }
+    }
+    if (width >= 36) {
+      rows.push({
+        text: '点击子代理查看完整输出 · Ctrl+A 打开子代理面板',
+        tone: color.faint,
+        surface: color.tool,
+        marker: '│',
+        markerTone: color.border,
+        skipSelection: true,
+        continued: false,
+        anchor,
+      });
+    }
+  }
   return rows;
 }
 
@@ -380,6 +611,124 @@ function noticeRows(item: Item & {text: string}, width: number, anchor: number):
   }));
   noticeCache.set(item, {width, anchor, palette: color, rows});
   return rows;
+}
+
+function supervisorRows(item: SupervisorRequestItem, width: number, anchor: number): ChatRow[] {
+  const cached = supervisorCache.get(item);
+  if (cached?.width === width && cached.anchor === anchor && cached.palette === color) return cached.rows;
+  const resolved = Boolean(item.resolved);
+  const accent = resolved ? color.success : color.warning;
+  const meta = {requestId: item.requestId, runId: item.runId, agent: item.agent, resolved};
+  const headerText = resolved
+    ? `已回复子代理 · ${item.agent}`
+    : `子代理请求决策 · ${item.agent}`;
+  const rows: ChatRow[] = [{
+    text: headerText,
+    tone: resolved ? color.muted : color.warning,
+    bold: !resolved,
+    surface: color.tool,
+    marker: resolved ? '✓' : '!',
+    markerTone: accent,
+    status: resolved ? {text: '已处理', tone: color.success} : {text: '点击回复', tone: color.warning},
+    tool: resolved ? undefined : item.id,
+    supervisor: meta,
+    continued: false,
+    anchor,
+  }];
+  const maxBody = Math.max(8, width - 4);
+  const bodyLines = resolved ? [oneLine(item.message)] : wrap(item.message, maxBody, true).slice(0, 6);
+  for (const line of bodyLines) {
+    rows.push({
+      text: line,
+      tone: resolved ? color.muted : color.text,
+      surface: color.tool,
+      marker: '│',
+      markerTone: accent,
+      supervisor: meta,
+      continued: false,
+      anchor,
+    });
+  }
+  if (resolved && item.replyText) {
+    rows.push({
+      text: '回复  ' + oneLine(item.replyText),
+      tone: color.secondary,
+      surface: color.tool,
+      marker: '│',
+      markerTone: color.border,
+      continued: false,
+      anchor,
+    });
+  } else if (!resolved) {
+    rows.push({
+      text: '点击选择：批准执行 / 继续待命 / 改派任务',
+      tone: color.faint,
+      surface: color.tool,
+      marker: '│',
+      markerTone: accent,
+      supervisor: meta,
+      tool: item.id,
+      skipSelection: true,
+      continued: false,
+      anchor,
+    });
+  }
+  supervisorCache.set(item, {width, anchor, palette: color, rows});
+  return rows;
+}
+
+export function turnFileChanges(items: readonly Item[], assistantIndex: number): TurnFileChange[] {
+  const byPath = new Map<string, {added: number; removed: number}>();
+  for (let j = assistantIndex - 1; j >= 0; j--) {
+    const entry = items[j]!;
+    if (entry.kind === 'user') break;
+    if (entry.kind !== 'tool' || entry.status !== 'done') continue;
+    if (entry.name !== 'edit' && entry.name !== 'write') continue;
+    if (!entry.args || typeof entry.args !== 'object') continue;
+    const args = entry.args as {path?: unknown; file_path?: unknown; oldText?: unknown; old_string?: unknown; newText?: unknown; new_string?: unknown; content?: unknown};
+    const filePath = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+    if (!filePath) continue;
+    let added = 0;
+    let removed = 0;
+    if (entry.name === 'edit') {
+      const oldStr = typeof args.oldText === 'string' ? args.oldText : typeof args.old_string === 'string' ? args.old_string : '';
+      const newStr = typeof args.newText === 'string' ? args.newText : typeof args.new_string === 'string' ? args.new_string : '';
+      const oldLines = oldStr ? oldStr.split('\n') : [];
+      const newLines = newStr ? newStr.split('\n') : [];
+      let prefix = 0;
+      const minLen = Math.min(oldLines.length, newLines.length);
+      while (prefix < minLen && oldLines[prefix] === newLines[prefix]) prefix++;
+      let suffix = 0;
+      while (suffix < minLen - prefix && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
+      removed = oldLines.length - prefix - suffix;
+      added = newLines.length - prefix - suffix;
+    } else if (typeof args.content === 'string') {
+      added = args.content ? args.content.split('\n').length : 0;
+    }
+    const prev = byPath.get(filePath) ?? {added: 0, removed: 0};
+    byPath.set(filePath, {added: prev.added + added, removed: prev.removed + removed});
+  }
+  return [...byPath.entries()].map(([path, counts]) => ({path, ...counts}));
+}
+
+function turnChangesRow(changes: TurnFileChange[], anchor: number): ChatRow {
+  const summary = changes.slice(0, 3).map(c => {
+    const shortName = c.path.split('/').pop() || c.path;
+    const delta = [c.added ? `+${c.added}` : '', c.removed ? `-${c.removed}` : ''].filter(Boolean).join(' ');
+    return delta ? `${shortName} (${delta})` : shortName;
+  }).join(' · ');
+  const more = changes.length > 3 ? ` +${changes.length - 3}` : '';
+  return {
+    text: `变更 ${changes.length} 个文件 · ${summary}${more}`,
+    tone: color.secondary,
+    marker: '◈',
+    markerTone: color.success,
+    status: {text: '查看 diff', tone: color.muted},
+    turnFiles: changes,
+    skipSelection: true,
+    continued: false,
+    anchor,
+  };
 }
 
 type ActiveModel = NonNullable<Snapshot['state']>['model'];
@@ -465,8 +814,9 @@ function isStep(item?: Item): item is Step {
 
 function summarizeTools(tools: ToolItem[]): string {
   const read = new Set<string>(), changed = new Set<string>();
-  let commands = 0, searches = 0, other = 0;
+  let commands = 0, searches = 0, subagents = 0, other = 0;
   for (const tool of tools) {
+    if (tool.parentId) continue;
     const args = tool.args as {path?: string; file_path?: string} | undefined;
     const key = args?.path || args?.file_path || tool.id;
     switch (tool.name) {
@@ -474,10 +824,13 @@ function summarizeTools(tools: ToolItem[]): string {
       case 'edit': case 'write': changed.add(key); break;
       case 'bash': commands++; break;
       case 'ls': case 'find': case 'grep': searches++; break;
-      default: other++;
+      default:
+        if (isSubagentTool(tool)) subagents++;
+        else other++;
     }
   }
   return [
+    subagents && '运行 ' + subagents + ' 个子代理',
     read.size && '读取 ' + read.size + ' 个文件',
     searches && '检索 ' + searches + ' 次',
     changed.size && '修改 ' + changed.size + ' 个文件',
@@ -487,19 +840,23 @@ function summarizeTools(tools: ToolItem[]): string {
 }
 
 function stepSummary(steps: Step[], id: string, open: boolean, spinner: string): ChatRow {
-  const tools = steps.filter((step): step is ToolItem => step.kind === 'tool');
+  const tools = steps.filter((step): step is ToolItem => step.kind === 'tool' && !step.parentId);
   const failed = tools.filter(t => t.status === 'failed');
-  const active = tools.find(t => t.status === 'running' || t.status === 'waiting');
+  const activeList = tools.filter(t => t.status === 'running' || t.status === 'waiting');
+  const active = activeList[0];
   const thinking = steps.some(s => s.kind === 'thinking' && s.streaming);
   const interrupted = tools.some(t => t.status === 'stopped' || t.status === 'incomplete');
   const running = Boolean(active || thinking);
   const label = active ? TOOL_LABELS[active.name] ?? oneLine(active.name) : '';
   const target = active && toolArguments(active.args).summary;
+  const activeText = activeList.length > 1
+    ? `正在并行执行 ${activeList.length} 项操作…`
+    : active ? '正在' + (label === '命令' ? '执行' : label) + (target ? ' ' + redactError(target) : '…') : '';
   const text = failed.length ? failed.length + ' 项操作失败 · ' + redactError(oneLine(failed[0]!.output || failed[0]!.name))
-    : active ? '正在' + (label === '命令' ? '执行' : label) + (target ? ' ' + redactError(target) : '…')
-    : thinking ? '正在思考…'
-    : interrupted ? '操作未完成'
-    : tools.length ? summarizeTools(tools) : '已思考';
+    : activeText
+    || (thinking ? '正在思考…'
+      : interrupted ? '操作未完成'
+      : tools.length ? summarizeTools(tools) : '已思考');
   const tone = failed.length ? color.error : interrupted ? color.warning : color.muted;
   return {
     text,
@@ -546,12 +903,35 @@ function forkInsertIndex(items: Item[], forkOrigin?: ForkOrigin): number | undef
   return items.length;
 }
 
+function prefixMatchesAsync(items: readonly Item[], anchor: number, asyncSubagents?: AsyncStatusSnapshot): boolean {
+  if (!asyncSubagents?.runs.length || anchor <= 0) return false;
+  const ids = new Set<string>();
+  const collect = (nodes: AsyncStatusSnapshot['runs']) => {
+    for (const node of nodes) {
+      if (node.id) ids.add(node.id);
+      if (node.children?.length) collect(node.children);
+    }
+  };
+  collect(asyncSubagents.runs);
+  if (!ids.size) return false;
+  for (let i = 0; i < anchor; i++) {
+    const item = items[i];
+    if (item?.kind !== 'tool' || !item.details || typeof item.details !== 'object') continue;
+    const d = item.details as {asyncId?: unknown; runId?: unknown};
+    if ((typeof d.asyncId === 'string' && ids.has(d.asyncId)) || (typeof d.runId === 'string' && ids.has(d.runId))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Keep one laid-out prefix per chat. Final replies need a full pass because
 // a model change can insert a separator before the preceding user prompt.
 export function createChatLayout() {
   let cache: {
     items: Item[]; rows: ChatRow[]; width: number; expanded: ReadonlySet<string>;
-    focused?: string; model?: ActiveModel; forkOrigin?: ForkOrigin; modelNames?: ModelNames; palette: typeof color;
+    focused?: string; model?: ActiveModel; forkOrigin?: ForkOrigin; modelNames?: ModelNames;
+    asyncSubagents?: AsyncStatusSnapshot; palette: typeof color;
   } | undefined;
   return (
     items: Item[],
@@ -561,33 +941,43 @@ export function createChatLayout() {
     model?: ActiveModel,
     forkOrigin?: ForkOrigin,
     modelNames?: ModelNames,
+    asyncSubagents?: AsyncStatusSnapshot,
   ) => {
     const tail = items.at(-1);
     const liveAnswer = tail?.kind === 'assistant' && tail.id === 'stream' && !tail.reply;
     const liveThinking = tail?.kind === 'thinking' && tail.id === 'stream-thinking';
-    const liveTool = tail?.kind === 'tool' && (tail.status === 'waiting' || tail.status === 'running');
-    if (!liveAnswer && !liveThinking && !liveTool) {
-      cache = undefined;
-      return chatRows(items, width, expanded, focused, model, 0, forkOrigin, modelNames);
-    }
+    let liveStepBlock = false;
     let anchor = items.length - 1;
-    // A snapshot may recreate the thinking item with every text delta.
-    // Lay out its whole step group together so folding and counts stay intact.
     if (isStep(tail) || items[anchor - 1]?.id === 'stream-thinking') {
-      while (anchor > 0 && isStep(items[anchor - 1])) anchor--;
+      let scan = anchor;
+      while (scan > 0 && isStep(items[scan - 1])) scan--;
+      for (let j = scan; j < items.length; j++) {
+        const entry = items[j];
+        if (entry?.kind === 'tool' && (entry.status === 'waiting' || entry.status === 'running')) {
+          liveStepBlock = true;
+          break;
+        }
+      }
+      if (liveStepBlock || liveThinking || liveAnswer) anchor = scan;
+    }
+    if (!liveAnswer && !liveThinking && !liveStepBlock) {
+      cache = undefined;
+      return chatRows(items, width, expanded, focused, model, 0, forkOrigin, modelNames, asyncSubagents);
     }
     const forkIndex = forkInsertIndex(items, forkOrigin);
     const prefixFork = forkIndex !== undefined && forkIndex <= anchor ? forkOrigin : undefined;
     const liveFork = forkIndex !== undefined && forkIndex > anchor ? forkOrigin : undefined;
+    const prefixAsync = prefixMatchesAsync(items, anchor, asyncSubagents) ? asyncSubagents : undefined;
     if (!cache || cache.width !== width || cache.palette !== color || cache.model !== model
       || cache.forkOrigin !== prefixFork || cache.modelNames !== modelNames
+      || cache.asyncSubagents !== prefixAsync
       || cache.expanded !== expanded || cache.focused !== focused
       || cache.items.length !== anchor || !cache.items.every((item, i) => item === items[i])) {
       const prefix = items.slice(0, anchor);
-      cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0, prefixFork, modelNames),
-        width, expanded, focused, model, forkOrigin: prefixFork, modelNames, palette: color};
+      cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0, prefixFork, modelNames, prefixAsync),
+        width, expanded, focused, model, forkOrigin: prefixFork, modelNames, asyncSubagents: prefixAsync, palette: color};
     }
-    const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor, liveFork, modelNames);
+    const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor, liveFork, modelNames, asyncSubagents);
     return cache.rows.concat(live);
   };
 }
@@ -601,8 +991,9 @@ export function chatRows(
   spinnerIndex = 0,
   forkOrigin?: ForkOrigin,
   modelNames?: ModelNames,
+  asyncSubagents?: AsyncStatusSnapshot,
 ): ChatRow[] {
-  return chatRowsAt(items, width, expanded, focused, model, spinnerIndex, 0, forkOrigin, modelNames);
+  return chatRowsAt(items, width, expanded, focused, model, spinnerIndex, 0, forkOrigin, modelNames, asyncSubagents);
 }
 
 function chatRowsAt(
@@ -615,6 +1006,7 @@ function chatRowsAt(
   anchorOffset: number,
   forkOrigin?: ForkOrigin,
   modelNames?: ModelNames,
+  asyncSubagents?: AsyncStatusSnapshot,
 ): ChatRow[] {
   const rows: ChatRow[] = [];
   const spinner = SPINNER_FRAMES[spinnerIndex % SPINNER_FRAMES.length]!;
@@ -622,6 +1014,16 @@ function chatRowsAt(
   let turn = -1;
   const changes = modelChanges(items, width, model, modelNames);
   const forkIndex = forkInsertIndex(items, forkOrigin);
+  const subagents = indexSubagents(items, asyncSubagents);
+  const multiToolIds = new Set<string>();
+  for (const run of subagents.runs) {
+    if (isMultiAgentRun(run)) {
+      for (const id of run.toolIds) multiToolIds.add(id);
+    }
+  }
+  const isMultiSubagentTool = (item?: Item) => item?.kind === 'tool' && multiToolIds.has(item.id);
+  const isPlainStep = (item?: Item): item is Step =>
+    isStep(item) && !(item.kind === 'tool' && (subagents.nestedToolIds.has(item.id) || isMultiSubagentTool(item)));
   const pushForkBanner = () => {
     rows.push(FORK_BANNER_ROW, BLANK_ROW);
   };
@@ -640,14 +1042,41 @@ function chatRowsAt(
     if (forkIndex === i) pushForkBanner();
     const change = changes.get(i);
     if (change) rows.push({text: change, divider: true, skipSelection: true, continued: false}, BLANK_ROW);
-    if (i >= endOfGroup && isStep(item)) {
+    if (item.kind === 'tool' && subagents.nestedToolIds.has(item.id)) {
+      continue;
+    }
+    if (item.kind === 'tool' && isMultiSubagentTool(item)) {
+      const run = subagents.byFirstToolId.get(item.id);
+      if (run) {
+        pushCached(subagentRunRows(run, width, expanded.has(run.id), spinner, anchor));
+        rows.push(BLANK_ROW);
+      }
+      continue;
+    }
+    if (i >= endOfGroup && isPlainStep(item)) {
       endOfGroup = i + 1;
-      while (isStep(items[endOfGroup])) endOfGroup++;
-      const steps = items.slice(i, endOfGroup) as Step[];
+      while (endOfGroup < items.length && (isPlainStep(items[endOfGroup]) || (items[endOfGroup]?.kind === 'tool' && subagents.nestedToolIds.has(items[endOfGroup]!.id)))) {
+        endOfGroup++;
+      }
+      const steps = items.slice(i, endOfGroup).filter(isPlainStep);
       const id = 'steps:' + item.id;
       const open = expanded.has(id);
       rows.push({...stepSummary(steps, id, open, spinner), anchor, surface: focused === id ? color.selected : undefined});
       if (!open) {
+        const runningBash = steps.find((s): s is ToolItem => s.kind === 'tool' && s.name === 'bash' && s.status === 'running' && Boolean(s.output.trim()));
+        if (runningBash) {
+          for (const tailLine of bashTailLines(runningBash.output, 2)) {
+            rows.push({
+              text: tailLine,
+              tone: color.faint,
+              marker: '│',
+              markerTone: color.border,
+              skipSelection: true,
+              continued: false,
+              anchor,
+            });
+          }
+        }
         i = endOfGroup - 1;
         rows.push(BLANK_ROW);
         continue;
@@ -664,18 +1093,25 @@ function chatRowsAt(
       case 'assistant':
         pushCached(assistantRows(item, width, expanded, anchor));
         if (item.reply) {
+          const changedFiles = turnFileChanges(items, i);
           if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
+          if (changedFiles.length > 0) {
+            rows.push(turnChangesRow(changedFiles, anchor));
+          }
           rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model, modelNames));
         }
         break;
       case 'tool':
-        pushCached(toolRows(item, width, expanded.has(item.id), spinner, anchor));
+        pushCached(toolRows(item, width, expanded.has(item.id), spinner, anchor, subagents.childrenByParent.get(item.id)));
         break;
       case 'error':
         pushCached(errorRows(item, width, expanded.has(item.id), anchor));
         break;
       case 'notice':
         pushCached(noticeRows(item, width, anchor));
+        break;
+      case 'supervisor':
+        pushCached(supervisorRows(item, width, anchor));
         break;
       case 'model':
         rows.push({

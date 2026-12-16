@@ -67,6 +67,21 @@ export function slashAtCursor({text, cursor, fold}: Draft) {
   return {start, prefix: query.toLowerCase()};
 }
 
+// Inline @file mention trigger: active after start-of-input, whitespace, or Chinese prose/punctuation.
+// Ignores email-like tokens such as user@example.com and shell commands starting with '!'.
+export function mentionAtCursor({text, cursor, fold}: Draft): {start: number; query: string} | undefined {
+  if (!cursor || text.trimStart().startsWith('!')) return;
+  const start = text.lastIndexOf('@', cursor - 1);
+  if (start < 0 || (fold && start >= fold.start && start < fold.end)) return;
+  const query = text.slice(start + 1, cursor);
+  if (/\s/.test(query)) return;
+  if (start > 0 && !/\s/.test(text[start - 1]!)) {
+    const before = text.slice(0, start);
+    if (!/[\p{Script=Han}，。！？、；：（）]$/u.test(before)) return;
+  }
+  return {start, query};
+}
+
 // Only replace the trigger through the cursor. Preserve the rest of the draft
 // and shift a collapsed paste if it sits after the edit.
 export function replaceSlash(value: Draft, start: number, replacement: string): Draft {

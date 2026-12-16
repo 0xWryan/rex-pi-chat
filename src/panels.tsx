@@ -4,8 +4,10 @@ import {sep} from 'node:path';
 import {memo} from 'react';
 import pkg from '../package.json' with {type: 'json'};
 
+import type {ExtensionWidget} from './chat.js';
 import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
+import type {ContextSegment} from './inspector.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
@@ -57,7 +59,10 @@ export const CHANGELOG = [
   {label: '支持中文后输入 / 补全'},
 ];
 
-export type Choice = {label: string; group?: string; tone?: keyof typeof color; detail?: string; search?: string; active?: boolean; action?: () => void};
+export type Choice = {
+  label: string; group?: string; tone?: keyof typeof color; detail?: string; search?: string;
+  active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
+};
 export type ChoicePanel = {
   title?: string;
   groupLabel?: string;
@@ -69,13 +74,15 @@ export type ChoicePanel = {
   placeholder?: string;
   readonly?: boolean;
   gauge?: ContextGauge;
+  breakdown?: ContextSegment[];
   metrics?: [string, string][];
-  variant?: 'picker' | 'context' | 'actions';
+  variant?: 'picker' | 'context' | 'actions' | 'dashboard' | 'diff';
   compact?: boolean;
   codeOffset?: number;
 };
 
 export type SlashItem = {
+  id?: string;
   command: string;
   description: string;
   badge?: string;
@@ -283,7 +290,7 @@ export const SlashPopup = memo(function SlashPopup({
   const slice = items.slice(first, first + visible);
   const inner = width - 2;
   const bodyWidth = inner - 2;
-  const cmdCol = Math.min(18, Math.max(10, ...slice.map(item => widthOf(item.command) + 2)));
+  const cmdCol = Math.min(Math.max(18, Math.floor(bodyWidth * 0.52)), Math.max(10, ...slice.map(item => widthOf(item.command) + 2)));
   return <HitBox scope="main" layer={LAYER.popup} onPress={() => { /* Keep clicks within popup. */ }}
     position="absolute" left={x} top={top} width={width} height={height}
     flexDirection="column" borderStyle="single" borderColor={color.borderActive}>
@@ -292,7 +299,7 @@ export const SlashPopup = memo(function SlashPopup({
       const active = actual === safeSelected;
       const badge = item.badge ?? '';
       const descWidth = Math.max(4, bodyWidth - cmdCol - widthOf(badge) - (badge ? 2 : 0));
-      return <HitBox key={item.command} scope="main" layer={LAYER.popup} onPress={() => onChoose(actual)}
+      return <HitBox key={item.id ?? item.command} scope="main" layer={LAYER.popup} onPress={() => onChoose(actual)}
         width={inner} height={1} paddingX={1} backgroundColor={active ? color.selected : undefined}>
         <Between
           left={<Box>
@@ -314,6 +321,28 @@ function choiceWindow(options: Choice[], selected: number, available: number, li
   const active = Math.max(0, Math.min(selected, maxSelect));
   const first = scrollOnly ? active : Math.max(0, Math.min(active - Math.floor(count / 2), total - count));
   if (!options[active]?.group || available < 2) return {first, count, maxSelect, headings: [], listHeight: Math.max(1, count)};
+  if (scrollOnly) {
+    const gap = available >= 12 ? 1 : 0;
+    const fitFrom = (startIdx: number) => {
+      let endIdx = startIdx;
+      let usedRows = 0;
+      while (endIdx < total && endIdx - startIdx < limit) {
+        const add = endIdx === startIdx ? (options[endIdx]?.group ? 2 : 1)
+          : (options[endIdx]?.group && options[endIdx]?.group !== options[endIdx - 1]?.group ? 2 + gap : 1);
+        if (usedRows + add > available) break;
+        usedRows += add;
+        endIdx++;
+      }
+      return {shownCount: Math.max(1, endIdx - startIdx), usedRows: Math.max(1, usedRows)};
+    };
+    const probe = fitFrom(0);
+    const scrollMax = Math.max(0, total - probe.shownCount);
+    const startIdx = Math.max(0, Math.min(selected, scrollMax));
+    const {shownCount, usedRows} = fitFrom(startIdx);
+    const headings = options.slice(startIdx, startIdx + shownCount).map((option, i) =>
+      option.group && (i === 0 || option.group !== options[startIdx + i - 1]?.group) ? option.group : undefined);
+    return {first: startIdx, count: shownCount, maxSelect: Math.max(0, total - shownCount), headings, listHeight: usedRows};
+  }
 
   let start = active;
   let end = active + 1;
@@ -339,7 +368,10 @@ function choiceWindow(options: Choice[], selected: number, available: number, li
 
 export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number) {
   const actions = panel.variant === 'actions';
-  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 54 : panel.variant === 'picker' ? 72 : 66;
+  const dashboard = panel.variant === 'dashboard';
+  const diffView = panel.variant === 'diff';
+  const splitMode = dashboard || diffView;
+  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
   const width = panel.codeOffset !== undefined ? layout.lane : Math.min(layout.lane, targetWidth);
   const padX = width >= 36 ? 3 : 2;
   const bodyWidth = width - 2 - padX * 2;
@@ -357,21 +389,53 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const leadingBase = searchY + searchRows + description.length + descriptionGap + Number(hasGroup);
   const footerRows = bottomPad + (hasFooter ? 2 : 0) + 1;
   const showMeter = maxHeight >= 9;
-  const gaugeRows = panel.gauge ? 1 + Number(showMeter) + 2 * topPad : 0;
+  const showBreakdown = Boolean(panel.breakdown?.length && showMeter && maxHeight >= 14);
+  const gaugeRows = panel.gauge ? 1 + Number(showMeter) + (showBreakdown ? 2 : 0) + 2 * topPad : 0;
   const statsHeading = stats.length > 0 && maxHeight >= 10;
   const leading = leadingBase + gaugeRows + stats.length + Number(statsHeading) + (stats.length ? topPad : 0);
   const available = Math.max(1, maxHeight - leading - footerRows);
   const fieldRows = panel.field ? Math.min(panel.fieldRows ?? 1, available) : 0;
   const scrollOnly = Boolean(panel.readonly && panel.codeOffset === undefined);
-  const limit = panel.codeOffset !== undefined || actions ? available : panel.variant === 'picker' ? 14 : 9;
+  const limit = panel.codeOffset !== undefined || actions ? available : diffView ? Math.min(16, available) : dashboard ? Math.min(12, available) : panel.variant === 'picker' ? 14 : 9;
   const window = choiceWindow(panel.options ?? [], selected, available, limit, scrollOnly);
-  const height = leading + (fieldRows || window.listHeight) + footerRows;
+  const splitActive = splitMode && bodyWidth >= 56 && (panel.options?.length ?? 0) > 0;
+  const minSplitRows = diffView ? 14 : 10;
+  const dashboardRows = splitActive ? Math.min(available, Math.max(window.listHeight, minSplitRows)) : window.listHeight;
+  const height = leading + (fieldRows || dashboardRows) + footerRows;
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   return {
-    width, padX, bodyWidth, height, x, y, leading, description, descriptionGap, fieldRows, ...window,
-    stats, statsHeading, showMeter, searchY, hasGroup, hasFooter, topPad, bottomPad, scrollOnly, groupGap: available >= 12,
+    width, padX, bodyWidth, height, x, y, leading, description, descriptionGap, fieldRows, dashboardRows, ...window,
+    stats, statsHeading, showMeter, showBreakdown, searchY, hasGroup, hasFooter, topPad, bottomPad, scrollOnly, groupGap: available >= 12,
   };
+}
+
+type SplitPreviewLine = {text: string; tone: keyof typeof color; bold?: boolean};
+
+function formatSplitPreview(lines: readonly string[] | undefined, width: number, diffMode: boolean): SplitPreviewLine[] {
+  if (!lines?.length || width < 4) return [];
+  if (diffMode) {
+    return lines.map((line, i) => {
+      if (i === 0) return {text: clip(line, width), tone: 'text', bold: true};
+      if (line.startsWith('+') && !line.startsWith('+++ ')) return {text: clip(line, width), tone: 'success'};
+      if (line.startsWith('-') && !line.startsWith('--- ')) return {text: clip(line, width), tone: 'error'};
+      if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+        return {text: clip(line, width), tone: 'muted'};
+      }
+      return {text: clip(line, width), tone: 'secondary'};
+    });
+  }
+  const out: SplitPreviewLine[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (i === 0) out.push({text: clip(line, width), tone: 'text', bold: true});
+    else if (i === 1) out.push({text: clip(line, width), tone: 'muted'});
+    else if (!line) out.push({text: '', tone: 'secondary'});
+    else {
+      for (const wrapped of wrap(line, width)) out.push({text: wrapped, tone: 'secondary'});
+    }
+  }
+  return out;
 }
 
 function GroupRule({label, width}: {label: string; width: number}) {
@@ -394,6 +458,32 @@ function ContextMeter({gauge, width, showMeter}: {gauge: ContextGauge; width: nu
       <Text color={color.border}>{'─'.repeat(length - filled)}</Text>
       <Text color={gauge.tone}>  {gauge.label}</Text>
     </Row>}
+  </>;
+}
+
+function ContextBreakdownBar({segments, width}: {segments: readonly ContextSegment[]; width: number}) {
+  if (!segments.length || width < 8) return null;
+  let remaining = width;
+  const widths = segments.map((seg, idx) => {
+    if (idx === segments.length - 1) return Math.max(0, remaining);
+    const w = Math.max(seg.percent > 0 ? 1 : 0, Math.round(width * seg.percent / 100));
+    const clamped = Math.min(w, Math.max(0, remaining - (segments.length - 1 - idx)));
+    remaining -= clamped;
+    return clamped;
+  });
+  const fullLegend = segments.map(s => `${s.label} ${s.percent}%`).join(' · ');
+  const legend = widthOf(fullLegend) <= width
+    ? fullLegend
+    : segments.map(s => `${s.label}${s.percent}%`).join(' ');
+  return <>
+    <Row width={width}>
+      {segments.map((seg, idx) => widths[idx]! > 0
+        ? <Text key={seg.id} color={color[seg.tone]}>{'━'.repeat(widths[idx]!)}</Text>
+        : null)}
+    </Row>
+    <Row width={width}>
+      <Cut text={legend} width={width} tone={color.muted}/>
+    </Row>
   </>;
 }
 
@@ -421,16 +511,21 @@ export const DialogPanel = memo(function DialogPanel({
   const search = panel.search?.text ? (searchView ?? editorView(panel.search, bodyWidth - 2, 1)).rows[0] : undefined;
   const options = panel.options?.slice(first, first + count) ?? [];
   const actions = panel.variant === 'actions';
+  const diffView = panel.variant === 'diff';
+  const splitDashboard = (panel.variant === 'dashboard' || diffView) && bodyWidth >= 56 && options.length > 0;
+  const listWidth = splitDashboard ? Math.floor(bodyWidth * (diffView ? 0.38 : 0.5)) : bodyWidth;
+  const previewWidth = splitDashboard ? Math.max(12, bodyWidth - listWidth - 3) : 0;
   const paged = count < (panel.options?.length ?? 0);
   const title = clip(panel.title ?? '', width - (paged ? 18 : 12));
   const rule = '─'.repeat(width - widthOf(title) - (paged ? 17 : 11));
-  const hasDetailCol = !panel.readonly && !actions && options.some(o => Boolean(o.detail));
+  const hasDetailCol = !panel.readonly && !actions && !splitDashboard && options.some(o => Boolean(o.detail));
   const checkReserve = options.some(o => o.active) ? 3 : 0;
   const labelCol = hasDetailCol
-    ? Math.min(Math.floor((bodyWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
-    : Math.max(4, bodyWidth - checkReserve);
+    ? Math.min(Math.floor((listWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
+    : Math.max(4, listWidth - checkReserve);
   const blank = <Row width={bodyWidth}/>;
   const hints = panel.codeOffset !== undefined ? [['←→','横移'],['↑↓','滚动'],['Esc','关闭']]
+    : diffView ? [['↑↓','文件'],['Enter','展开 Diff'],['Esc','关闭']]
     : panel.readonly ? [['↑↓','滚动'],['Esc','关闭']]
     : panel.field ? [['Enter','确认'],['Esc','取消']]
     : [['↑↓','移动'],['Enter','选择'],['Esc','关闭']];
@@ -470,6 +565,7 @@ export const DialogPanel = memo(function DialogPanel({
       {panel.gauge && <>
         {topPad > 0 && <GroupRule label="Context window" width={bodyWidth}/>}
         <ContextMeter gauge={panel.gauge} width={bodyWidth} showMeter={metrics.showMeter}/>
+        {metrics.showBreakdown && panel.breakdown && <ContextBreakdownBar segments={panel.breakdown} width={bodyWidth}/>}
         {topPad > 0 && blank}
       </>}
       {metrics.stats.length > 0 && <>
@@ -487,7 +583,44 @@ export const DialogPanel = memo(function DialogPanel({
             width={bodyWidth} tone={panel.field?.text ? color.text : color.muted}/>
         </Row>)}
       </HitBox>}
-      {options.map((option, index) => {
+      {splitDashboard ? (() => {
+        const currentOption = panel.options?.[safeSelected];
+        const previewLines = formatSplitPreview(currentOption?.preview, previewWidth, diffView);
+        const listNodes: React.ReactNode[] = [];
+        options.forEach((option, index) => {
+          const hovered = first + index === safeSelected;
+          const detailBudget = Math.max(0, Math.floor(listWidth * (diffView ? 0.36 : 0.34)));
+          const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
+          const labelWidth = Math.max(4, listWidth - checkReserve - (detail ? widthOf(detail) + 2 : 0));
+          if (headings[index]) {
+            if (index > 0 && metrics.groupGap) listNodes.push(<Row key={'gap:' + index} width={listWidth}/>);
+            listNodes.push(<GroupRule key={'head:' + index} label={headings[index]!} width={listWidth}/>);
+          }
+          listNodes.push(<HitBox key={'opt:' + (first + index)} scope="dialog" layer={LAYER.dialog}
+            onPress={option.action ? () => onChoose(first + index) : undefined}
+            width={listWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
+            aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            <Between left={<Cut text={option.label} width={labelWidth} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
+              right={<Box>
+                {detail && <Text color={color.muted}>{detail}</Text>}
+                {option.active && <Text color={color.text}> ✓</Text>}
+              </Box>}/>
+          </HitBox>);
+        });
+        const totalRows = Math.max(listNodes.length, metrics.dashboardRows);
+        return <Box width={bodyWidth} flexDirection="column">
+          {Array.from({length: totalRows}, (_, rowIdx) => {
+            const pLine = previewLines[rowIdx];
+            return <Row key={'dash:' + rowIdx} width={bodyWidth}>
+              {listNodes[rowIdx] ?? <Row width={listWidth}/>}
+              <Text color={color.line}> │ </Text>
+              <Cut text={pLine?.text ?? ''} width={previewWidth}
+                tone={pLine ? color[pLine.tone] : color.secondary}
+                bold={Boolean(pLine?.bold)}/>
+            </Row>;
+          })}
+        </Box>;
+      })() : options.map((option, index) => {
         const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === safeSelected;
         const detailBudget = panel.readonly || actions ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
         const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
@@ -529,4 +662,38 @@ export const DialogPanel = memo(function DialogPanel({
     </Box>
     <Text color={color.borderActive}>{'└' + '─'.repeat(width - 2) + '┘'}</Text>
   </HitBox>;
+});
+
+const MAX_WIDGET_LINES = 4;
+
+export function extensionWidgetsHeight(widgets: readonly ExtensionWidget[]): number {
+  if (!widgets.length) return 0;
+  let total = 0;
+  for (const widget of widgets) total += widget.lines.length;
+  return Math.min(MAX_WIDGET_LINES, total);
+}
+
+export const ExtensionWidgets = memo(function ExtensionWidgets({
+  widgets, width,
+}: {
+  widgets: readonly ExtensionWidget[]; width: number; theme?: typeof color;
+}) {
+  if (!widgets.length) return null;
+  const allLines: string[] = [];
+  for (const widget of widgets) {
+    for (const line of widget.lines) {
+      allLines.push(line);
+      if (allLines.length >= MAX_WIDGET_LINES) break;
+    }
+    if (allLines.length >= MAX_WIDGET_LINES) break;
+  }
+  const inner = Math.max(1, width - 6);
+  return <Box width={width} flexDirection="column" flexShrink={0} paddingX={2}>
+    {allLines.map((line, index) => (
+      <Row key={index} width={Math.max(1, width - 4)} background={color.surface}>
+        <Text color={color.borderActive}>│ </Text>
+        <Cut text={line} width={inner} tone={color.secondary}/>
+      </Row>
+    ))}
+  </Box>;
 });

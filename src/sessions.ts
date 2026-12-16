@@ -1,10 +1,10 @@
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 
 import type {Data} from './rpc.js';
+import {agentDir} from './settings.js';
 import {contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type PiMessage = Data<'get_messages'>['messages'][number];
@@ -41,19 +41,6 @@ export async function readSessionOrigin(file?: string): Promise<ForkOrigin | und
   }
 }
 
-function expandHome(path: string): string {
-  if (path === '~') return homedir();
-  if (path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'))) {
-    return join(homedir(), path.slice(2));
-  }
-  return path;
-}
-
-const agentDir = () => {
-  const raw = process.env.PI_CODING_AGENT_DIR?.trim();
-  if (!raw) return join(homedir(), '.pi', 'agent');
-  return resolve(expandHome(raw));
-};
 const archiveDir = () => join(agentDir(), 'pi-chat', 'archive');
 const marker = (id: string) => createHash('sha256').update(id).digest('hex');
 
