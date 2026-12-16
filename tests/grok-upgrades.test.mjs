@@ -13,8 +13,9 @@ import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, HELP_CHOICES} from '../dist/app-he
 import {Chat} from '../dist/chat.js';
 import {draft, editorView, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
 import {addWorktree, gitDiffFiles, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
-import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
 import {Composer, composerTriggerLayout, DialogPanel, formatSplitPreview, measurePanel, SlashPopup, TodoDock, todoDockHeight} from '../dist/panels.js';
+import {parseDraggedPaths, resolvePastedPaths} from '../dist/references.js';
 import {DEFAULT_UI_SETTINGS, findModelMatch, readUiSettings, recordRecentModel, writeUiSettings} from '../dist/settings.js';
 import {ActivityLine} from '../dist/spinner.js';
 import {SubagentPanel, subagentPanelLayout} from '../dist/subagent-panel.js';
@@ -674,4 +675,68 @@ test('UI upgrades 3, 4, 5, 6, 7, 8 & 9: Composer modes/highlighting/counter, dif
   const defaultLight = applyThemePreset('default', 'light');
   assert.equal(defaultLight.canvas, '#FAFAF9');
   assert.equal(themeColor.canvas, '#FAFAF9');
+});
+
+test('Creative upgrade 5: parseDraggedPaths & resolvePastedPaths auto-convert workspace files to @mentions and images to attachments', async t => {
+  assert.deepEqual(parseDraggedPaths('/Users/test/My\\ Folder/shot\\ 1.png'), ['/Users/test/My Folder/shot 1.png']);
+  assert.deepEqual(parseDraggedPaths("'/tmp/a b.ts' \"/tmp/c d.png\""), ['/tmp/a b.ts', '/tmp/c d.png']);
+  assert.deepEqual(parseDraggedPaths('file:///tmp/demo%20file.png'), ['/tmp/demo file.png']);
+  assert.equal(parseDraggedPaths('normal code const x = 1;'), undefined);
+  assert.equal(parseDraggedPaths('README.md'), undefined);
+  assert.equal(parseDraggedPaths('/plan'), undefined);
+  assert.equal(parseDraggedPaths('/compact'), undefined);
+  assert.equal(parseDraggedPaths('"/unclosed/quote.ts'), undefined);
+
+  const root = await mkdtemp(join(tmpdir(), 'pi-chat-paste-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const ws = join(root, 'repo');
+  await mkdir(join(ws, 'src', 'my dir'), {recursive: true});
+  const wsFile = join(ws, 'src', 'my dir', 'hello.ts');
+  await writeFile(wsFile, 'export const ok = true;\n');
+  const extImg = join(root, 'shot 1.png');
+  await writeFile(extImg, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+  const extTxt = join(root, 'outside.txt');
+  await writeFile(extTxt, 'hello outside\n');
+
+  // Non-existent path returns undefined so normal paste takes over.
+  assert.equal(await resolvePastedPaths(join(ws, 'does-not-exist.ts'), ws), undefined);
+
+  // External non-image file alone returns undefined (no unnecessary hijack).
+  assert.equal(await resolvePastedPaths(extTxt, ws), undefined);
+
+  // Escaped workspace file (duplicated to verify dedup) + directory + external screenshot (duplicated) + external txt
+  const escapedWsFile = wsFile.replace(/ /g, '\\ ');
+  const escapedImg = extImg.replace(/ /g, '\\ ');
+  const resolved = await resolvePastedPaths(`${escapedWsFile} ${escapedWsFile} '${join(ws, 'src')}' ${escapedImg} ${escapedImg} '${extTxt}'`, ws);
+  assert.ok(resolved);
+  assert.deepEqual(resolved.mentions, ['src/my dir/hello.ts', 'src/']);
+  assert.deepEqual(resolved.imagePaths, [extImg]);
+  assert.deepEqual(resolved.passthrough, [extTxt]);
+});
+
+test('Creative upgrade 6: conversationOutline builds turn directory with anchors, files, replies, and error flags', () => {
+  assert.ok(BUILTIN_COMMANDS.has('/outline') && BUSY_SAFE_COMMANDS.has('/outline'));
+  const items = [
+    {kind: 'user', id: 'u1', text: '帮我重构渲染器', timestamp: 1_700_000_000_000},
+    {kind: 'tool', id: 't1', name: 'read', args: {path: 'src/views.tsx'}, status: 'done', output: 'ok'},
+    {kind: 'tool', id: 't2', name: 'edit', args: {path: 'src/views.tsx'}, status: 'done', output: 'ok'},
+    {kind: 'tool', id: 't2c', parentId: 't2', name: 'read', args: {path: 'x'}, status: 'done', output: 'ok'},
+    {kind: 'assistant', id: 'a1', text: '已完成渲染器重构，性能提升明显。'},
+    {kind: 'user', id: 'u2', text: '跑一下构建测试', timestamp: 1_700_000_060_000},
+    {kind: 'tool', id: 't3', name: 'bash', args: {command: 'npm test'}, status: 'failed', output: 'fail'},
+    {kind: 'error', id: 'e2', text: 'test failed'},
+  ];
+  const outline = conversationOutline(items);
+  assert.equal(outline.length, 2);
+  assert.equal(outline[0].turnIndex, 0);
+  assert.equal(outline[0].anchor, 0);
+  assert.equal(outline[0].toolCount, 2);
+  assert.deepEqual(outline[0].changedFiles, ['src/views.tsx']);
+  assert.equal(outline[0].replyPreview, '已完成渲染器重构，性能提升明显。');
+  assert.equal(outline[0].hasError, false);
+
+  assert.equal(outline[1].turnIndex, 1);
+  assert.equal(outline[1].anchor, 5);
+  assert.equal(outline[1].toolCount, 1);
+  assert.equal(outline[1].hasError, true);
 });

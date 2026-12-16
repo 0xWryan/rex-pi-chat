@@ -8,18 +8,18 @@ import {
   mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, SEARCH_LABELS,
   setBounded, setBoundedMap, SOURCE_BADGES, type Menu, type MenuKind,
 } from './app-helpers.js';
-import {macAttachments, maxBytes, previewImage, recoverPrompt, type Attachment} from './attachments.js';
+import {macAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, type Attachment} from './attachments.js';
 import type {Chat, Snapshot} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
-import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from './inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from './inspector.js';
 import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
   TodoDock, todoDockHeight, Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
-import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from './references.js';
+import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
 import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettings, type UiSettings} from './settings.js';
@@ -959,7 +959,9 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       placeholder: menu.kind === 'worktreeAdd' ? '输入新分支 / Worktree 名称（如 feat-ui）' : searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent' || menu.kind === 'inspect',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
-      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan' ? menu.kind : quickPicker ? 'picker' : undefined,
+      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan'
+        ? menu.kind
+        : menu.kind === 'outline' ? 'dashboard' : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
     };
   }
@@ -1176,6 +1178,76 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
     }
     if (kind === 'settings') {
       return showOptions(kind, [], '回车切换设置 · 本地偏好自动保存到 ~/.pi/agent/pi-chat/settings.json');
+    }
+    if (kind === 'outline') {
+      const entries = conversationOutline(items);
+      if (!entries.length) {
+        showFeedback('当前会话暂无对话大纲');
+        return;
+      }
+      const formatClock = (ts?: number) => {
+        if (!ts || !Number.isFinite(ts)) return '';
+        const d = new Date(ts);
+        return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+      };
+      let visibleAnchor: number | undefined;
+      for (let i = top; i < content.length; i++) {
+        if (content[i]?.anchor !== undefined) {
+          visibleAnchor = content[i]!.anchor;
+          break;
+        }
+      }
+      let currentIdx = entries.length - 1;
+      if (visibleAnchor !== undefined) {
+        const found = entries.findLastIndex(entry => entry.anchor <= visibleAnchor);
+        if (found >= 0) currentIdx = found;
+      }
+      const options: Choice[] = entries.map((entry, idx) => {
+        const clock = formatClock(entry.timestamp);
+        const badges = [
+          clock,
+          entry.changedFiles.length ? `改${entry.changedFiles.length}文` : entry.toolCount ? `${entry.toolCount}工具` : '',
+          entry.hasError ? '报错' : '',
+        ].filter(Boolean).join(' · ');
+        const meta = [
+          clock,
+          entry.toolCount ? `${entry.toolCount} 次工具调用` : '纯对话',
+          entry.changedFiles.length ? `修改 ${entry.changedFiles.length} 个文件` : '',
+          entry.hasError ? '含错误' : '',
+        ].filter(Boolean).join(' · ');
+        const title = `#${entry.turnIndex + 1} ${oneLine(entry.text) || '(空消息)'}`;
+        const preview: string[] = [
+          title,
+          meta,
+          '',
+          '提问',
+          oneLine(entry.text).slice(0, 220) || '(空消息)',
+          ...(entry.changedFiles.length ? ['', '改动文件', entry.changedFiles.slice(0, 6).join(' · ')] : []),
+          ...(entry.replyPreview ? ['', '回复摘要', oneLine(entry.replyPreview).slice(0, 260)] : []),
+          '',
+          '按 Enter 跳转到此轮位置',
+        ];
+        return {
+          label: title,
+          detail: badges || undefined,
+          search: `${entry.text} ${entry.replyPreview} ${entry.changedFiles.join(' ')}`,
+          active: idx === currentIdx,
+          preview,
+          action: () => {
+            const rowIdx = content.findIndex(row => row.anchor === entry.anchor);
+            if (rowIdx >= 0) {
+              setOffset(normalizeOffset(clamp(rowIdx, 0, bottom), bottom));
+              showFeedback(`已定位到第 #${entry.turnIndex + 1} 轮`);
+            } else {
+              setOffset(undefined);
+            }
+            setFocus('draft');
+          },
+        };
+      });
+      showOptions(kind, options, `共 ${entries.length} 轮对话 · 回车跳转，支持搜索提问、回复与改动文件`);
+      setSelection(currentIdx);
+      return;
     }
     if (kind === 'rewind') {
       const checkpoints = rewindCheckpoints(items);
@@ -1756,6 +1828,7 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       case '/worktree': openMenu('worktree'); return;
       case '/fork': openMenu('fork'); return;
       case '/tree': openMenu('tree'); return;
+      case '/outline': openMenu('outline'); return;
       case '/plan':
         if (arg.toLowerCase() === 'review') {
           const latestPlan = [...items].reverse().find(i => i.kind === 'assistant' && i.text.trim());
@@ -2476,8 +2549,74 @@ export function App({chat, terminal, onRedraw}: {chat: Chat; terminal: TerminalI
       setFind(insert(find, oneLine(text)));
       setMatchIndex(0);
     } else if (!panel && focus === 'draft') {
-      historyIndex.current = -1;
-      setValue(old => pasteDraft(old, text));
+      const inShellMode = currentValue.current.text.trimStart().startsWith('!');
+      if (inShellMode || !parseDraggedPaths(text)) {
+        historyIndex.current = -1;
+        setValue(old => pasteDraft(old, text));
+        return;
+      }
+      const pasteSession = chat.snapshot().state?.sessionId;
+      void resolvePastedPaths(text, chat.options.cwd).then(async resolved => {
+        if (chat.snapshot().state?.sessionId !== pasteSession) return;
+        if (!resolved) {
+          historyIndex.current = -1;
+          setValue(old => pasteDraft(old, text));
+          return;
+        }
+        const notes: string[] = [];
+        if (resolved.imagePaths.length > 0) {
+          if (!pasteSession) {
+            historyIndex.current = -1;
+            setValue(old => pasteDraft(old, text));
+            showFeedback('Pi 尚未就绪，图片暂以路径粘贴', 'input');
+            return;
+          }
+          try {
+            const added = await readAttachments(resolved.imagePaths);
+            if (chat.snapshot().state?.sessionId !== pasteSession) return;
+            if (added.length) {
+              const existing = attachmentsRef.current.get(pasteSession) ?? [];
+              const merged = mergeAttachments(existing, added, 'append', maxBytes);
+              if (merged.overflow) {
+                showFeedback('图片附件合计超过 16 MiB，未添加', 'warning');
+              } else {
+                const nextMap = setBoundedMap(attachmentsRef.current, pasteSession, merged.files, MAX_ATTACHMENT_SESSIONS);
+                attachmentsRef.current = nextMap;
+                setAttachments(nextMap);
+                notes.push(`已挂载 ${added.length} 张图片 (${added.map(f => f.name).join(', ')})`);
+              }
+            }
+          } catch (error) {
+            if (chat.snapshot().state?.sessionId !== pasteSession) return;
+            showFeedback('挂载图片失败 · ' + errorText(error), 'warning');
+          }
+        }
+        const mentionTokens = resolved.mentions.map(rel => '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel));
+        const inlineParts = [...mentionTokens, ...resolved.passthrough];
+        if (inlineParts.length > 0) {
+          if (chat.snapshot().state?.sessionId !== pasteSession) return;
+          const joined = inlineParts.join(' ');
+          historyIndex.current = -1;
+          setValue(old => {
+            const before = old.text.slice(0, old.cursor);
+            const trail = old.text[old.cursor] === ' ' ? '' : ' ';
+            // If the user already typed a trailing standalone '@' right before dropping a workspace file, replace it instead of producing '@ @path'.
+            if (mentionTokens.length > 0 && /(?:^|[\s\p{Script=Han}，。！？、；：（）])@$/u.test(before)) {
+              return replaceSlash(old, old.cursor - 1, joined + trail);
+            }
+            const lead = /\S$/.test(before) ? ' ' : '';
+            return insert(old, lead + joined + trail);
+          });
+          if (mentionTokens.length > 0) {
+            notes.push(`已转为引用 ${mentionTokens.slice(0, 3).join(' ')}${mentionTokens.length > 3 ? ` +${mentionTokens.length - 3}` : ''}`);
+          }
+        }
+        if (notes.length > 0) showFeedback(notes.join(' · '), 'success');
+      }).catch(() => {
+        if (chat.snapshot().state?.sessionId !== pasteSession) return;
+        historyIndex.current = -1;
+        setValue(old => pasteDraft(old, text));
+      });
     }
   });
 

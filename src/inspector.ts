@@ -304,3 +304,74 @@ export function buildPlanPrompt(task: string): string {
     task.trim(),
   ].join('\n');
 }
+
+export type OutlineEntry = {
+  turnIndex: number;
+  anchor: number;
+  text: string;
+  timestamp?: number;
+  toolCount: number;
+  changedFiles: string[];
+  replyPreview: string;
+  hasError: boolean;
+};
+
+export function conversationOutline(items: readonly Item[]): OutlineEntry[] {
+  const entries: OutlineEntry[] = [];
+  let current: {
+    turnIndex: number;
+    anchor: number;
+    text: string;
+    timestamp?: number;
+    toolCount: number;
+    files: Set<string>;
+    replyPreview: string;
+    hasError: boolean;
+  } | undefined;
+  const flush = () => {
+    if (!current) return;
+    entries.push({
+      turnIndex: current.turnIndex,
+      anchor: current.anchor,
+      text: current.text,
+      timestamp: current.timestamp,
+      toolCount: current.toolCount,
+      changedFiles: [...current.files],
+      replyPreview: current.replyPreview,
+      hasError: current.hasError,
+    });
+  };
+  let turnIndex = -1;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind === 'user') {
+      flush();
+      turnIndex++;
+      current = {
+        turnIndex,
+        anchor: i,
+        text: item.text,
+        timestamp: item.timestamp,
+        toolCount: 0,
+        files: new Set(),
+        replyPreview: '',
+        hasError: false,
+      };
+    } else if (current) {
+      if (item.kind === 'tool' && !(item as ToolItem).parentId) {
+        current.toolCount++;
+        if ((item.name === 'edit' || item.name === 'write') && item.status === 'done' && item.args && typeof item.args === 'object') {
+          const args = item.args as {path?: unknown; file_path?: unknown};
+          const p = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+          if (p) current.files.add(p);
+        }
+      } else if (item.kind === 'assistant' && item.text.trim()) {
+        current.replyPreview = item.text;
+      } else if (item.kind === 'error') {
+        current.hasError = true;
+      }
+    }
+  }
+  flush();
+  return entries;
+}

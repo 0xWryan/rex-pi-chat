@@ -8,7 +8,7 @@ import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
   | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
-  | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'help' | 'archive' | 'actions' | 'rename'
+  | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'outline' | 'help' | 'archive' | 'actions' | 'rename'
   | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd' | 'plan'
   | 'files' | 'commands' | 'code' | 'attachments' | 'changelog' | 'subagent' | 'supervisor';
 
@@ -28,7 +28,7 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   settings: 'Settings', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree', plan: 'Plan Review',
   files: '引用项目路径', commands: '命令面板', code: '代码', subagent: 'Subagent', supervisor: '子代理决策',
   models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', dashboard: 'Dashboard',
-  fork: '分叉会话', rewind: 'Rewind 检查点', tree: '会话分支树', help: '快捷键与用量',
+  fork: '分叉会话', rewind: 'Rewind 检查点', tree: '会话分支树', outline: '对话大纲', help: '快捷键与用量',
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
@@ -43,6 +43,7 @@ export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
   fork: '搜索分叉点消息…',
   rewind: '搜索回退检查点…',
   tree: '搜索分支节点…',
+  outline: '搜索提问、回复或改动文件…',
 };
 
 export const HELP_CHOICES: Choice[] = [
@@ -54,7 +55,7 @@ export const HELP_CHOICES: Choice[] = [
   {group: '编辑与发送', label: '直接执行 Shell（!! 忽略上下文）', detail: '!cmd / !!cmd'},
   {group: '编辑与发送', label: '添加或管理附件 / 粘贴图片', detail: 'Ctrl+G / Ctrl+V'},
   {group: '导航与查找', label: '命令面板 / 行内 @ 文件模糊补全', detail: 'Ctrl+K / @file'},
-  {group: '导航与查找', label: '查找会话内容 / 跳转提问', detail: 'Ctrl+F / Ctrl+↑↓'},
+  {group: '导航与查找', label: '查找会话内容 / 对话大纲 / 跳转提问', detail: 'Ctrl+F · /outline · Ctrl+↑↓'},
   {group: '导航与查找', label: '拖选复制 / 原生选择模式', detail: '鼠标拖动 / Ctrl+Y'},
   {group: '导航与查找', label: '滚动 / 跟随最新', detail: 'PgUp · PgDn / Ctrl+End'},
   {group: '子代理与工具', label: '打开 / 聚焦子代理运行面板', detail: 'Ctrl+A（空草稿）/ /agents'},
@@ -98,6 +99,7 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
     {command: '/compact', description: 'Compact context'},
     {command: '/fork', description: '从历史消息分叉新会话'},
     {command: '/tree', description: '查看并切换会话分支树'},
+    {command: '/outline', description: '查看当前会话提问目录并快速跳转'},
     {command: '/plan', description: '只读 Plan 规划模式 (/plan 需求 · /plan review)'},
     {command: '/theme', description: '切换界面主题色板 (default/grok/tokyo/paper)'},
     {command: '/todos', description: '展开或收起当前任务进度清单'},
@@ -123,16 +125,16 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
 
 export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set([
   '/new', '/clear', '/clone', '/reload', '/archive', '/context', '/dashboard', '/resume', '/rewind', '/model',
-  '/thinking', '/branch', '/worktree', '/changelog', '/compact', '/fork', '/tree', '/plan', '/theme', '/todos',
-  '/settings', '/inspect', '/name', '/diff', '/files', '/status', '/copy', '/export', '/expand', '/edit',
+  '/thinking', '/branch', '/worktree', '/changelog', '/compact', '/fork', '/tree', '/outline', '/plan', '/theme',
+  '/todos', '/settings', '/inspect', '/name', '/diff', '/files', '/status', '/copy', '/export', '/expand', '/edit',
   '/agents', '/notify', '/split', '/help', '/quit', '/exit',
 ]);
 
 // Read-only UI commands that are safe to run while Pi is busy streaming/working.
 export const BUSY_SAFE_COMMANDS: ReadonlySet<string> = new Set([
-  '/help', '/copy', '/expand', '/edit', '/agents', '/notify', '/tree', '/theme', '/todos', '/settings', '/inspect',
-  '/dashboard', '/worktree', '/diff', '/files', '/status', '/context', '/archive', '/resume', '/split', '/changelog',
-  '/quit', '/exit',
+  '/help', '/copy', '/expand', '/edit', '/agents', '/notify', '/tree', '/outline', '/theme', '/todos', '/settings',
+  '/inspect', '/dashboard', '/worktree', '/diff', '/files', '/status', '/context', '/archive', '/resume', '/split',
+  '/changelog', '/quit', '/exit',
 ]);
 
 export function isBuiltinOrBash(text: string): boolean {

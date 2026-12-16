@@ -2,7 +2,8 @@ import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
 import {access, readdir, realpath, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {delimiter, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {delimiter, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
 import {cleanText, widthOf} from './text.js';
@@ -212,4 +213,123 @@ export async function openProjectFile(cwd: string, target: string): Promise<void
     return;
   }
   await exec('code', gotoArgs);
+}
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+
+// Parse one or more local file paths pasted or dragged from Finder / terminal (supports quotes, backslash escapes, and file:// URLs).
+export function parseDraggedPaths(raw: string): string[] | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096) return undefined;
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | '\'' | undefined;
+  let hasToken = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (quote === '\'') {
+      if (ch === '\'') quote = undefined;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = undefined;
+      else if (ch === '\\' && i + 1 < trimmed.length && (trimmed[i + 1] === '"' || trimmed[i + 1] === '\\')) {
+        current += trimmed[++i]!;
+      } else current += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        if (tokens.length > 12) return undefined;
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < trimmed.length) {
+      current += trimmed[++i]!;
+      hasToken = true;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (quote) return undefined;
+  if (hasToken) tokens.push(current);
+  if (!tokens.length || tokens.length > 12) return undefined;
+
+  const paths: string[] = [];
+  for (const token of tokens) {
+    let candidate = token;
+    if (candidate.startsWith('file://')) {
+      try {
+        candidate = fileURLToPath(candidate);
+      } catch {
+        return undefined;
+      }
+    } else if (candidate === '~' || candidate.startsWith('~/')) {
+      candidate = candidate === '~' ? homedir() : join(homedir(), candidate.slice(2));
+    } else if (!isAbsolute(candidate) && !candidate.startsWith('./') && !candidate.startsWith('../')) {
+      return undefined;
+    }
+    // Single-segment POSIX paths such as '/plan' or '/help' are almost always pasted slash commands, not dragged files.
+    if (candidate.startsWith('/') && !candidate.slice(1).includes('/')) return undefined;
+    if (!candidate || CONTROL_CHARS.test(candidate)) return undefined;
+    paths.push(candidate);
+  }
+  return paths;
+}
+
+export type PastedPathResolution = {
+  mentions: string[];
+  imagePaths: string[];
+  passthrough: string[];
+};
+
+export async function resolvePastedPaths(raw: string, cwd: string): Promise<PastedPathResolution | undefined> {
+  const candidates = parseDraggedPaths(raw);
+  if (!candidates) return undefined;
+  const realCwd = await realpath(cwd).catch(() => resolve(cwd));
+  const mentions: string[] = [];
+  const imagePaths: string[] = [];
+  const passthrough: string[] = [];
+  const seenMentions = new Set<string>();
+  const seenImages = new Set<string>();
+
+  for (const candidate of candidates) {
+    const abs = isAbsolute(candidate) ? candidate : resolve(cwd, candidate);
+    let info: Awaited<ReturnType<typeof stat>>;
+    try {
+      info = await stat(abs);
+    } catch {
+      return undefined;
+    }
+    if (info.isFile() && IMAGE_EXTENSIONS.has(extname(abs).toLowerCase())) {
+      if (!seenImages.has(abs)) {
+        seenImages.add(abs);
+        imagePaths.push(abs);
+      }
+      continue;
+    }
+    const realTarget = await realpath(abs).catch(() => abs);
+    const rel = relative(realCwd, realTarget);
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+      const normalized = rel.split(sep).join('/') + (info.isDirectory() ? '/' : '');
+      if (!seenMentions.has(normalized)) {
+        seenMentions.add(normalized);
+        mentions.push(normalized);
+      }
+    } else {
+      passthrough.push(candidate);
+    }
+  }
+  if (!mentions.length && !imagePaths.length) return undefined;
+  return {mentions, imagePaths, passthrough};
 }
