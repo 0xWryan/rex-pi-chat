@@ -643,14 +643,14 @@ test('UI upgrades 3, 4, 5, 6, 7, 8 & 9: Composer modes/highlighting/counter, dif
   ];
   assert.equal(streamOutputChars(streamItems), 1050);
   const actOut = cleanText(renderToString(createElement(ActivityLine, {
-    text: 'Pi 正在回复…', width: 60, startedAt: Date.now() - 2000, streamChars: 1050, animating: true,
+    text: 'Responding…', width: 60, startedAt: Date.now() - 2000, streamChars: 1050, animating: true,
   }), {columns: 60}));
-  assert.ok(actOut.includes('↓300 tok'));
+  assert.ok(actOut.includes('↓ ≈300 tok'));
   assert.ok(actOut.includes('/s'));
   const toolActOut = cleanText(renderToString(createElement(ActivityLine, {
-    text: '正在运行 bash…', width: 60, startedAt: Date.now() - 20000, streamChars: 1050, showRate: false, animating: true,
+    text: 'Running bash…', width: 60, startedAt: Date.now() - 20000, streamChars: 1050, showRate: false, animating: true,
   }), {columns: 60}));
-  assert.ok(toolActOut.includes('↓300 tok'));
+  assert.ok(toolActOut.includes('↓ ≈300 tok'));
   assert.ok(!toolActOut.includes('/s'));
 
   // Item 7: Paged DialogPanel shows range indicator in header with exact border width

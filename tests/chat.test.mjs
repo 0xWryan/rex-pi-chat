@@ -571,7 +571,8 @@ test('parse nested API JSON errors into readable structured error cards', () => 
   assert.ok(!rows.some(r => r.text.includes('{"error"')));
 });
 
-test('capture streaming and persisted thinking blocks and diff-highlight edit tools', () => {
+test('capture streaming and persisted thinking blocks and diff-highlight edit tools', t => {
+  t.mock.method(Date, 'now', () => 1000);
   const transcript = new Transcript();
   transcript.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '先检查布局'}});
   transcript.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '和颜色'}});

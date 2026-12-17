@@ -215,7 +215,7 @@ export const Composer = memo(function Composer({
     : stopping ? '正在停止任务…'
     : blocked ? '任务运行中 · Esc 停止'
     : !ready && !busy
-      ? '正在连接…'
+      ? '可继续编辑草稿'
       : filenames.length
         ? '添加说明或直接发送…'
         : planMode

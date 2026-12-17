@@ -149,7 +149,7 @@ const FORK_BANNER_ROW: ChatRow = {text: '从对话分叉', forkBanner: true, ski
 const markdownCache = new WeakMap<Item, {width: number; anchor: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
 const replyCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; modelNames?: ModelNames; row: ChatRow}>();
 const userCache = new WeakMap<Item, {width: number; anchor: number; turn: number; rows: ChatRow[]}>();
-const thinkingCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
+const thinkingCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
 const toolCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; spinner: string; rows: ChatRow[]}>();
 const errorCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
 const noticeCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
@@ -172,7 +172,7 @@ function assistantRows(item: Item & {text: string}, width: number, expanded: Rea
   if (cached?.width === width && cached.anchor === anchor && cached.expandKey === expandKey && cached.palette === color) {
     return cached.rows;
   }
-  const rendered = item.id === 'stream' ? renderMarkdown(item.text, width, item.id, expanded)
+  const rendered = item.id.startsWith('stream') ? renderMarkdown(item.text, width, item.id, expanded)
     : renderHistoryMarkdown(item, width, expanded);
   const rows = rendered.map(line =>
     line.continued === undefined ? {...line, continued: false, anchor} : {...line, anchor},
@@ -215,20 +215,18 @@ function userRows(item: Item & {text: string}, width: number, anchor: number, tu
   return rows;
 }
 
-function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
-  const spinKey = item.streaming ? spinner : '';
+function thinkingRows(item: ThinkingItem, width: number, open: boolean, anchor: number): ChatRow[] {
   const cached = thinkingCache.get(item);
-  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color) {
     return cached.rows;
   }
   const lines = item.text.split('\n');
   const rows: ChatRow[] = [{
-    text: item.streaming ? '正在思考…' : '已思考' + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
-    tone: item.streaming ? color.secondary : color.muted,
+    text: '已思考' + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
+    tone: color.muted,
     italic: false,
-    marker: item.streaming ? spinner : (open ? '▾' : '▸'),
+    marker: open ? '▾' : '▸',
     markerTone: color.muted,
-    spinMarker: Boolean(item.streaming),
     status: open ? {text: lines.length + ' 行', tone: color.faint} : undefined,
     tool: item.id,
     continued: false,
@@ -260,7 +258,7 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner:
       });
     }
   }
-  thinkingCache.set(item, {width, anchor, open, palette: color, spinner: spinKey, rows});
+  thinkingCache.set(item, {width, anchor, open, palette: color, rows});
   return rows;
 }
 
@@ -901,21 +899,23 @@ export function createChatLayout() {
     asyncSubagents?: AsyncStatusSnapshot,
   ) => {
     const tail = items.at(-1);
-    const liveAnswer = tail?.kind === 'assistant' && tail.id === 'stream' && !tail.reply;
-    const liveThinking = tail?.kind === 'thinking' && tail.id === 'stream-thinking';
+    const liveAnswer = tail?.kind === 'assistant' && tail.id.startsWith('stream') && !tail.reply;
+    const liveThinking = tail?.kind === 'thinking' && tail.streaming !== undefined;
     let liveStepBlock = false;
     let anchor = items.length - 1;
-    if (isStep(tail) || items[anchor - 1]?.id === 'stream-thinking') {
-      let scan = anchor;
-      while (scan > 0 && isStep(items[scan - 1])) scan--;
-      for (let j = scan; j < items.length; j++) {
-        const entry = items[j];
-        if (entry?.kind === 'tool' && (entry.status === 'waiting' || entry.status === 'running')) {
-          liveStepBlock = true;
-          break;
+    // A stream can alternate between text, thinking and tools. Keep its full
+    // mutable suffix out of the identity-based history cache.
+    if (liveAnswer || isStep(tail)) {
+      for (let j = anchor; j >= 0; j--) {
+        const entry = items[j]!;
+        if (!isStep(entry) && !(entry.kind === 'assistant' && entry.id.startsWith('stream') && !entry.reply)) break;
+        if (entry.kind === 'tool' && (entry.status === 'waiting' || entry.status === 'running')) liveStepBlock = true;
+        anchor = j;
+        if (entry.kind === 'assistant' && entry.id === 'stream') {
+          const previous = items[j - 1];
+          if (previous?.kind !== 'thinking' || previous.streaming === undefined) break;
         }
       }
-      if (liveStepBlock || liveThinking || liveAnswer) anchor = scan;
     }
     if (!liveAnswer && !liveThinking && !liveStepBlock) {
       cache = undefined;
@@ -997,7 +997,8 @@ function chatRowsAt(
   }
   const isMultiSubagentTool = (item?: Item) => item?.kind === 'tool' && multiToolIds.has(item.id);
   const isPlainStep = (item?: Item): item is Step =>
-    isStep(item) && !(item.kind === 'tool' && (subagents.nestedToolIds.has(item.id) || isMultiSubagentTool(item)));
+    isStep(item) && (item.kind === 'thinking' ? !item.streaming
+      : !subagents.nestedToolIds.has(item.id) && !isMultiSubagentTool(item));
   const pushForkBanner = () => {
     rows.push(FORK_BANNER_ROW, BLANK_ROW);
   };
@@ -1052,7 +1053,8 @@ function chatRowsAt(
         pushCached(userRows(item, width, anchor, item.localOnly ? -1 : turn));
         break;
       case 'thinking':
-        pushCached(thinkingRows(item, width, expanded.has(item.id), spinner, anchor));
+        if (item.streaming) continue;
+        pushCached(thinkingRows(item, width, expanded.has(item.id), anchor));
         break;
       case 'assistant':
         pushCached(assistantRows(item, width, expanded, anchor));

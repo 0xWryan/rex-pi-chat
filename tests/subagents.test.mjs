@@ -397,7 +397,7 @@ test('Transcript preserves tool details/parentId/startedAt and toolArguments sum
 
   assert.equal(
     activeDetailsActivity('subagent', {mode: 'parallel', results: [{status: 'completed'}, {status: 'running'}]}),
-    '并行子代理 · 1/2 完成 · 1 运行中',
+    'Running subagents · 1/2 done · 1 active',
   );
 });
 
@@ -454,11 +454,11 @@ test('Chat preserves details, parentToolCallId, and concurrent subagent activity
   }
   assert.equal(chat.snapshot().phase, 'ready');
   // While both subagents ran, activity reported 2 concurrent subagents.
-  assert.ok(activities.includes('正在运行 2 个并发子代理…'), `activities: ${JSON.stringify(activities)}`);
-  // After sa1 finished while sa2 was still running, activity stayed on reviewer instead of jumping straight to 正在整理工具结果…
-  const firstIdx = activities.indexOf('正在运行 2 个并发子代理…');
-  const midIdx = activities.indexOf('正在运行子代理 reviewer…', firstIdx);
-  const doneIdx = activities.indexOf('正在整理工具结果…', firstIdx);
+  assert.ok(activities.includes('Running 2 subagents…'), `activities: ${JSON.stringify(activities)}`);
+  // After sa1 finished while sa2 was still running, activity stayed on reviewer instead of jumping straight to Processing…
+  const firstIdx = activities.indexOf('Running 2 subagents…');
+  const midIdx = activities.indexOf('Running subagent reviewer…', firstIdx);
+  const doneIdx = activities.indexOf('Processing…', firstIdx);
   assert.ok(midIdx > firstIdx && doneIdx > midIdx, `expected reviewer activity before finish: ${JSON.stringify(activities)}`);
 
   const runs = indexSubagents(chat.snapshot().items).runs;

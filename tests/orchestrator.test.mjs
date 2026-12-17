@@ -15,6 +15,7 @@ import {
 import {Chat} from '../dist/chat.js';
 import {rewindCheckpoints} from '../dist/inspector.js';
 import {
+  applyClaudeStreamEvent, applyCodexStreamEvent, createClaudeStreamState, createCodexStreamState, directActivity,
   buildOrchestrationDetails, OrchestratorWidgetTracker, parseDirectWorkerArgs, runClaudeCli, runCodexCli, runPeerTask,
 } from '../dist/orchestrator.js';
 import orchestratorExtension from '../dist/orchestrator-extension.js';
@@ -29,6 +30,88 @@ import {cleanText} from '../dist/text.js';
 import {Transcript} from '../dist/transcript.js';
 
 const noop = () => {};
+
+test('Codex refreshes active summaries and counts completion-only tools across all kinds', () => {
+  const state = createCodexStreamState();
+  const send = (type, item) => applyCodexStreamEvent(state, JSON.stringify({type, item}));
+  const edit = {type: 'file_change', id: 'edit'};
+  send('item.started', {...edit, changes: []});
+  send('item.updated', {...edit, changes: [{path: 'src/app.tsx'}]});
+  send('item.updated', {...edit, status: 'in_progress'});
+  assert.equal(state.activeTools.get(edit.id), 'Edit src/app.tsx');
+  assert.equal(state.progressText, 'Edit src/app.tsx');
+  assert.equal(directActivity(state, 'Codex'), 'Editing src/app.tsx · Codex');
+  send('item.completed', edit);
+  assert.equal(state.toolCount, 1);
+  for (const type of ['command_execution', 'file_change', 'web_search', 'mcp_tool_call']) {
+    send('item.completed', {type, id: type});
+  }
+  assert.equal(state.toolCount, 5);
+  assert.equal(state.activeTools.size, 0);
+});
+
+test('Codex parallel commands without IDs match by summary before falling back to start order', () => {
+  const state = createCodexStreamState();
+  const send = (type, command) => applyCodexStreamEvent(state, JSON.stringify({
+    type, item: {type: 'command_execution', command},
+  }));
+  send('item.started', 'npm test');
+  send('item.started', 'npm run build');
+  send('item.completed', 'npm run build');
+  assert.equal(directActivity(state, 'Codex'), 'Running npm test · Codex');
+  send('item.completed');
+  assert.equal(directActivity(state, 'Codex'), 'Processing… · Codex');
+  assert.equal(state.toolCount, 2);
+});
+
+test('direct CLI activity stays on the remaining tool in either completion order', () => {
+  for (const [first, last] of [['a', 'b'], ['b', 'a']]) {
+    const codex = createCodexStreamState();
+    const command = (type, id) => applyCodexStreamEvent(codex, JSON.stringify({
+      type, item: {type: 'command_execution', id, command: 'npm run ' + id},
+    }));
+    command('item.started', 'a');
+    command('item.started', 'b');
+    command('item.completed', first);
+    assert.equal(directActivity(codex, 'Codex'), 'Running npm run ' + last + ' · Codex');
+    command('item.completed', last);
+    assert.equal(directActivity(codex, 'Codex'), 'Processing… · Codex');
+
+    const claude = createClaudeStreamState();
+    const send = (type, content) => applyClaudeStreamEvent(claude, JSON.stringify({type, message: {content}}));
+    send('assistant', ['a', 'b'].map(id => ({type: 'tool_use', id, name: 'Read', input: {file_path: id + '.ts'}})));
+    send('user', [{type: 'tool_result', tool_use_id: first}]);
+    assert.equal(directActivity(claude, 'Claude'), 'Reading ' + last + '.ts · Claude');
+    send('user', [{type: 'tool_result', tool_use_id: last}]);
+    assert.equal(directActivity(claude, 'Claude'), 'Processing… · Claude');
+  }
+});
+
+test('direct CLI status follows structured events without copying panel previews or model text', () => {
+  const codex = createCodexStreamState();
+  const send = event => applyCodexStreamEvent(codex, JSON.stringify(event));
+  assert.equal(directActivity(codex, 'Codex'), 'Starting Codex…');
+  send({type: 'turn.started'});
+  assert.equal(directActivity(codex, 'Codex'), 'Thinking… · Codex');
+  const item = {type: 'command_execution', command: 'npm test'};
+  send({type: 'item.started', item});
+  assert.equal(directActivity(codex, 'Codex'), 'Running npm test · Codex');
+  send({type: 'item.completed', item});
+  assert.equal(directActivity(codex, 'Codex'), 'Processing… · Codex');
+  send({type: 'item.completed', item: {type: 'agent_message', text: '用户原文'}});
+  assert.equal(directActivity(codex, 'Codex'), 'Responding… · Codex');
+  assert.equal(codex.output, '用户原文');
+
+  const claude = createClaudeStreamState();
+  const assistant = block => applyClaudeStreamEvent(claude, JSON.stringify({type: 'assistant', message: {content: [block]}}));
+  assistant({type: 'thinking', thinking: '检查目录'});
+  assert.equal(directActivity(claude, 'Claude Code'), 'Thinking… · Claude Code');
+  assert.match(claude.progressText, /检查目录/);
+  assistant({type: 'tool_use', name: 'Read', input: {file_path: 'src/app.tsx'}});
+  assert.equal(directActivity(claude, 'Claude Code'), 'Reading src/app.tsx · Claude Code');
+  assistant({type: 'tool_use', name: 'Bash', input: {command: 'echo token=secret'}});
+  assert.doesNotMatch(directActivity(claude, 'Claude Code'), /secret/);
+});
 
 test('Direct commands preserve code, apply sandbox on resume, and require a complete Codex turn', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'direct-args-'));

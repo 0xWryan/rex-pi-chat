@@ -48,19 +48,15 @@ function capToolOutput(output: string): string {
 type StreamBuffer = {
   parts: Map<number, string>;
   endedWithCR: Map<number, boolean>;
-  dirty: boolean;
-  cached: string;
 };
 
 function makeStreamBuffer(): StreamBuffer {
-  return {parts: new Map(), endedWithCR: new Map(), dirty: false, cached: ''};
+  return {parts: new Map(), endedWithCR: new Map()};
 }
 
 function clearStreamBuffer(buf: StreamBuffer): void {
   buf.parts.clear();
   buf.endedWithCR.clear();
-  buf.dirty = false;
-  buf.cached = '';
 }
 
 function appendDelta(buf: StreamBuffer, index: number, delta: string): void {
@@ -73,30 +69,25 @@ function appendDelta(buf: StreamBuffer, index: number, delta: string): void {
   const cleaned = cleanText(chunk);
   if (cleaned) {
     buf.parts.set(index, (buf.parts.get(index) ?? '') + cleaned);
-    buf.dirty = true;
   }
 }
 
 function setFinalSegment(buf: StreamBuffer, index: number, content: string): void {
   buf.endedWithCR.delete(index);
   buf.parts.set(index, cleanText(content));
-  buf.dirty = true;
 }
 
-function readStreamBuffer(buf: StreamBuffer): string {
-  if (!buf.dirty) return buf.cached;
-  buf.cached = [...buf.parts.entries()].sort(([a], [b]) => a - b).map(([, text]) => text).join('\n\n');
-  buf.dirty = false;
-  return buf.cached;
+export function hasReplyText(part: Extract<PiEvent, {type: 'message_update'}>['assistantMessageEvent']): boolean {
+  return (part.type === 'text_delta' && !!part.delta) || (part.type === 'text_end' && !!part.content);
 }
 
 export class Transcript {
   private entries: Item[] = [];
   private tools = new Map<string, number>();
   private partial = makeStreamBuffer();
-  private thinkingTimes = new Map<number, {start: number; end?: number}>();
+  private thinkingTimes = new Map<number, {id: string; start: number; end?: number}>();
   private partialThinking = makeStreamBuffer();
-  private partialTools = new Map<string, ToolItem>();
+  private partialTools = new Map<string, {index: number; item: ToolItem}>();
   private sequence = 0;
   private userTurns = 0;
   private lastUser = -1;
@@ -195,17 +186,34 @@ export class Transcript {
   }
 
   snapshot(): Item[] {
-    const out: Item[] = [...this.entries];
-    const liveThinking = readStreamBuffer(this.partialThinking);
-    const liveText = readStreamBuffer(this.partial);
-    if (liveThinking) {
-      out.push({kind: 'thinking', id: 'stream-thinking', text: liveThinking, streaming: !liveText && this.partialTools.size === 0});
+    return [...this.entries, ...this.streamItems()];
+  }
+
+  private streamItems(now?: number): (ThinkingItem | MessageItem | ToolItem)[] {
+    const blocks: [number, string | ThinkingItem | ToolItem][] = [...this.partial.parts];
+    for (const [index, time] of this.thinkingTimes) {
+      const text = this.partialThinking.parts.get(index) ?? '';
+      const end = time.end ?? now;
+      blocks.push([index, {kind: 'thinking', id: time.id, text, streaming: end === undefined,
+        durationMs: end === undefined ? undefined : Math.max(0, end - time.start)}]);
     }
-    if (liveText) {
-      out.push({kind: 'assistant', id: 'stream', text: liveText});
-    }
-    for (const pending of this.partialTools.values()) {
-      if (!this.tools.has(pending.id)) out.push(pending);
+    for (const {index, item} of this.partialTools.values()) blocks.push([index, item]);
+
+    const out: (ThinkingItem | MessageItem | ToolItem)[] = [];
+    let answer: MessageItem | undefined;
+    let first = true;
+    for (const [index, block] of blocks.sort(([a], [b]) => a - b)) {
+      if (typeof block === 'string') {
+        if (answer) answer.text += '\n\n' + block;
+        else if (block) {
+          answer = {kind: 'assistant', id: first ? 'stream' : 'stream-' + index, text: block};
+          first = false;
+          out.push(answer);
+        }
+      } else {
+        answer = undefined;
+        if (block.kind === 'tool' || block.text.trim()) out.push(block);
+      }
     }
     return out;
   }
@@ -229,21 +237,31 @@ export class Transcript {
     return true;
   }
 
-  addThinking(value: string, durationMs?: number): ThinkingItem | undefined {
+  private orderedThinking() {
+    return [...this.thinkingTimes.entries()].sort(([a], [b]) => a - b);
+  }
+
+  addThinking(value: string, durationMs?: number, id?: string): ThinkingItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
-    const item: ThinkingItem = {kind: 'thinking', text, ...(durationMs ? {durationMs} : {}), id: 'thinking-' + (++this.sequence)};
+    const item: ThinkingItem = {kind: 'thinking', text, ...(durationMs ? {durationMs} : {}), id: id ?? 'thinking-' + (++this.sequence)};
     this.entries.push(item);
     return item;
   }
 
   update(event: Extract<PiEvent, {type: 'message_update'}>): void {
     const part = event.assistantMessageEvent;
-    if (part.type === 'thinking_start' || part.type === 'thinking_delta') {
-      if (!this.thinkingTimes.has(part.contentIndex)) this.thinkingTimes.set(part.contentIndex, {start: Date.now()});
-    } else if (part.type === 'thinking_end') {
-      const time = this.thinkingTimes.get(part.contentIndex);
-      if (time) time.end = Date.now();
+    if (part.type === 'thinking_start' || part.type === 'thinking_delta' || part.type === 'thinking_end') {
+      // Reserve the final ID now so focus and expansion survive message_end.
+      let time = this.thinkingTimes.get(part.contentIndex);
+      if (!time) {
+        time = {id: 'thinking-' + (++this.sequence), start: Date.now()};
+        this.thinkingTimes.set(part.contentIndex, time);
+      }
+      if (part.type === 'thinking_end') time.end ??= Date.now();
+    } else if (hasReplyText(part) || part.type === 'toolcall_start') {
+      // Providers may omit thinking_end. Stop the timer at the next visible phase.
+      for (const time of this.thinkingTimes.values()) time.end ??= Date.now();
     }
     if (part.type === 'text_delta') {
       appendDelta(this.partial, part.contentIndex, part.delta);
@@ -275,10 +293,10 @@ export class Transcript {
         if (this.tools.has(id)) {
           this.tool(id, {name, ...(args !== undefined ? {args} : {}), status: 'waiting'});
         } else {
-          const prev = this.partialTools.get(id);
-          this.partialTools.set(id, {
+          const prev = this.partialTools.get(id)?.item;
+          this.partialTools.set(id, {index: part.contentIndex, item: {
             kind: 'tool', id, name, args: args ?? prev?.args, status: 'waiting', output: prev?.output ?? '',
-          });
+          }});
         }
       }
     } else if (part.type === 'toolcall_end' && 'toolCall' in part && part.toolCall && typeof part.toolCall.id === 'string') {
@@ -286,10 +304,10 @@ export class Transcript {
       if (this.tools.has(id)) {
         this.tool(id, {name: name || '工具', args});
       } else {
-        const prev = this.partialTools.get(id);
-        this.partialTools.set(id, {
+        const prev = this.partialTools.get(id)?.item;
+        this.partialTools.set(id, {index: part.contentIndex, item: {
           kind: 'tool', id, name: name || prev?.name || '工具', args, status: prev?.status ?? 'waiting', output: prev?.output ?? '',
-        });
+        }});
       }
     }
   }
@@ -307,6 +325,7 @@ export class Transcript {
       }
       case 'assistant': {
         const timings = this.thinkingTimes;
+        const ordered = this.orderedThinking();
         const completedAt = Date.now();
         this.thinkingTimes = new Map();
         clearStreamBuffer(this.partial);
@@ -317,20 +336,17 @@ export class Transcript {
           last = this.add('assistant', contentText(message.content));
         } else {
           let blocks: typeof message.content = [];
-          const ordered = [...timings.entries()].sort(([a], [b]) => a - b);
-          const byOrder = ordered.length === message.content.filter(block => block.type === 'thinking').length;
-          let ordinal = 0;
+          const indices = message.content.flatMap((block, index) => block.type === 'thinking' ? [index] : []);
+          // Equal counts allow renumbering. Otherwise reserve exact matches before fallback.
+          const reserved = new Set(indices.length === ordered.length ? [] : indices.filter(i => timings.has(i)));
+          const remaining = ordered.filter(([i]) => !reserved.has(i)).values();
           for (const [index, block] of message.content.entries()) {
             if (block.type === 'thinking') {
               last = this.add('assistant', contentText(blocks)) ?? last;
               blocks = [];
-              // Some providers renumber blocks when they assemble the final message.
-              const original = ordered[ordinal++]?.[0];
-              const key = byOrder || !timings.has(index) ? original : index;
-              const timing = key === undefined ? undefined : timings.get(key);
-              if (key !== undefined) timings.delete(key);
+              const timing = reserved.has(index) ? timings.get(index) : remaining.next().value?.[1];
               if ('thinking' in block && typeof block.thinking === 'string') {
-                this.addThinking(block.thinking, timing && Math.max(0, (timing.end ?? completedAt) - timing.start));
+                this.addThinking(block.thinking, timing && Math.max(0, (timing.end ?? completedAt) - timing.start), timing?.id);
               }
               continue;
             }
@@ -409,7 +425,7 @@ export class Transcript {
     if (update.asyncResult !== undefined) cleanUpdate.asyncResult = update.asyncResult;
 
     const position = this.tools.get(id);
-    const previous = position === undefined ? this.partialTools.get(id) : this.entries[position];
+    const previous = position === undefined ? this.partialTools.get(id)?.item : this.entries[position];
     const prevTool = previous?.kind === 'tool' ? previous : undefined;
     const startedAt = prevTool?.startedAt ?? cleanUpdate.startedAt;
     const entry: ToolItem = prevTool
@@ -572,24 +588,14 @@ export class Transcript {
   }
 
   finish(aborted: boolean): void {
-    const now = Date.now();
-    let duration = 0;
-    for (const timing of this.thinkingTimes.values()) duration += Math.max(0, (timing.end ?? now) - timing.start);
+    for (const item of this.streamItems(Date.now())) {
+      if (item.kind === 'thinking') this.addThinking(item.text, item.durationMs, item.id);
+      else if (item.kind === 'tool') this.tool(item.id, {status: aborted ? 'stopped' : 'incomplete'});
+      else this.add('assistant', item.text);
+    }
     this.thinkingTimes.clear();
-    this.addThinking(readStreamBuffer(this.partialThinking), duration);
-    this.add('assistant', readStreamBuffer(this.partial));
     clearStreamBuffer(this.partialThinking);
     clearStreamBuffer(this.partial);
-    for (const pending of this.partialTools.values()) {
-      if (!this.tools.has(pending.id)) {
-        this.tool(pending.id, {
-          name: pending.name,
-          args: pending.args,
-          output: pending.output,
-          status: aborted ? 'stopped' : 'incomplete',
-        });
-      }
-    }
     this.partialTools.clear();
     for (const entry of this.entries) {
       if (entry.kind === 'tool' && (entry.status === 'running' || entry.status === 'waiting')) {

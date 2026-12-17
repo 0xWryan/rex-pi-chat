@@ -314,7 +314,7 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
   // First stop() hits failing abort -> must stay 'working' and recover draft + textFile attachment!
   await chat.stop();
   assert.equal(chat.snapshot().phase, 'working');
-  assert.equal(chat.snapshot().activity, 'Pi 仍在运行');
+  assert.equal(chat.snapshot().activity, 'Running…');
   assert.equal(chat.snapshot().draft?.text, 'check this');
   assert.equal(chat.snapshot().draft?.files?.[0]?.name, 'notes.txt');
   assert.equal(chat.snapshot().draft?.files?.[0]?.text, 'hello world');

@@ -1286,17 +1286,17 @@ export function activeDetailsActivity(toolName: string, details: unknown, args?:
     }
     const total = parsed.results.length;
     const finished = done + failed;
-    const prefix = parsed.mode === 'chain' ? '子代理流水线' : '并行子代理';
-    return `${prefix} · ${finished}/${total} 完成${running ? ` · ${running} 运行中` : ''}${pending ? ` · ${pending} 等待` : ''}`;
+    const prefix = parsed.mode === 'chain' ? 'Running chain' : 'Running subagents';
+    return `${prefix} · ${finished}/${total} done${running ? ` · ${running} active` : ''}${pending ? ` · ${pending} pending` : ''}`;
   }
   const {tasks, chain} = extractArgTaskLists(args);
-  if (tasks.length > 1) return `正在运行 ${tasks.length} 个并行子代理…`;
-  if (chain.length > 1) return `正在运行子代理流水线 (${chain.length} 步)…`;
+  if (tasks.length > 1) return `Running ${tasks.length} subagents…`;
+  if (chain.length > 1) return `Running chain (${chain.length} steps)…`;
   if (isRecord(args) && SUBAGENT_TOOL_NAMES.has(toolName.trim().toLowerCase())) {
     const action = asString(args.action).trim().toLowerCase();
     if (action && NON_EXECUTION_ACTIONS.has(action)) return undefined;
     const label = oneLine(asString(args.label) || asString(args.agent) || asString(args.role));
-    if (label) return `正在运行子代理 ${label}…`;
+    if (label) return `Running subagent ${label}…`;
   }
   return undefined;
 }

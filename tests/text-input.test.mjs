@@ -339,7 +339,7 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
   const live = transcript.snapshot();
   assert.deepEqual(live.map(i => [i.kind, i.id]), [
     ['user', 'message-1'],
-    ['thinking', 'stream-thinking'],
+    ['thinking', 'thinking-2'],
     ['assistant', 'stream'],
     ['tool', 'tc-1'],
   ]);

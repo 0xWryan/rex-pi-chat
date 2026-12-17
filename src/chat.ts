@@ -5,7 +5,7 @@ import type {
 import {attachmentPayload, recoverPrompt, type Attachment} from './attachments.js';
 import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus} from './git.js';
 import {
-  buildOrchestrationDetails, OrchestratorWidgetTracker, runClaudeCli, runCodexCli,
+  buildOrchestrationDetails, directActivity, OrchestratorWidgetTracker, runClaudeCli, runCodexCli, type ClaudeStreamState,
   type DirectWorkerArgs, type OrchestratedTaskResult,
 } from './orchestrator.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
@@ -14,7 +14,7 @@ import {cleanText, contentText, errorText, modelName, oneLine, redactError, user
 import {
   activeDetailsActivity, isSubagentTool, parseAsyncWidgetSnapshot, type AsyncStatusSnapshot,
 } from './subagents.js';
-import {sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
+import {hasReplyText, sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
 type ActiveWork = 'prompt' | 'bash' | 'compact' | 'worker';
@@ -44,7 +44,7 @@ const MAX_BASH_STREAM_CHARS = 262_144;
 export class Chat {
   private value: Snapshot = {
     canGuide: false,
-    phase: 'connecting', activity: '正在连接 Pi…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
+    phase: 'connecting', activity: 'Connecting…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
   };
   private readonly listeners = new Set<() => void>();
   private readonly transcript = new Transcript();
@@ -129,7 +129,7 @@ export class Chat {
     this.preflightStopRequested = false;
     this.stateRefreshEpoch++;
     this.set({
-      phase: 'working', activity: '正在等待模型响应…', notice: undefined,
+      phase: 'working', activity: 'Waiting…', notice: undefined,
       pending: [cleanText(text), ...files.map(f => '[' + f.name + ']')].filter(Boolean).join('\n'), turnStartedAt: Date.now(),
     });
     try {
@@ -253,7 +253,7 @@ export class Chat {
     this.activeBashOutput = '';
     this.transcript.tool(toolId, {name: 'bash', args: {command}, status: 'running', output: ''});
     this.set({
-      phase: 'working', activity: '正在执行命令…', notice: undefined,
+      phase: 'working', activity: 'Running…', notice: undefined,
       items: this.transcript.snapshot(), turnStartedAt: Date.now(),
     });
     const started = Date.now();
@@ -319,6 +319,7 @@ export class Chat {
     const toolId = `direct-${target}-${Date.now().toString(36)}-${runEpoch}`;
     const childId = `${toolId}-0`;
     const agentLabel = options.name ? `${target} · ${oneLine(options.name)}` : target;
+    const workerLabel = (target === 'claude' ? 'Claude Code' : 'Codex') + (options.name ? ' · ' + oneLine(options.name) : '');
     const displayCommand = options.rawCommand?.trim() || `/${target} ${options.task}`;
     const ac = new AbortController();
     this.activeWork = 'worker';
@@ -364,20 +365,14 @@ export class Chat {
     if (parsedInitial) this.asyncWidgets.set('pi-chat-direct-worker', parsedInitial);
     this.set({
       phase: 'working',
-      activity: target === 'claude' ? 'Claude Code 执行中…' : 'Codex 执行中…',
+      activity: 'Starting ' + workerLabel + '…',
       notice: undefined,
       items: this.transcript.snapshot(),
       asyncSubagents: this.mergedAsyncSubagents(),
       turnStartedAt: Date.now(),
     });
 
-    const onProgress = (st: {
-      model?: string;
-      progressText: string;
-      currentTool?: string;
-      turnCount: number;
-      toolCount: number;
-    }) => {
+    const onProgress = (st: ClaudeStreamState) => {
       if (this.disposed || this.version !== sessionEpoch || this.workEpoch !== runEpoch) return;
       this.directTracker.updateChild(toolId, childId, {
         state: 'running',
@@ -387,7 +382,7 @@ export class Chat {
         turnCount: st.turnCount,
         toolCount: st.toolCount,
       });
-      syncDirectWidget(`${agentLabel} · ${oneLine(st.progressText).slice(0, 60)}`);
+      syncDirectWidget(this.value.phase === 'stopping' ? undefined : directActivity(st, workerLabel));
     };
 
     let res: OrchestratedTaskResult;
@@ -455,7 +450,7 @@ export class Chat {
 
     if (this.workEpoch !== runEpoch) return res;
     this.set({
-      activity: '正在保存直连任务…',
+      activity: 'Saving…',
       items: this.transcript.snapshot(),
       asyncSubagents: this.mergedAsyncSubagents(),
     });
@@ -529,12 +524,12 @@ export class Chat {
     const work = this.activeWork;
     if (work === 'worker') {
       if (!this.activeWorkerAbort) return;
-      this.set({phase: 'stopping', activity: '正在停止外部 CLI…'});
+      this.set({phase: 'stopping', activity: 'Stopping CLI…'});
       this.activeWorkerAbort?.abort();
       return;
     }
     if (this.promptPreflight && !this.runStarted) this.preflightStopRequested = true;
-    this.set({phase: 'stopping', activity: '正在停止…'});
+    this.set({phase: 'stopping', activity: 'Stopping…'});
     try {
       let cleared = false;
       try {
@@ -568,7 +563,7 @@ export class Chat {
       if (this.snapshot().phase === 'stopping') {
         this.set({
           phase: 'working',
-          activity: 'Pi 仍在运行',
+          activity: 'Running…',
           notice: {text: oneLine(errorText(error)), error: true},
         });
       } else if (this.snapshot().phase !== 'offline') {
@@ -581,7 +576,7 @@ export class Chat {
     if (this.value.phase !== 'ready') return false;
     const runEpoch = ++this.workEpoch;
     this.activeWork = 'compact';
-    this.set({phase: 'working', activity: '正在压缩上下文…', notice: undefined, turnStartedAt: Date.now()});
+    this.set({phase: 'working', activity: 'Compacting…', notice: undefined, turnStartedAt: Date.now()});
     try {
       await this.rpc.call({type: 'compact', ...(customInstructions ? {customInstructions} : {})}, 0);
       if (this.workEpoch === runEpoch) this.activeWork = undefined;
@@ -635,7 +630,7 @@ export class Chat {
   async revisit(turn: number, retry: boolean): Promise<void> {
     const state = this.value.state;
     if (!state || this.value.phase !== 'ready') return;
-    this.set({phase: 'switching', activity: '正在读取消息…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Loading messages…', notice: undefined});
     try {
       const user = (await this.forkMessages())[turn];
       if (!user || this.value.state?.sessionId !== state.sessionId) throw new Error('找不到原始消息');
@@ -671,7 +666,7 @@ export class Chat {
   }
 
   private async forkEntry(entryId: string): Promise<boolean> {
-    this.set({phase: 'switching', activity: '正在分叉会话…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Forking session…', notice: undefined});
     try {
       const result = await this.rpc.call({type: 'fork', entryId}, 0);
       if (result.cancelled) {
@@ -690,7 +685,7 @@ export class Chat {
 
   async forkFromTurn(turnIndex: number): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
-    this.set({phase: 'switching', activity: '正在分叉会话…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Forking session…', notice: undefined});
     try {
       const original = this.value.state?.sessionId;
       const messages = await this.forkMessages();
@@ -729,7 +724,7 @@ export class Chat {
 
   async cloneSession(): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
-    this.set({phase: 'switching', activity: '正在克隆会话…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Cloning session…', notice: undefined});
     try {
       const result = await this.rpc.call({type: 'clone'}, 0);
       if (result?.cancelled) {
@@ -779,7 +774,7 @@ export class Chat {
     this.modelsLoaded = false;
     this.set({
       phase: 'connecting',
-      activity: '正在重载 Pi 配置与扩展…',
+      activity: 'Reloading Pi…',
       notice: undefined,
       dialog: undefined,
       widgets: [],
@@ -801,7 +796,7 @@ export class Chat {
 
   async switchSession(path?: string): Promise<boolean> {
     if (this.value.phase !== 'ready' || (path && path === this.value.state?.sessionFile)) return false;
-    this.set({phase: 'switching', activity: '正在读取会话…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Loading session…', notice: undefined});
     try {
       const result = path
         ? await this.rpc.call({type: 'switch_session', sessionPath: path}, 0)
@@ -915,7 +910,7 @@ export class Chat {
   async switchBranch(name: string): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
     this.branchChange++;
-    this.set({phase: 'switching', activity: '正在切换分支…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Switching branch…', notice: undefined});
     try {
       await checkoutBranch(this.options.cwd, name);
       return true;
@@ -981,7 +976,7 @@ export class Chat {
 
   private async changeSetting(change: () => Promise<unknown>): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
-    this.set({phase: 'switching', activity: '正在更新设置…', notice: undefined});
+    this.set({phase: 'switching', activity: 'Updating settings…', notice: undefined});
     try {
       await change();
       this.stateRefreshEpoch++;
@@ -1041,7 +1036,7 @@ export class Chat {
       asyncSubagents: undefined,
       widgets: [],
       phase: state.isStreaming ? 'working' : 'ready',
-      activity: state.isStreaming ? 'Pi 正在运行…' : this.statusLine(),
+      activity: state.isStreaming ? 'Running…' : this.statusLine(),
       turnStartedAt: state.isStreaming ? (this.value.turnStartedAt ?? Date.now()) : undefined,
     });
     void this.refreshGit();
@@ -1106,7 +1101,7 @@ export class Chat {
           return;
         }
         if (this.value.phase !== 'stopping') {
-          this.set({phase: 'working', activity: '正在等待模型响应…', turnStartedAt: this.value.turnStartedAt ?? Date.now()});
+          this.set({phase: 'working', activity: 'Waiting…', turnStartedAt: this.value.turnStartedAt ?? Date.now()});
         }
         return;
       case 'agent_end':
@@ -1119,17 +1114,16 @@ export class Chat {
         return;
       case 'message_update': {
         this.transcript.update(event);
-        const nextActivity = event.assistantMessageEvent.type === 'thinking_delta'
-          ? '正在思考…'
-          : event.assistantMessageEvent.type === 'text_delta'
-            ? '正在生成回复…'
-            : event.assistantMessageEvent.type === 'toolcall_start'
-              ? '正在准备工具调用…'
-              : undefined;
-        this.scheduleFlush(nextActivity);
+        const type = event.assistantMessageEvent.type;
+        this.scheduleFlush(type === 'thinking_delta' || type === 'thinking_start' ? 'Thinking…'
+          : type === 'thinking_end' ? 'Waiting…'
+          : hasReplyText(event.assistantMessageEvent) ? 'Responding…'
+          : type === 'toolcall_start' ? 'Preparing…'
+          : undefined);
         return;
       }
-      case 'message_end':
+      case 'message_end': {
+        const activity = this.pendingActivity ?? this.value.activity;
         this.cancelFlush();
         this.transcript.message(event.message);
         if (event.message.role === 'user') {
@@ -1139,9 +1133,14 @@ export class Chat {
             queuedCount: this.value.queue ? this.value.queuedCount : Math.max(0, this.value.queuedCount - (this.value.pending ? 0 : 1)),
           });
         } else {
-          this.set({items: this.transcript.snapshot()});
+          const patch: Partial<Snapshot> = {items: this.transcript.snapshot()};
+          if (event.message.role === 'assistant' && this.value.phase === 'working') {
+            patch.activity = this.runningToolsActivity() ?? (activity === 'Thinking…' ? 'Waiting…' : activity);
+          }
+          this.set(patch);
         }
         return;
+      }
       case 'tool_execution_start': {
         this.cancelFlush();
         const parentId = 'parentToolCallId' in event && typeof event.parentToolCallId === 'string'
@@ -1156,7 +1155,7 @@ export class Chat {
         if (!parentId) {
           this.runningTools.set(event.toolCallId, {name: event.toolName, args: event.args});
         }
-        const nextActivity = this.runningToolsActivity() ?? ('正在运行 ' + oneLine(event.toolName) + '…');
+        const nextActivity = this.runningToolsActivity() ?? ('Running ' + oneLine(event.toolName) + '…');
         this.set({
           items: this.transcript.snapshot(),
           ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
@@ -1197,7 +1196,7 @@ export class Chat {
         if (!parentId) {
           this.runningTools.delete(event.toolCallId);
         }
-        const nextActivity = this.runningToolsActivity() ?? '正在整理工具结果…';
+        const nextActivity = this.runningToolsActivity() ?? 'Processing…';
         this.set({
           items: this.transcript.snapshot(),
           ...(this.value.phase !== 'stopping' && this.value.activity !== nextActivity ? {activity: nextActivity} : {}),
@@ -1213,7 +1212,7 @@ export class Chat {
         return;
       case 'compaction_start':
         clearTimeout(this.legacyTimer);
-        this.activity('正在压缩上下文…');
+        this.activity('Compacting…');
         return;
       case 'compaction_end':
         this.cancelFlush();
@@ -1225,7 +1224,7 @@ export class Chat {
         return;
       case 'auto_retry_start':
         clearTimeout(this.legacyTimer);
-        this.activity('Pi 正在重试 · 第 ' + event.attempt + ' 次');
+        this.activity('Retrying… · ' + event.attempt);
         return;
       case 'auto_retry_end':
         if (!this.nativeSettled && !event.success) this.legacyDone();
@@ -1269,7 +1268,7 @@ export class Chat {
       case 'setStatus':
         if (event.statusText) this.statuses.set(event.statusKey, oneLine(event.statusText));
         else this.statuses.delete(event.statusKey);
-        this.activity(this.statusLine());
+        if (this.value.phase === 'ready') this.activity(this.statusLine());
         break;
       case 'setWidget': {
         if (!event.widgetLines?.length) {
@@ -1499,11 +1498,11 @@ export class Chat {
       const [, info] = entries[0]!;
       const details = activeDetailsActivity(info.name, info.details, info.args);
       if (details) return details;
-      const verbs: Record<string, string> = {read: '读取', edit: '编辑', write: '写入', bash: '运行', grep: '搜索', find: '查找', ls: '查看目录'};
+      const verbs: Record<string, string> = {read: 'Reading', edit: 'Editing', write: 'Writing', bash: 'Running', grep: 'Searching', find: 'Finding', ls: 'Listing'};
       const args = info.args as Record<string, unknown> | undefined;
       const target = args?.command ?? args?.path ?? args?.file_path ?? args?.pattern;
-      if (verbs[info.name] && typeof target === 'string' && target.trim()) return '正在' + verbs[info.name] + ' ' + redactError(oneLine(target));
-      return '正在运行 ' + oneLine(info.name) + '…';
+      if (verbs[info.name] && typeof target === 'string' && target.trim()) return verbs[info.name] + ' ' + redactError(oneLine(target));
+      return (verbs[info.name] ?? 'Running ' + oneLine(info.name)) + '…';
     }
     let subagentCount = 0;
     for (const [id, info] of entries) {
@@ -1512,9 +1511,9 @@ export class Chat {
       }
     }
     if (subagentCount >= 2) {
-      return `正在运行 ${subagentCount} 个并发子代理…`;
+      return `Running ${subagentCount} subagents…`;
     }
-    return `正在运行 ${entries.length} 个工具…`;
+    return `Running ${entries.length} tools…`;
   }
 
   private setDraft(text: string, mode: DraftUpdate['mode'], files?: Attachment[]): void {

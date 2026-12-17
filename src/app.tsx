@@ -5,7 +5,7 @@ import {memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, 
 import {
   buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp,
   clampDragPoint, extensionChoices, flattenSessionTree, HELP_CHOICES, isBuiltinOrBash, isPeerOnlyMentionContext,
-  MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, migrateStreamExpansion, normalizeOffset,
+  MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, SOURCE_BADGES, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {macAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, type Attachment} from './attachments.js';
@@ -209,7 +209,7 @@ const StatusBar = memo(function StatusBar({
     <Between
       left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
         : statusIsLiveActivity
-        ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
+        ? <ActivityLine text={activity} width={statusWidth} theme={theme} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
         : <Cut text={label} width={statusWidth} tone={statusTone}/>}
       right={<Box columnGap={1}>
         {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel="打开子代理面板"/>}
@@ -349,7 +349,6 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const positions = useRef(new Map<string, number>());
   const scratchKey = 'draft:' + chat.options.cwd + ':new';
   const previousSession = useRef<string>(undefined);
-  const previousItems = useRef<Item[]>(state.items);
   const currentValue = useRef(value);
   currentValue.current = value;
   const historyRef = useRef<string[]>([]);
@@ -478,14 +477,6 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const model = modelName(activeModel);
   const thinking = thinkingName(state.state?.thinkingLevel);
   const ctxGauge = useMemo(() => contextGauge(state), [state.stats, palette]);
-
-  // Preserve expanded state when live streaming thinking finalizes to a persisted ID.
-  useEffect(() => {
-    const prev = previousItems.current;
-    previousItems.current = state.items;
-    if (prev === state.items) return;
-    setExpanded(old => migrateStreamExpansion(old, prev, state.items) ?? old);
-  }, [state.items]);
 
   const searching = Boolean(find?.text.trim());
   const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
@@ -3286,7 +3277,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const switching = state.phase === 'switching';
   const offline = state.phase === 'offline';
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
-  const statusIsLiveActivity = Boolean((busy || switching) && !nativeSelect && !inputWarning && state.activity);
+  const statusIsLiveActivity = Boolean(animating && !nativeSelect && !inputWarning && state.activity);
   const statusText = offline ? 'Pi 已断开 · Ctrl+Q 退出'
     : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
     : inputWarning || (ready ? state.activity : '');

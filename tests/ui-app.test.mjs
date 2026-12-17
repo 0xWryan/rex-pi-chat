@@ -9,7 +9,7 @@ import {createElement} from 'react';
 
 import {
   BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, clampDragPoint, HELP_CHOICES, isBuiltinOrBash,
-  mergeAttachments, migrateStreamExpansion, normalizeOffset, pushBoundedHistory, reflowOffset, setBounded, setBoundedMap,
+  mergeAttachments, normalizeOffset, pushBoundedHistory, reflowOffset, setBounded, setBoundedMap,
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
 import {renderMarkdown} from '../dist/markdown.js';
@@ -45,9 +45,9 @@ test('reuse stable history during streaming without changing grouping, anchors o
     {kind: 'user', id: 'v', text: '第二轮'},
     {kind: 'tool', id: 't', name: 'read', status: 'done', output: 'ok'},
   ];
-  const thinking = {kind: 'thinking', id: 'stream-thinking', text: '分析中', streaming: true};
+  const thinking = {kind: 'thinking', id: 'thinking-live', text: '分析中', streaming: true};
   const answer = {kind: 'assistant', id: 'stream', text: '回复'};
-  const open = new Set(['steps:t', 'stream-thinking']);
+  const open = new Set(['steps:t', 'thinking-live']);
   const check = (tail, width = 60, expanded = open, focus) => {
     const items = history.concat(tail);
     const rows = layout(items, width, expanded, focus);
@@ -63,6 +63,12 @@ test('reuse stable history during streaming without changing grouping, anchors o
   check([{...thinking, streaming: false}, {...answer, text: '回复内容'}], 36);
   check([thinking], 36, new Set(), 'steps:t');
   check([answer]);
+  // Model dividers have no per-item cache, so identity verifies prefix reuse.
+  const divider = {kind: 'model', id: 'm', from: {id: 'a'}, to: {id: 'b'}};
+  const split = text => check([divider, {...answer}, {...tool, status: 'waiting'}, {...answer, id: 'stream-3', text}]);
+  const cached = split('后').find(row => row.anchor === history.length && row.divider);
+  assert.ok(cached);
+  assert.ok(split('后续').includes(cached));
   applyScheme('light');
   check([answer]);
   history[0] = {...history[0], text: '更新后的提问'};
@@ -320,15 +326,6 @@ test('app-helpers: builtin/bash detection, busy-safe commands, drag clamping, of
   assert.deepEqual(mergeAttachments([f1], [f2], 'replace', 20), {files: [f2], overflow: false});
   assert.deepEqual(mergeAttachments([f1], [f2], 'prepend', 20), {files: [f2, f1], overflow: false});
   assert.deepEqual(mergeAttachments([f1], [f2], 'append', 10), {files: [f1], overflow: true});
-
-  // migrateStreamExpansion preserves expanded live thinking block after finalization
-  const prev = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'stream-thinking', text: 'hmm', streaming: true}];
-  const next = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'thinking-9', text: 'hmm'}];
-  const migrated = migrateStreamExpansion(new Set(['stream-thinking']), prev, next);
-  assert.ok(migrated);
-  assert.deepEqual([...migrated], ['thinking-9']);
-  assert.ok(migrated.has('thinking-9'));
-  assert.ok(!migrated.has('stream-thinking'));
 
   // Help choices include Ctrl+L and Ctrl+C
   assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+L')));

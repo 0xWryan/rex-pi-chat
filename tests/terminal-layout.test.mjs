@@ -6,6 +6,8 @@ import test from 'node:test';
 import {renderToString} from 'ink';
 import {createElement} from 'react';
 import {footerMetrics} from '../dist/app.js';
+import {Chat} from '../dist/chat.js';
+import {streamOutputChars} from '../dist/inspector.js';
 import {Composer, formatSplitPreview, Welcome} from '../dist/panels.js';
 import {DEFAULT_UI_SETTINGS, readUiSettings, writeUiSettings} from '../dist/settings.js';
 import {ActivityLine} from '../dist/spinner.js';
@@ -57,6 +59,49 @@ test('non-guidable work and stopping show no idle or steer affordance', () => {
   }
 });
 
+test('streamed text, thinking and tools retain content order on completion and interruption', () => {
+  const content = [
+    {type: 'thinking', thinking: 'A'}, {type: 'text', text: 'one'}, {type: 'text', text: 'two'},
+    {type: 'thinking', thinking: 'B'}, {type: 'text', text: 'three'},
+    {type: 'toolCall', id: 'read-1', name: 'read', arguments: {}}, {type: 'text', text: 'four'},
+  ];
+  for (const abort of [false, true]) {
+    const tr = new Transcript();
+    for (const [contentIndex, block] of content.entries()) {
+      tr.update({assistantMessageEvent: block.type === 'toolCall'
+        ? {type: 'toolcall_end', contentIndex, toolCall: block}
+        : {type: block.type + '_end', contentIndex, content: block[block.type]}});
+    }
+    const order = () => tr.snapshot().map(item => item.text ?? item.id);
+    const expected = ['A', 'one\n\ntwo', 'B', 'three', 'read-1', 'four'];
+    assert.deepEqual(order(), expected);
+    assert.equal(new Set(tr.snapshot().map(item => item.id)).size, expected.length);
+    if (abort) tr.finish(true);
+    else tr.message({role: 'assistant', content});
+    assert.deepEqual(order(), expected);
+    assert.equal(tr.snapshot()[4].status, abort ? 'stopped' : 'waiting');
+  }
+});
+
+test('a final-only thinking block cannot take the timing or expansion of a later exact match', t => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const tr = new Transcript();
+  tr.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 1, delta: 'B'}});
+  now += 1400;
+  tr.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 1, content: 'B'}});
+  const [{id}] = tr.snapshot();
+  tr.message({role: 'assistant', content: ['A', 'B'].map(thinking => ({type: 'thinking', thinking}))});
+  const [a, b] = tr.snapshot();
+  assert.notEqual(a.id, id);
+  assert.equal(a.durationMs, undefined);
+  assert.equal(b.id, id);
+  assert.equal(b.durationMs, 1400);
+  const rows = createChatLayout()(tr.snapshot(), 64, new Set([id]));
+  assert.ok(rows.some(row => row.text === 'B'));
+  assert.ok(!rows.some(row => row.text === 'A'));
+});
+
 test('missing thinking_end and renumbered content preserve distinct block timings', t => {
   let now = 100;
   t.mock.method(Date, 'now', () => now);
@@ -83,7 +128,7 @@ test('successful bash retry crosses cached assistant boundaries without leaking 
   const history = [{kind: 'user', id: 'u', text: 'test'}, failed, {kind: 'assistant', id: 'mid', text: '再试一次'}];
   const running = {...failed, id: 'c', status: 'running', args: {command: 'ls'}};
   const stream = {id: 'stream', kind: 'assistant', text: '完成'};
-  for (const tail of [[running], [retry, running], [retry, {kind: 'thinking', id: 'stream-thinking', text: 'x', streaming: true}], [retry, stream]]) {
+  for (const tail of [[running], [retry, running], [retry, {kind: 'thinking', id: 'thinking-live', text: 'x', streaming: true}], [retry, stream]]) {
     const items = [...history, ...tail];
     const rows = layout(items, 60, expanded);
     assert.deepEqual(rows, chatRows(items, 60, expanded));
@@ -170,6 +215,145 @@ test('recorded changes preserve order, isolate turns and avoid fabricating addit
   }
 });
 
+test('each finished thought keeps its own timer and expanded row across later thoughts and finalization', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  for (const abort of [false, true]) {
+    const tr = new Transcript();
+    const layout = createChatLayout();
+    const update = (type, contentIndex, text) => tr.update({assistantMessageEvent: {type, contentIndex, delta: text, content: text}});
+    update('thinking_delta', 1, '第一段');
+    now += 1200;
+    update('thinking_end', 1, '第一段');
+    const first = tr.snapshot()[0];
+    const expanded = new Set([first.id]);
+    const before = layout(tr.snapshot(), 64, expanded);
+    assert.ok(before.some(row => row.text === '第一段'));
+    update('thinking_delta', 3, '第二段');
+    now += 2400;
+    assert.deepEqual(layout(tr.snapshot(), 64, expanded), before);
+    const ids = tr.snapshot().map(item => item.id);
+    assert.notEqual(ids[0], ids[1]);
+    if (abort) tr.finish(true);
+    else {
+      update('thinking_end', 3, '第二段');
+      tr.message({role: 'assistant', content: ['第一段', '第二段'].map(thinking => ({type: 'thinking', thinking}))});
+    }
+    assert.deepEqual(tr.snapshot().map(item => item.id), ids);
+    const rows = layout(tr.snapshot(), 64, expanded);
+    assert.deepEqual(rows.filter(row => row.tool).map(row => [row.text, row.marker]),
+      [['已思考 1.2s', '▾'], ['已思考 2.4s', '▸']]);
+    assert.ok(rows.some(row => row.text === '第一段'));
+    assert.ok(!rows.some(row => row.text === '第二段'));
+  }
+});
+
+test('empty reply events keep thinking active until the first real text arrives', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const chat = new Chat({cwd: process.cwd(), executable: 'pi'});
+  chat.event({type: 'agent_start'});
+  const update = (type, contentIndex, text) => {
+    chat.event({type: 'message_update', assistantMessageEvent: {type, contentIndex, delta: text, content: text}});
+    t.mock.timers.tick(40);
+  };
+  update('thinking_delta', 0, '分析');
+  for (const type of ['text_delta', 'text_end']) {
+    now += 100;
+    update(type, 1, '');
+    assert.equal(chat.snapshot().activity, 'Thinking…');
+    assert.equal(chat.snapshot().items[0].streaming, true);
+  }
+  now += 800;
+  update('text_delta', 1, '结果');
+  assert.equal(chat.snapshot().activity, 'Responding…');
+  assert.equal(chat.snapshot().items[0].durationMs, 1000);
+});
+
+test('whitespace-only thoughts stay hidden throughout streaming and finalization', () => {
+  const tr = new Transcript();
+  const thinking = ' \n  ';
+  tr.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 0, content: thinking}});
+  assert.deepEqual(tr.snapshot(), []);
+  tr.message({role: 'assistant', content: [{type: 'thinking', thinking}]});
+  assert.deepEqual(tr.snapshot(), []);
+});
+
+test('activity labels remain readable with non-RGB theme colors and empty verbs', () => {
+  for (const tone of ['gray', '#abc', color.muted]) {
+    const props = {width: 30, animating: true, theme: {...color, text: 'white'}, tone};
+    assert.equal(screen(ActivityLine, {...props, text: 'Thinking…'}, 30), '⠋ Thinking…');
+    assert.equal(screen(ActivityLine, {...props, text: '等待'}, 30), '⠋ 等待');
+  }
+});
+
+test('assistant message_end publishes pending status atomically even inside the throttle window', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  for (const explicitEnd of [true, false]) {
+    const chat = new Chat({cwd: process.cwd(), executable: 'pi'});
+    chat.event({type: 'agent_start'});
+    const update = type => chat.event({type: 'message_update', assistantMessageEvent: {
+      type, contentIndex: 0, delta: '分析', content: '分析',
+    }});
+    update('thinking_delta');
+    t.mock.timers.tick(40);
+    assert.equal(chat.snapshot().activity, 'Thinking…');
+    if (explicitEnd) update('thinking_end');
+    const notices = [];
+    const unsubscribe = chat.subscribe(() => notices.push(chat.snapshot().activity));
+    chat.event({type: 'message_end', message: {role: 'assistant', content: [{type: 'thinking', thinking: '分析'}]}});
+    t.mock.timers.tick(50);
+    unsubscribe();
+    assert.deepEqual(notices, ['Waiting…']);
+    assert.equal(chat.snapshot().items[0].text, '分析');
+  }
+});
+
+test('composer leaves connection and session switching progress to the status bar', () => {
+  for (const columns of [32, 80]) {
+    const output = screen(Composer, {layout: layoutFor(columns, 24), value: '', view: {rows: [''], lineCount: 1},
+      model: 'Example', thinking: 'High', ready: false, busy: false}, columns);
+    assert.match(output, /可继续编辑草稿/);
+    assert.doesNotMatch(output, /连接|Connecting|Loading/);
+  }
+});
+
+test('live thinking uses one status line, then becomes an expandable history entry', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const tr = new Transcript();
+  const layout = createChatLayout();
+  const update = event => tr.update({assistantMessageEvent: {contentIndex: 0, ...event}});
+  const delta = '分析'.repeat(600);
+  update({type: 'thinking_delta', delta});
+  now += 7000;
+  const live = tr.snapshot();
+  assert.deepEqual(layout(live, 64, new Set([live[0].id])), []);
+  const props = {text: 'Thinking…', startedAt: 10000, animating: true, streamChars: streamOutputChars(live)};
+  assert.equal(screen(ActivityLine, {...props, width: 64}, 64), '⠋ Thinking… · 7.0s · ↓ ≈343 tok · 49/s');
+  assert.equal(screen(ActivityLine, {...props, width: 24}, 24), '⠋ Thinking… · 7.0s');
+  update({type: 'thinking_end', content: '分析'});
+  const done = tr.snapshot();
+  const rows = layout(done, 64, new Set());
+  assert.equal(rows[0].text, '已思考 7.0s');
+  assert.equal(rows[0].marker, '▸');
+  assert.ok(layout(done, 64, new Set([rows[0].tool])).some(row => row.text === '分析'));
+});
+
+test('first reply token ends thinking when the provider omits thinking_end', t => {
+  let now = 10000;
+  t.mock.method(Date, 'now', () => now);
+  const tr = new Transcript();
+  tr.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '分析'}});
+  now += 1500;
+  tr.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 1, delta: '开始回复'}});
+  assert.equal(chatRows(tr.snapshot(), 40, new Set())[0].text, '已思考 1.5s');
+  now += 3000;
+  tr.message({role: 'assistant', content: [{type: 'thinking', thinking: '分析'}, {type: 'text', text: '开始回复'}]});
+  assert.equal(tr.snapshot()[0].durationMs, 1500);
+});
+
 test('thinking timer uses actual streaming boundaries and live token counts are marked as estimates', t => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
@@ -180,8 +364,8 @@ test('thinking timer uses actual streaming boundaries and live token counts are 
   now += 1000;
   tr.message({role: 'assistant', content: [{type: 'thinking', thinking: '分析'}]});
   assert.equal(chatRows(tr.snapshot(), 40, new Set())[0].text, '已思考 2.3s');
-  const props = {text: '正在生成回复…', startedAt: 10000, animating: true, streamChars: 1050};
-  assert.match(screen(ActivityLine, {...props, width: 64}, 64), /≈↓300 tok/);
+  const props = {text: 'Responding…', startedAt: 10000, animating: true, streamChars: 1050};
+  assert.match(screen(ActivityLine, {...props, width: 64}, 64), /↓ ≈300 tok/);
   assert.ok(screen(ActivityLine, {...props, width: 24}, 24).includes('3.3s'));
 });
 

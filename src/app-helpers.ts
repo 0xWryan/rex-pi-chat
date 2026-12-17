@@ -6,7 +6,6 @@ import type {Choice, SlashItem} from './panels.js';
 import type {PeerInfo} from './peer-bus.js';
 import type {Point} from './pointer.js';
 import {oneLine, userText} from './text.js';
-import type {Item} from './transcript.js';
 import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
@@ -244,35 +243,6 @@ export function mergeAttachments(
     total += file.size;
   }
   return {files, overflow};
-}
-
-// Preserve expanded state when a live streaming thinking block finalizes to a persisted thinking ID.
-export function migrateStreamExpansion(
-  expanded: ReadonlySet<string>,
-  prevItems: readonly Item[],
-  nextItems: readonly Item[],
-): Set<string> | undefined {
-  if (!expanded.has('stream-thinking')) return undefined;
-  const hadStream = prevItems.some(item => item.id === 'stream-thinking');
-  const stillStreaming = nextItems.some(item => item.id === 'stream-thinking');
-  if (!hadStream || stillStreaming) return undefined;
-
-  const prevIds = new Set(prevItems.map(item => item.id));
-  let finalizedIndex = -1;
-  for (let i = nextItems.length - 1; i >= 0; i--) {
-    const item = nextItems[i]!;
-    if (item.kind === 'thinking' && !prevIds.has(item.id)) {
-      finalizedIndex = i;
-      break;
-    }
-  }
-  if (finalizedIndex < 0) return undefined;
-
-  const finalized = nextItems[finalizedIndex]!;
-  const next = new Set(expanded);
-  next.delete('stream-thinking');
-  next.add(finalized.id);
-  return next;
 }
 
 export function extensionChoices(chat: Chat, dialog: Dialog): Choice[] {

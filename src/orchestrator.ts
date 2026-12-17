@@ -7,14 +7,16 @@ import {addWorktree} from './git.js';
 import {callPeer, findPeer, isAbortError, listPeers, type PeerInfo} from './peer-bus.js';
 import {agentDir} from './settings.js';
 import {ASYNC_STATUS_WIDGET_PREFIX, type AsyncStatusNode, type AsyncStatusSnapshot} from './subagents.js';
-import {errorText, oneLine} from './text.js';
+import {errorText, oneLine, redactError} from './text.js';
 
 export type ClaudeStreamState = {
+  stage: 'Starting' | 'Waiting' | 'Thinking' | 'Tool' | 'Processing' | 'Responding' | 'Finishing';
   sessionId?: string;
   model?: string;
   turnCount: number;
   toolCount: number;
   currentTool?: string;
+  activeTools: Map<string, string>;
   progressText: string;
   output: string;
   error?: string;
@@ -206,10 +208,43 @@ function summarizeToolCall(name: string, input: unknown): string {
   return detail ? `${name} ${oneLine(detail).slice(0, 60)}` : name;
 }
 
+const toolVerbs = new Map([
+  ['read', 'Reading'], ['edit', 'Editing'], ['write', 'Writing'], ['bash', 'Running'],
+  ['grep', 'Searching'], ['websearch', 'Searching'], ['glob', 'Finding'],
+]);
+
+// The panel retains progressText, including model output. The status bar only needs the action.
+export function directActivity(state: ClaudeStreamState, label: string): string {
+  if (state.stage === 'Starting') return 'Starting ' + label + '…';
+  if (!state.currentTool || state.stage === 'Finishing') return state.stage + '… · ' + label;
+  const summary = state.currentTool ?? '';
+  const name = summary.split(' ', 1)[0] ?? '';
+  const verb = toolVerbs.get(name.toLowerCase());
+  const detail = redactError(verb ? summary.slice(name.length).trim() : summary);
+  return (verb ?? 'Running') + (detail ? ' ' + detail : '…') + ' · ' + label;
+}
+
+function startTool(state: ClaudeStreamState, id: string, summary: string): void {
+  if (!state.activeTools.has(id)) state.toolCount++;
+  state.activeTools.set(id, summary);
+  state.stage = 'Tool';
+  state.currentTool = summary;
+  state.progressText = summary;
+}
+
+function finishTool(state: ClaudeStreamState, id: string): void {
+  state.activeTools.delete(id);
+  state.currentTool = [...state.activeTools.values()].at(-1);
+  state.stage = state.currentTool ? 'Tool' : 'Processing';
+  if (state.currentTool) state.progressText = state.currentTool;
+}
+
 export function createClaudeStreamState(): ClaudeStreamState {
   return {
+    stage: 'Starting',
     turnCount: 0,
     toolCount: 0,
+    activeTools: new Map(),
     progressText: '正在启动 Claude Code…',
     output: '',
     inputTokens: 0,
@@ -244,6 +279,7 @@ export function applyClaudeStreamEvent(
   }
 
   if (type === 'system') {
+    state.stage = 'Waiting';
     if (typeof event.model === 'string' && event.model) state.model = event.model;
     state.progressText = state.model ? `Claude 已就绪 (${state.model})` : 'Claude 已就绪';
     return true;
@@ -270,17 +306,16 @@ export function applyClaudeStreamEvent(
       if (!block || typeof block !== 'object') continue;
       const b = block as Record<string, unknown>;
       if (b.type === 'thinking' && typeof b.thinking === 'string') {
+        state.stage = 'Thinking';
         traceBlocks.push({type: 'thinking', thinking: b.thinking});
         const preview = oneLine(b.thinking).slice(0, 80);
         if (preview) state.progressText = `思考: ${preview}`;
       } else if (b.type === 'tool_use' && typeof b.name === 'string') {
-        state.toolCount++;
-        const summary = summarizeToolCall(b.name, b.input);
-        state.currentTool = summary;
-        state.progressText = summary;
+        const id = typeof b.id === 'string' ? b.id : 'ct-' + (state.toolCount + 1);
+        startTool(state, id, summarizeToolCall(b.name, b.input));
         traceBlocks.push({
           type: 'toolCall',
-          id: typeof b.id === 'string' ? b.id : `ct-${state.toolCount}`,
+          id,
           name: b.name,
           arguments: b.input ?? {},
         });
@@ -291,7 +326,10 @@ export function applyClaudeStreamEvent(
     }
     if (latestText.trim()) {
       state.output = latestText;
-      if (!state.currentTool) state.progressText = oneLine(latestText).slice(0, 90);
+      if (!state.currentTool) {
+        state.stage = 'Responding';
+        state.progressText = oneLine(latestText).slice(0, 90);
+      }
     }
     if (traceBlocks.length) {
       appendTraceLine(tracePath, {type: 'message', message: {role: 'assistant', content: traceBlocks}});
@@ -308,12 +346,13 @@ export function applyClaudeStreamEvent(
       if (!block || typeof block !== 'object') continue;
       const b = block as Record<string, unknown>;
       if (b.type === 'tool_result') {
-        state.currentTool = undefined;
+        const id = typeof b.tool_use_id === 'string' ? b.tool_use_id : state.activeTools.keys().next().value ?? '';
+        finishTool(state, id);
         appendTraceLine(tracePath, {
           type: 'message',
           message: {
             role: 'toolResult',
-            toolCallId: typeof b.tool_use_id === 'string' ? b.tool_use_id : '',
+            toolCallId: id,
             isError: Boolean(b.is_error),
             content: typeof b.content === 'string' ? [{type: 'text', text: b.content}] : [],
           },
@@ -324,7 +363,9 @@ export function applyClaudeStreamEvent(
   }
 
   if (type === 'result') {
+    state.stage = 'Finishing';
     state.receivedResult = true;
+    state.activeTools.clear();
     state.currentTool = undefined;
     if (typeof event.num_turns === 'number' && event.num_turns > 0) state.turnCount = event.num_turns;
     if (typeof event.total_cost_usd === 'number') state.cost = event.total_cost_usd;
@@ -551,8 +592,10 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
 
 export function createCodexStreamState(): ClaudeStreamState {
   return {
+    stage: 'Starting',
     turnCount: 0,
     toolCount: 0,
+    activeTools: new Map(),
     progressText: '正在启动 Codex…',
     output: '',
     inputTokens: 0,
@@ -583,11 +626,13 @@ export function applyCodexStreamEvent(
 
   const type = typeof event.type === 'string' ? event.type : '';
   if (type === 'thread.started') {
+    state.stage = 'Waiting';
     if (typeof event.thread_id === 'string' && event.thread_id) state.sessionId = event.thread_id;
     state.progressText = state.model ? `Codex 已就绪 (${state.model})` : 'Codex 已就绪';
     return true;
   }
   if (type === 'turn.started') {
+    state.stage = 'Thinking';
     state.turnCount++;
     state.progressText = 'Codex 正在思考…';
     return true;
@@ -597,9 +642,8 @@ export function applyCodexStreamEvent(
       ? event.item as Record<string, unknown>
       : undefined;
     if (!item || typeof item.type !== 'string') return false;
-    const itemId = typeof item.id === 'string' ? item.id : `cx-${state.toolCount + 1}`;
-
     if (item.type === 'reasoning') {
+      state.stage = 'Thinking';
       const text = typeof item.text === 'string' ? item.text : '';
       const preview = oneLine(text).slice(0, 80);
       if (preview) state.progressText = `思考: ${preview}`;
@@ -612,19 +656,33 @@ export function applyCodexStreamEvent(
       return true;
     }
 
+    const trackTool = (summary: string, hasDetail: boolean) => {
+      let itemId = typeof item.id === 'string' ? item.id : '';
+      if (!itemId) {
+        // Older streams can omit IDs. Prefer the same summary, then the oldest call of this type.
+        const prefix = 'cx-' + item.type + '-';
+        const candidates = type === 'item.started' ? [] : [...state.activeTools].filter(([id]) => id.startsWith(prefix));
+        itemId = candidates.find(([, text]) => text === summary)?.[0] ?? candidates[0]?.[0] ?? prefix + (state.toolCount + 1);
+      }
+      if (type === 'item.completed') {
+        if (!state.activeTools.has(itemId)) state.toolCount++;
+        finishTool(state, itemId);
+      } else {
+        // Status-only updates can omit fields supplied by an earlier event.
+        startTool(state, itemId, hasDetail ? summary : state.activeTools.get(itemId) ?? summary);
+      }
+      return itemId;
+    };
     if (item.type === 'command_execution') {
       const cmd = typeof item.command === 'string' ? item.command : '';
       const summary = cmd ? `Bash ${oneLine(cmd).slice(0, 60)}` : 'Bash';
+      const itemId = trackTool(summary, !!cmd);
       if (type === 'item.started') {
-        state.toolCount++;
-        state.currentTool = summary;
-        state.progressText = summary;
         appendTraceLine(tracePath, {
           type: 'message',
           message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name: 'Bash', arguments: {command: cmd}}]},
         });
       } else if (type === 'item.completed') {
-        state.currentTool = undefined;
         const output = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
         const exitCode = typeof item.exit_code === 'number' ? item.exit_code : 0;
         appendTraceLine(tracePath, {
@@ -646,14 +704,9 @@ export function applyCodexStreamEvent(
         .map(c => (c && typeof c === 'object' && typeof (c as {path?: unknown}).path === 'string' ? (c as {path: string}).path : ''))
         .filter(Boolean);
       const summary = paths.length ? `Edit ${oneLine(paths.slice(0, 3).join(', ')).slice(0, 60)}` : 'Edit';
-      if (type === 'item.started') {
-        state.toolCount++;
-        state.currentTool = summary;
-        state.progressText = summary;
-      } else if (type === 'item.completed') {
-        if (!state.currentTool) state.toolCount++;
-        state.currentTool = undefined;
-        state.progressText = summary;
+      const itemId = trackTool(summary, paths.length > 0);
+      if (type === 'item.completed') {
+        state.progressText = state.currentTool ?? summary;
         appendTraceLine(tracePath, {
           type: 'message',
           message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name: 'Edit', arguments: {paths}}]},
@@ -675,16 +728,13 @@ export function applyCodexStreamEvent(
       const server = typeof item.server === 'string' ? item.server : 'mcp';
       const tool = typeof item.tool === 'string' ? item.tool : 'call';
       const name = `${server}:${tool}`;
+      const itemId = trackTool(name, typeof item.tool === 'string');
       if (type === 'item.started') {
-        state.toolCount++;
-        state.currentTool = name;
-        state.progressText = name;
         appendTraceLine(tracePath, {
           type: 'message',
           message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name, arguments: item.arguments ?? {}}]},
         });
       } else if (type === 'item.completed') {
-        state.currentTool = undefined;
         const errObj = item.error && typeof item.error === 'object' ? item.error as {message?: unknown} : undefined;
         const text = typeof errObj?.message === 'string'
           ? errObj.message
@@ -705,17 +755,12 @@ export function applyCodexStreamEvent(
     if (item.type === 'web_search') {
       const q = typeof item.query === 'string' ? item.query : '';
       const summary = q ? `WebSearch ${oneLine(q).slice(0, 60)}` : 'WebSearch';
-      if (type === 'item.started') {
-        state.toolCount++;
-        state.currentTool = summary;
-        state.progressText = summary;
-      } else if (type === 'item.completed') {
-        state.currentTool = undefined;
-      }
+      trackTool(summary, !!q);
       return true;
     }
 
     if (item.type === 'agent_message') {
+      state.stage = 'Responding';
       const text = typeof item.text === 'string' ? item.text : '';
       if (text.trim()) {
         state.output = text;
@@ -731,6 +776,7 @@ export function applyCodexStreamEvent(
     }
 
     if (item.type === 'error' && typeof item.message === 'string') {
+      state.stage = 'Finishing';
       state.isError = true;
       state.error = item.message;
       state.progressText = oneLine(item.message).slice(0, 90);
@@ -740,7 +786,9 @@ export function applyCodexStreamEvent(
   }
 
   if (type === 'turn.completed') {
+    state.stage = 'Finishing';
     state.receivedResult = true;
+    state.activeTools.clear();
     state.currentTool = undefined;
     const usage = event.usage && typeof event.usage === 'object'
       ? event.usage as Record<string, unknown>
@@ -754,7 +802,9 @@ export function applyCodexStreamEvent(
   }
 
   if (type === 'turn.failed' || type === 'error') {
+    state.stage = 'Finishing';
     state.isError = true;
+    state.activeTools.clear();
     state.currentTool = undefined;
     const errObj = event.error && typeof event.error === 'object' ? event.error as {message?: unknown} : undefined;
     const msg = typeof errObj?.message === 'string'
