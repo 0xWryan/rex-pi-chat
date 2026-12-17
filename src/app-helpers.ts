@@ -22,16 +22,17 @@ export type Menu = {
   kind: MenuKind;
   options?: Choice[];
   description?: string;
+  turnReview?: boolean;
   back?: () => void;
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
-  changelog: 'Changelog',
-  diff: 'Git changes', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
+  changelog: '更新日志',
+  diff: '工作区 Diff', queue: '等待发送', related: '关联会话', message: '消息操作', retry: '重新发送提问', attachments: '管理附件',
   actions: '更多操作', archive: '已归档', rename: '重命名会话', context: 'Context',
-  settings: 'Settings', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree', plan: 'Plan Review',
-  files: '引用项目路径', commands: '命令面板', code: '代码', subagent: 'Subagent', supervisor: '子代理决策',
-  models: 'Models', levels: 'Thinking', branches: '切换分支', sessions: '会话历史', dashboard: 'Dashboard',
+  settings: '设置', inspect: '环境诊断', worktree: 'Git Worktrees', worktreeAdd: '新建 Worktree', plan: '审阅计划',
+  files: '引用项目路径', commands: '命令面板', code: '代码', subagent: '子代理', supervisor: '子代理决策',
+  models: '选择模型', levels: '推理级别', branches: '切换分支', sessions: '会话历史', dashboard: 'Dashboard',
   fork: '分叉会话', rewind: 'Rewind 检查点', tree: '会话分支树', outline: '对话大纲',
   peers: '在线 Pi Chat 伙伴', peerMessage: '向伙伴发送任务', handoff: '任务交接 Handoff', collab: '多 Agent 协作中心', help: '快捷键与用量',
 };
@@ -71,11 +72,12 @@ export const HELP_CHOICES: Choice[] = [
   {group: '子代理与工具', label: '展开 / 折叠全部工具与思考', detail: 'Ctrl+O'},
   {group: '子代理与工具', label: '模型选单 / 快切轮换 / 推理级别', detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
   {group: '会话与 Git', label: '多会话总览 / 分支树 / 检查点回退', detail: '/dashboard · /tree · /rewind'},
+  {group: '会话与 Git', label: '本轮变更中查看差异 / 打开文件', detail: 'Enter / O'},
   {group: '会话与 Git', label: '克隆会话 / 重载配置 / 双栏 Diff', detail: '/clone · /reload · /diff'},
   {group: '会话与 Git', label: 'Plan 规划模式 / 主题色板 / 任务清单', detail: '/plan · /theme · /todos'},
   {group: '会话与 Git', label: '设置面板 / 环境诊断 / Worktree', detail: 'F2 · /settings · /inspect · /worktree'},
   {group: '会话与 Git', label: '展开侧栏 / 新建 / 搜索会话', detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
-  {group: '会话与 Git', label: 'Compact context / Rex 分屏', detail: '/compact / /split'},
+  {group: '会话与 Git', label: '压缩上下文 / Rex 分屏', detail: '/compact / /split'},
   {group: '会话与 Git', label: '停止生成 / 安全退出', detail: 'Esc · Ctrl+C / Ctrl+Q'},
 ];
 
@@ -104,7 +106,7 @@ export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
     {command: '/thinking', description: '调整推理思考强度'},
     {command: '/branch', description: '切换本地 Git 分支'},
     {command: '/worktree', description: '查看或新建隔离 Git Worktree'},
-    {command: '/compact', description: 'Compact context'},
+    {command: '/compact', description: '压缩上下文'},
     {command: '/fork', description: '从历史消息分叉新会话'},
     {command: '/tree', description: '查看并切换会话分支树'},
     {command: '/outline', description: '查看当前会话提问目录并快速跳转'},
@@ -244,19 +246,13 @@ export function mergeAttachments(
   return {files, overflow};
 }
 
-function isStepItem(item?: Item): boolean {
-  return item?.kind === 'thinking' || (item?.kind === 'tool' && !/^(local-bash-|shell-)/.test(item.id));
-}
-
 // Preserve expanded state when a live streaming thinking block finalizes to a persisted thinking ID.
 export function migrateStreamExpansion(
   expanded: ReadonlySet<string>,
   prevItems: readonly Item[],
   nextItems: readonly Item[],
 ): Set<string> | undefined {
-  const hasStreamThinking = expanded.has('stream-thinking');
-  const hasStreamGroup = expanded.has('steps:stream-thinking');
-  if (!hasStreamThinking && !hasStreamGroup) return undefined;
+  if (!expanded.has('stream-thinking')) return undefined;
   const hadStream = prevItems.some(item => item.id === 'stream-thinking');
   const stillStreaming = nextItems.some(item => item.id === 'stream-thinking');
   if (!hadStream || stillStreaming) return undefined;
@@ -273,15 +269,9 @@ export function migrateStreamExpansion(
   if (finalizedIndex < 0) return undefined;
 
   const finalized = nextItems[finalizedIndex]!;
-  let groupStart = finalizedIndex;
-  while (groupStart > 0 && isStepItem(nextItems[groupStart - 1])) groupStart--;
-  const groupId = 'steps:' + nextItems[groupStart]!.id;
-
   const next = new Set(expanded);
   next.delete('stream-thinking');
-  next.delete('steps:stream-thinking');
-  if (hasStreamGroup) next.add(groupId);
-  if (hasStreamThinking) next.add(finalized.id);
+  next.add(finalized.id);
   return next;
 }
 

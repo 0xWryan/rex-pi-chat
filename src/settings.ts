@@ -11,6 +11,7 @@ export type UiSettings = {
   autoRetry: boolean;
   recentModels: string[];
   theme: ThemePreset;
+  statusLine: 'minimal' | 'default' | 'detailed';
 };
 
 export const DEFAULT_UI_SETTINGS: UiSettings = {
@@ -20,6 +21,7 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   autoRetry: true,
   recentModels: [],
   theme: 'default',
+  statusLine: 'default',
 };
 
 const VALID_THEMES = new Set<string>(THEME_PRESETS.map(t => t.id));
@@ -90,6 +92,7 @@ export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
       confirmQuitBusy: typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
       autoRetry: typeof obj.autoRetry === 'boolean' ? obj.autoRetry : DEFAULT_UI_SETTINGS.autoRetry,
       recentModels,
+      statusLine: obj.statusLine === 'minimal' || obj.statusLine === 'detailed' ? obj.statusLine : 'default',
       theme: typeof obj.theme === 'string' && VALID_THEMES.has(obj.theme) ? obj.theme as ThemePreset : DEFAULT_UI_SETTINGS.theme,
     };
   } catch {

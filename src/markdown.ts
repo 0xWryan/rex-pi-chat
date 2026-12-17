@@ -2,6 +2,7 @@ import {marked, type Token, type Tokens} from 'marked';
 
 import {cleanText, oneLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color} from './theme.js';
+import {createDiffClassifier} from './turn-changes.js';
 
 export type RenderedRow = {
   text: string;
@@ -711,15 +712,16 @@ export function renderMarkdown(source: string, width: number, messageId = '', ex
   return allRows;
 }
 
-export function renderDiffLines(text: string, width: number, maxLines?: number): RenderedRow[] {
+export function renderDiffLines(text: string, width: number, maxLines?: number, classify = createDiffClassifier()): RenderedRow[] {
   const rows: RenderedRow[] = [];
   const allLines = text.split('\n');
   const capped = maxLines !== undefined && maxLines > 0 && allLines.length > maxLines;
   const shown = capped ? allLines.slice(0, maxLines) : allLines;
   const lineWidth = Math.max(2, width - 4);
   for (const rawLine of shown) {
-    const isAdd = rawLine.startsWith('+') && !rawLine.startsWith('+++');
-    const isDel = rawLine.startsWith('-') && !rawLine.startsWith('---');
+    const kind = classify(rawLine);
+    const isAdd = kind === 'add';
+    const isDel = kind === 'remove';
     const isHunk = rawLine.startsWith('@@');
     const surface = isAdd ? color.diffAddBg : isDel ? color.diffDelBg : color.tool;
     const tone = isAdd ? color.success : isDel ? color.error : isHunk ? color.brand : color.secondary;

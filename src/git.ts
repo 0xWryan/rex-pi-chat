@@ -182,6 +182,22 @@ export async function gitHead(cwd: string): Promise<GitHead | undefined> {
   if (name) return {name, detached: true};
 }
 
+export async function gitLineStats(cwd: string): Promise<string | undefined> {
+  try {
+    const result = await git(cwd, [...SAFE_READ_FLAGS, 'diff', '--no-ext-diff', '--numstat', 'HEAD', '--']);
+    let added = 0, removed = 0;
+    for (const line of result.split('\n')) {
+      const match = /^(\d+)\t(\d+)\t/.exec(line);
+      if (!match) continue;
+      added += Number(match[1]);
+      removed += Number(match[2]);
+    }
+    return added || removed ? '+' + added + ' -' + removed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function gitStatus(cwd: string): Promise<GitStatus | undefined> {
   try {
     const out = await git(cwd, [...SAFE_READ_FLAGS, 'status', '--porcelain=v1', '-unormal']);

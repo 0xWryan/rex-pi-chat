@@ -587,7 +587,8 @@ test('capture streaming and persisted thinking blocks and diff-highlight edit to
   const snap = transcript.snapshot();
   assert.deepEqual(snap.map(i => i.kind), ['thinking', 'tool', 'assistant']);
 
-  const summary = chatRows(snap, 70, new Set())[0];
+  const [thought, summary] = chatRows(snap, 70, new Set());
+  assert.equal(thought.text, '已思考');
   assert.match(summary.text, /正在编辑/);
   const expandedRows = chatRows(snap, 70, new Set([summary.tool, 'edit-1']));
   assert.ok(expandedRows.some(r => r.text === '- old()'));
@@ -717,9 +718,10 @@ test('group adjacent steps, preserve turn boundaries and keep failures visible',
   ];
   const rows = chatRows(items, 70, new Set());
   const visible = rows.filter(row => row.text);
-  assert.deepEqual(visible.map(row => row.text), ['读取 1 个文件，检索 1 次', '结果', '1 项操作失败 · denied api_key=***']);
-  assert.deepEqual(visible[0].children, ['think', 'read', 'ls']);
-  const expanded = chatRows(items, 70, new Set([visible[0].tool,'read']));
+  assert.deepEqual(visible.map(row => row.text), ['已思考', '读取 1 个文件，检索 1 次', '结果', '读取', 'denied api_key=***']);
+  assert.equal(visible[3].status.text, '✗ 失败');
+  assert.deepEqual(visible[1].children, ['read', 'ls']);
+  const expanded = chatRows(items, 70, new Set([visible[1].tool,'read']));
   assert.ok(expanded.some(row => row.text === tool.output));
   assert.ok(expanded.every(row => !row.text.includes('preview text')));
   assert.equal(parseError('Bearer abc123').message, 'Bearer ***');
@@ -826,7 +828,7 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   assert.ok(open.some(r => r.text.includes('value21')));
   const rendered = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:header}),{columns:36}));
   assert.equal(widthOf(rendered),36);
-  assert.match(rendered, /^╭─ ts ─+ view  ⧉  ─╮$/);
+  assert.match(rendered, /^╭─ ts ─+ 查看  ⧉  ─╮$/);
   const bodyRow = rows.find(r => r.codeLine !== undefined);
   const renderedBody = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:bodyRow}),{columns:36}));
   assert.equal(widthOf(renderedBody), 36);
@@ -838,7 +840,7 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   const plainBlock = chatRows([{kind:'assistant', id:'plain', text:'```\ndist\n```'}], 36, new Set());
   const plainHeader = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:plainBlock.find(r => r.code)}),{columns:36}));
   assert.equal(widthOf(plainHeader), 36);
-  assert.match(plainHeader, /^╭─+ view  ⧉  ─╮$/);
+  assert.match(plainHeader, /^╭─+ 查看  ⧉  ─╮$/);
   assert.doesNotMatch(plainHeader, /text/);
   const plainFooter = cleanText(renderToString(createElement(TranscriptRow,{width:36,row:plainBlock.find(r => r.codeEnd)}),{columns:36}));
   assert.equal(plainFooter, '╰' + '─'.repeat(34) + '╯');
@@ -846,7 +848,7 @@ test('copy full code even while folded, keep headers and long lines aligned', ()
   assert.equal(narrowLang.code.language, 'typescript');
   const renderedNarrow = cleanText(renderToString(createElement(TranscriptRow,{width:20,row:narrowLang}),{columns:20}));
   assert.equal(widthOf(renderedNarrow), 20);
-  assert.match(renderedNarrow, /^╭─ ty… ─ view  ⧉  ─╮$/);
+  assert.match(renderedNarrow, /^╭─ ty… ─ 查看  ⧉  ─╮$/);
 });
 
 test('composer stays compact without a permanent toolbar', () => {
@@ -980,7 +982,9 @@ test('quiet transcript groups real tools, deduplicates files and marks model tra
     tool('d','bash',''),answer, {...first,id:'other'}, {...answer,id:'three',reply:{model:'two',provider:'local'}}];
   const rows = chatRows(items,72,new Set());
   assert.equal(rows.filter(r=>r.bubble && !r.bubble.edge).length,2);
-  assert.ok(rows.some(r=>r.text === '读取 1 个文件，修改 1 个文件，执行 1 条命令'));
+  assert.ok(rows.some(r=>r.text === '读取 1 个文件'));
+  assert.ok(rows.some(r=>r.tool === 'c' && r.text.includes('b.ts')));
+  assert.ok(rows.some(r=>r.tool === 'd' && r.text === '命令'));
   const separator = rows.findIndex(r=>r.divider && r.text.includes('one → two'));
   assert.ok(separator>0);
   assert.equal(rows[separator+2].bubble.turn,1);

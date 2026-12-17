@@ -50,7 +50,7 @@ test('Item 2: UiSettings persists locally and Chat RPC setting mutators update s
   const file = join(dir, 'settings.json');
   assert.deepEqual(readUiSettings(file), DEFAULT_UI_SETTINGS);
   writeUiSettings({notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet'], theme: 'grok'}, file);
-  assert.deepEqual(readUiSettings(file), {notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet'], theme: 'grok'});
+  assert.deepEqual(readUiSettings(file), {statusLine: 'default', notifications: false, autoOpenSubagents: false, confirmQuitBusy: true, autoRetry: false, recentModels: ['anthropic/claude-sonnet'], theme: 'grok'});
 
   const script = join(dir, 'fake-pi-settings');
   await writeFile(script, [

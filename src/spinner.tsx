@@ -1,7 +1,7 @@
 import {Text} from 'ink';
 import {memo, useSyncExternalStore} from 'react';
 
-import {clip, formatDuration, shortTokens} from './text.js';
+import {clip, formatDuration, shortTokens, widthOf} from './text.js';
 import {color, SPINNER_FRAMES} from './theme.js';
 
 let frame = 0;
@@ -74,7 +74,8 @@ export const ActivityLine = memo(function ActivityLine({
   if (animating && streamChars > 0) {
     const estTokens = Math.max(1, Math.round(streamChars / 3.5));
     const rate = showRate && elapsedMs >= 900 ? Math.round(estTokens / (elapsedMs / 1000)) : 0;
-    throughput = ` · ↓${shortTokens(estTokens)} tok` + (rate > 0 ? ` · ${rate}/s` : '');
+    throughput = ` · ≈↓${shortTokens(estTokens)} tok` + (rate > 0 ? ` · ${rate}/s` : '');
   }
-  return <Text color={tone} wrap="truncate-end">{clip(spinner + text + elapsed + throughput, width)}</Text>;
+  const suffix = [elapsed + throughput, elapsed, ''].find(part => widthOf(spinner + part) + Math.min(widthOf(text), 14) <= width) ?? '';
+  return <Text color={tone} wrap="truncate-end">{clip(spinner + text, width - widthOf(suffix)) + suffix}</Text>;
 });

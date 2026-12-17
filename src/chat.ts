@@ -10,7 +10,7 @@ import {
 } from './orchestrator.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
 import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, type ForkOrigin, type Session} from './sessions.js';
-import {cleanText, contentText, errorText, modelName, oneLine, userText} from './text.js';
+import {cleanText, contentText, errorText, modelName, oneLine, redactError, userText} from './text.js';
 import {
   activeDetailsActivity, isSubagentTool, parseAsyncWidgetSnapshot, type AsyncStatusSnapshot,
 } from './subagents.js';
@@ -25,6 +25,7 @@ export type SlashCommand = Data<'get_commands'>['commands'][number];
 export type ExtensionWidget = {key: string; lines: string[]; placement: 'aboveEditor' | 'belowEditor'};
 
 export type Snapshot = {
+  canGuide: boolean;
   phase: Phase; activity: string; notice?: {text: string; error: boolean};
   state?: RpcSessionState; stats?: Data<'get_session_stats'>;
   forkOrigin?: ForkOrigin;
@@ -42,6 +43,7 @@ const MAX_BASH_STREAM_CHARS = 262_144;
 
 export class Chat {
   private value: Snapshot = {
+    canGuide: false,
     phase: 'connecting', activity: '正在连接 Pi…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
   };
   private readonly listeners = new Set<() => void>();
@@ -127,7 +129,7 @@ export class Chat {
     this.preflightStopRequested = false;
     this.stateRefreshEpoch++;
     this.set({
-      phase: 'working', activity: '等待 Pi…', notice: undefined,
+      phase: 'working', activity: '正在等待模型响应…', notice: undefined,
       pending: [cleanText(text), ...files.map(f => '[' + f.name + ']')].filter(Boolean).join('\n'), turnStartedAt: Date.now(),
     });
     try {
@@ -1104,7 +1106,7 @@ export class Chat {
           return;
         }
         if (this.value.phase !== 'stopping') {
-          this.set({phase: 'working', activity: 'Pi 正在思考…', turnStartedAt: this.value.turnStartedAt ?? Date.now()});
+          this.set({phase: 'working', activity: '正在等待模型响应…', turnStartedAt: this.value.turnStartedAt ?? Date.now()});
         }
         return;
       case 'agent_end':
@@ -1118,9 +1120,9 @@ export class Chat {
       case 'message_update': {
         this.transcript.update(event);
         const nextActivity = event.assistantMessageEvent.type === 'thinking_delta'
-          ? 'Pi 正在推理…'
+          ? '正在思考…'
           : event.assistantMessageEvent.type === 'text_delta'
-            ? 'Pi 正在回复…'
+            ? '正在生成回复…'
             : event.assistantMessageEvent.type === 'toolcall_start'
               ? '正在准备工具调用…'
               : undefined;
@@ -1495,7 +1497,13 @@ export class Chat {
     const entries = [...this.runningTools.entries()];
     if (entries.length === 1) {
       const [, info] = entries[0]!;
-      return activeDetailsActivity(info.name, info.details, info.args) ?? ('正在运行 ' + oneLine(info.name) + '…');
+      const details = activeDetailsActivity(info.name, info.details, info.args);
+      if (details) return details;
+      const verbs: Record<string, string> = {read: '读取', edit: '编辑', write: '写入', bash: '运行', grep: '搜索', find: '查找', ls: '查看目录'};
+      const args = info.args as Record<string, unknown> | undefined;
+      const target = args?.command ?? args?.path ?? args?.file_path ?? args?.pattern;
+      if (verbs[info.name] && typeof target === 'string' && target.trim()) return '正在' + verbs[info.name] + ' ' + redactError(oneLine(target));
+      return '正在运行 ' + oneLine(info.name) + '…';
     }
     let subagentCount = 0;
     for (const [id, info] of entries) {
@@ -1523,7 +1531,8 @@ export class Chat {
 
   private set(patch: Partial<Snapshot>): void {
     if (this.disposed) return;
-    this.value = {...this.value, ...patch};
+    const canGuide = (patch.phase ?? this.value.phase) === 'working' && this.activeWork === 'prompt';
+    this.value = {...this.value, ...patch, canGuide};
     for (const listener of this.listeners) listener();
   }
 }

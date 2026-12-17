@@ -6,7 +6,7 @@ export type ReplyDetails = {model?: string; provider?: string; durationMs?: numb
 export type ModelState = {provider?: string; id: string; name?: string; level?: string};
 export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
 type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; localOnly?: boolean; reply?: ReplyDetails};
-export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean};
+export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean; durationMs?: number};
 export type SupervisorRequestItem = {
   kind: 'supervisor';
   id: string;
@@ -94,6 +94,7 @@ export class Transcript {
   private entries: Item[] = [];
   private tools = new Map<string, number>();
   private partial = makeStreamBuffer();
+  private thinkingTimes = new Map<number, {start: number; end?: number}>();
   private partialThinking = makeStreamBuffer();
   private partialTools = new Map<string, ToolItem>();
   private sequence = 0;
@@ -157,6 +158,7 @@ export class Transcript {
 
   private clear(): void {
     this.entries = [];
+    this.thinkingTimes.clear();
     this.tools.clear();
     clearStreamBuffer(this.partial);
     clearStreamBuffer(this.partialThinking);
@@ -227,16 +229,22 @@ export class Transcript {
     return true;
   }
 
-  addThinking(value: string): ThinkingItem | undefined {
+  addThinking(value: string, durationMs?: number): ThinkingItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
-    const item: ThinkingItem = {kind: 'thinking', text, id: 'thinking-' + (++this.sequence)};
+    const item: ThinkingItem = {kind: 'thinking', text, ...(durationMs ? {durationMs} : {}), id: 'thinking-' + (++this.sequence)};
     this.entries.push(item);
     return item;
   }
 
   update(event: Extract<PiEvent, {type: 'message_update'}>): void {
     const part = event.assistantMessageEvent;
+    if (part.type === 'thinking_start' || part.type === 'thinking_delta') {
+      if (!this.thinkingTimes.has(part.contentIndex)) this.thinkingTimes.set(part.contentIndex, {start: Date.now()});
+    } else if (part.type === 'thinking_end') {
+      const time = this.thinkingTimes.get(part.contentIndex);
+      if (time) time.end = Date.now();
+    }
     if (part.type === 'text_delta') {
       appendDelta(this.partial, part.contentIndex, part.delta);
     } else if (part.type === 'text_end') {
@@ -298,6 +306,9 @@ export class Transcript {
         break;
       }
       case 'assistant': {
+        const timings = this.thinkingTimes;
+        const completedAt = Date.now();
+        this.thinkingTimes = new Map();
         clearStreamBuffer(this.partial);
         clearStreamBuffer(this.partialThinking);
         this.partialTools.clear();
@@ -306,12 +317,20 @@ export class Transcript {
           last = this.add('assistant', contentText(message.content));
         } else {
           let blocks: typeof message.content = [];
-          for (const block of message.content) {
+          const ordered = [...timings.entries()].sort(([a], [b]) => a - b);
+          const byOrder = ordered.length === message.content.filter(block => block.type === 'thinking').length;
+          let ordinal = 0;
+          for (const [index, block] of message.content.entries()) {
             if (block.type === 'thinking') {
               last = this.add('assistant', contentText(blocks)) ?? last;
               blocks = [];
+              // Some providers renumber blocks when they assemble the final message.
+              const original = ordered[ordinal++]?.[0];
+              const key = byOrder || !timings.has(index) ? original : index;
+              const timing = key === undefined ? undefined : timings.get(key);
+              if (key !== undefined) timings.delete(key);
               if ('thinking' in block && typeof block.thinking === 'string') {
-                this.addThinking(block.thinking);
+                this.addThinking(block.thinking, timing && Math.max(0, (timing.end ?? completedAt) - timing.start));
               }
               continue;
             }
@@ -553,7 +572,11 @@ export class Transcript {
   }
 
   finish(aborted: boolean): void {
-    this.addThinking(readStreamBuffer(this.partialThinking));
+    const now = Date.now();
+    let duration = 0;
+    for (const timing of this.thinkingTimes.values()) duration += Math.max(0, (timing.end ?? now) - timing.start);
+    this.thinkingTimes.clear();
+    this.addThinking(readStreamBuffer(this.partialThinking), duration);
     this.add('assistant', readStreamBuffer(this.partial));
     clearStreamBuffer(this.partialThinking);
     clearStreamBuffer(this.partial);

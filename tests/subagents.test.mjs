@@ -758,7 +758,7 @@ test('Feature 4: Turn file summary aggregates edit/write changes and write tools
   ];
   const changes = turnFileChanges(items, 3);
   assert.deepEqual(changes, [
-    {path: 'src/new.ts', added: 2, removed: 0},
+    {path: 'src/new.ts', added: 0, removed: 0, writes: 1},
     {path: 'src/a.ts', added: 2, removed: 1},
   ]);
   const rows = chatRows(items, 80, new Set());

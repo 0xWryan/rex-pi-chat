@@ -288,6 +288,7 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
 
   // 4. Steer/followUp rejected during runBash + live bash_execution_update streaming + late bash vs stop/switch race.
   const bashPromise = chat.runBash('slow-cmd');
+  assert.equal(chat.snapshot().canGuide, false);
   assert.equal(chat.snapshot().phase, 'working');
   assert.equal(await chat.steer('should be rejected'), false);
   assert.equal(await chat.followUp('also rejected'), false);
@@ -401,6 +402,7 @@ test('Chat handles compaction steer guard, aborted compaction_end without transc
   // 1. Steer/followUp rejected during compact(); aborted compaction_end does NOT append error item;
   //    failed get_state in refresh() does NOT clobber queuedCount to 0.
   const compactPromise = chat.compact();
+  assert.equal(chat.snapshot().canGuide, false);
   assert.equal(chat.snapshot().phase, 'working');
   assert.equal(await chat.steer('blocked during compact'), false);
   assert.match(chat.snapshot().notice?.text ?? '', /上下文压缩期间/);
@@ -411,8 +413,12 @@ test('Chat handles compaction steer guard, aborted compaction_end without transc
 
   // 2. Stopping during prompt preflight holds stopping until preflight resolves and aborts the started run cleanly.
   const promptPromise = chat.prompt('slow-preflight');
+  const working = chat.snapshot();
+  assert.equal(working.canGuide, true);
   assert.equal(chat.snapshot().phase, 'working');
   await chat.stop();
+  assert.equal(chat.snapshot().canGuide, false);
+  assert.equal(working.canGuide, true);
   assert.equal(chat.snapshot().phase, 'stopping');
   await promptPromise;
   await waitFor(() => chat.snapshot().phase === 'ready');

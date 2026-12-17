@@ -75,9 +75,9 @@ test('center the welcome panel and keep its actions visible on short or narrow s
   for (const [width, height] of [[28, 4], [28, 9], [52, 8], [52, 10], [108, 30]]) {
     const screen = cleanText(renderToString(createElement(Welcome, {width, height}), {columns: width}));
     assert.ok(screen.includes('Pi Chat  v' + pkg.version));
-    assert.match(screen, /Resume session +Ctrl\+R/);
-    assert.match(screen, /Changelog/);
-    assert.match(screen, /Quit +Ctrl\+Q/);
+    assert.match(screen, /恢复会话 +Ctrl\+R/);
+    assert.match(screen, /更新日志/);
+    assert.match(screen, /退出 +Ctrl\+Q/);
     assert.equal(screen.includes('███'), height >= 10 && width >= 52);
     const lines = screen.split('\n');
     assert.ok(lines.length <= height && lines.every(line => widthOf(line) <= width));
@@ -324,9 +324,9 @@ test('app-helpers: builtin/bash detection, busy-safe commands, drag clamping, of
   // migrateStreamExpansion preserves expanded live thinking block after finalization
   const prev = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'stream-thinking', text: 'hmm', streaming: true}];
   const next = [{kind: 'user', id: 'u1', text: 'hi'}, {kind: 'thinking', id: 'thinking-9', text: 'hmm'}];
-  const migrated = migrateStreamExpansion(new Set(['steps:stream-thinking', 'stream-thinking']), prev, next);
+  const migrated = migrateStreamExpansion(new Set(['stream-thinking']), prev, next);
   assert.ok(migrated);
-  assert.ok(migrated.has('steps:thinking-9'));
+  assert.deepEqual([...migrated], ['thinking-9']);
   assert.ok(migrated.has('thinking-9'));
   assert.ok(!migrated.has('stream-thinking'));
 

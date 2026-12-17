@@ -10,36 +10,42 @@ import type {GitHead, GitStatus} from './git.js';
 import type {ContextSegment, TodoSummary} from './inspector.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
-import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
+import {cellWindow, clip, oneLine, relativeTime, widthOf, wrap} from './text.js';
 import {Action, Between, color, Cut, PromptText, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
+import {createDiffClassifier} from './turn-changes.js';
 
 const IS_REX = Boolean(rexContext());
 
 // Four logical pixels across, with half blocks to compensate for tall terminal cells.
 const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
 
-export function Welcome({width, height, onResume, onChangelog, onQuit}: {
+export function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree}: {
   width: number; height: number; onResume: () => void; onChangelog: () => void; onQuit: () => void;
+  project?: string; recent?: Session[]; onSelect?: (session: Session) => void; onWorktree?: () => void;
 }) {
+  const card = Math.min(68, width);
+  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, 3) : undefined;
   const frame = height >= 8;
   const logo = height >= 10 && width >= 52;
   const gap = height >= 9;
-  const actions = [
-    ['Resume session', 'Ctrl+R', onResume],
-    ['Changelog', '', onChangelog],
-    ['Quit', 'Ctrl+Q', onQuit],
-  ] as const;
-  return <Box width={width} height={height} justifyContent="center" alignItems="center">
+  const actions: [string, string, () => void][] = [
+    ['恢复会话', 'Ctrl+R', onResume],
+    ['更新日志', '', onChangelog],
+    ['退出', 'Ctrl+Q', onQuit],
+  ];
+  if (onWorktree && height >= 10) actions.splice(1, 0, ['新建工作树', '', onWorktree]);
+  return <Box width={width} height={height} flexDirection="column" justifyContent="center" alignItems="center">
     {height >= 4 && <Box width={Math.min(68, width)} alignItems="center"
       borderStyle={frame ? 'round' : undefined} borderColor={color.border}
       paddingY={frame ? 1 : 0} paddingX={logo ? 4 : 2}>
       {logo && <Box marginRight={5}><Text color={color.secondary}>{PI_MARK.join('\n')}</Text></Box>}
       <Box flexDirection="column" flexGrow={1}>
-        <Box marginBottom={gap ? 1 : 0}>
+        <Box marginBottom={gap && !(logo && project) ? 1 : 0}>
           <Text color={color.text} bold>Pi Chat</Text>
           <Text color={color.muted}>{'  v' + pkg.version}</Text>
         </Box>
+        {logo && project && <Cut text={project} width={card - 27} tone={color.muted}/>}
         {actions.map(([label, shortcut, onPress]) =>
           <HitBox key={label} height={1} onPress={onPress} aria-role="button" aria-label={label}>
             <Between left={<Text color={color.brand}>{label}</Text>}
@@ -47,11 +53,23 @@ export function Welcome({width, height, onResume, onChangelog, onQuit}: {
           </HitBox>)}
       </Box>
     </Box>}
+    {!!history?.length && <Box flexDirection="column" width={card} paddingX={2} marginTop={1}>
+      <Text color={color.muted}>最近会话</Text>
+      {history.map(session => {
+        const time = relativeTime(session.modified);
+        return <HitBox key={session.id} height={1} onPress={() => onSelect?.(session)} aria-role="button" aria-label={session.title}>
+          <Between left={<Cut text={oneLine(session.title)} width={card - 6 - widthOf(time)}/>}
+            right={<Text color={color.muted}>{time}</Text>}/>
+        </HitBox>;
+      })}
+    </Box>}
   </Box>;
 }
 
 export const CHANGELOG = [
   {label: 'Pi Chat v' + pkg.version},
+  {label: '工具分组与本轮变更'},
+  {label: '分屏提示与状态栏预设'},
   {label: '多 Agent 协作中心菜单'},
   {label: '/claude /codex 秒启'},
   {label: '双窗口 Peer 互通交接'},
@@ -64,6 +82,7 @@ export const CHANGELOG = [
 ];
 
 export type Choice = {
+  openFile?: () => void;
   label: string; group?: string; tone?: keyof typeof color; bg?: keyof typeof color; detail?: string; search?: string;
   active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
 };
@@ -128,16 +147,18 @@ export function WorkspaceLabel({width, cwd, branch, git, onBranch, onProject}: {
   </Box>;
 }
 
-export function composerTriggerLayout(width: number, model: string, thinking: string) {
-  const levelLabel = clip(thinking, 8);
+export function composerTriggerLayout(width: number, model: string, thinking: string, reserve = 0) {
+  const levelLabel = clip(thinking, Math.min(8, Math.max(2, width - reserve - 10)));
   const levelOffset = width - 4 - widthOf(levelLabel);
-  const modelLabel = clip(model, levelOffset - 8);
+  const short = model.replace(/^claude[- ](sonnet|opus|haiku)[- ](\d+)[.-](\d+)(?:-\d{8})?$/i,
+    (_, family: string, major, minor) => family[0]!.toUpperCase() + family.slice(1) + ' ' + major + '.' + minor);
+  const modelLabel = clip(width < 60 ? short : model, Math.max(3, levelOffset - 3 - Math.max(5, reserve)));
   const modelOffset = levelOffset - 3 - widthOf(modelLabel);
   return {modelLabel, levelLabel, levelOffset, modelOffset};
 }
 
 export const Composer = memo(function Composer({
-  layout, value, view, model, thinking, busy, ready, offline, focused = true, planMode = false,
+  layout, value, view, model, thinking, busy, canGuide = busy, stopping = false, ready, offline, focused = true, planMode = false,
   onEdit, onModel, onThinking, filenames = [], onManage,
 }: {
   layout: Layout;
@@ -146,6 +167,8 @@ export const Composer = memo(function Composer({
   model: string;
   thinking: string;
   busy: boolean;
+  canGuide?: boolean;
+  stopping?: boolean;
   ready: boolean;
   offline?: boolean;
   focused?: boolean;
@@ -160,19 +183,26 @@ export const Composer = memo(function Composer({
   const width = layout.lane;
   const inner = width - 2;
   const textWidth = inner - 4;
-  const {modelLabel, levelLabel, modelOffset} = composerTriggerLayout(width, model, thinking);
   const trimmedStart = value.trimStart();
   const isLocalShell = trimmedStart.startsWith('!!');
   const isShell = !isLocalShell && trimmedStart.startsWith('!');
-  const modeBadge = isLocalShell
-    ? {label: '!! 本地 Shell', glyph: '!', tone: color.warning}
+  const blocked = busy && !canGuide;
+  const modeBadge = blocked
+    ? {labels: stopping ? ['正在停止', '停止中'] : ['任务运行中', '运行中'], glyph: '·', tone: color.muted}
+    : isLocalShell
+    ? {labels: ['仅本地执行', '仅本地'], glyph: '$', tone: color.warning}
     : isShell
-      ? {label: '! Shell', glyph: '!', tone: color.warning}
+      ? {labels: ['! Shell · 写入上下文', '写入上下文'], glyph: '$', tone: color.warning}
       : planMode
-        ? {label: '◇ Plan 只读', glyph: '◇', tone: color.codeKeyword}
+        ? {labels: ['◇ Plan 只读', '只读'], glyph: '◇', tone: color.codeKeyword}
         : busy
-          ? {label: '▸ Enter 引导 · Alt+Enter 排队', glyph: '▸', tone: color.inlineCode}
+          ? {labels: ['Enter 引导 · Alt+Enter 排队', 'Enter 引导', '引导'], glyph: '▸', tone: color.inlineCode}
           : undefined;
+  const inlineGuide = canGuide && !value && !planMode && !filenames.length &&
+    composerTriggerLayout(width, model, thinking).modelOffset < widthOf('Enter 引导 · Alt+Enter 排队') + 6;
+  const hideBadge = inlineGuide || (blocked && !value);
+  const minimum = modeBadge && !hideBadge ? widthOf(modeBadge.labels.at(-1)!) + 6 : 0;
+  const {modelLabel, levelLabel, modelOffset} = composerTriggerLayout(width, model, thinking, minimum);
   const rule = isLocalShell || isShell
     ? color.warning
     : planMode
@@ -182,24 +212,27 @@ export const Composer = memo(function Composer({
   const glyphTone = modeBadge ? modeBadge.tone : (focused ? color.brand : color.muted);
   const hint = offline
     ? '可继续编辑草稿'
+    : stopping ? '正在停止任务…'
+    : blocked ? '任务运行中 · Esc 停止'
     : !ready && !busy
       ? '正在连接…'
       : filenames.length
         ? '添加说明或直接发送…'
         : planMode
           ? 'Plan 模式 · 输入需求生成只读方案…'
-          : '输入消息 · / 命令 · @ 文件 · ! Shell';
+          : inlineGuide ? (width < 30 ? '↵ 引导 · Alt+↵ 排队' : 'Enter 引导 · Alt+↵ 排队')
+          : busy ? '输入补充要求…'
+          : width < 40 ? '输入消息…' : '输入消息 · / 命令 · @ 文件';
   const side = <Text color={rule}>│</Text>;
   const draftCounter = value && (view.lineCount > 1 || value.length >= 120)
     ? `${view.lineCount} 行 · ${value.length} 字`
     : '';
-  const leftLabel = modeBadge && draftCounter
-    ? `${modeBadge.label} · ${draftCounter}`
-    : modeBadge
-      ? modeBadge.label
-      : draftCounter;
-  const leftTone = modeBadge ? modeBadge.tone : color.muted;
-  const showLeftBadge = Boolean(leftLabel && widthOf(leftLabel) + 6 <= modelOffset);
+  const badge = hideBadge ? undefined
+    : modeBadge?.labels.find(label => widthOf(label) + 6 <= modelOffset);
+  const combined = [badge, draftCounter].filter(Boolean).join(' · ');
+  const leftLabel = widthOf(combined) + 6 <= modelOffset ? combined : badge ?? '';
+  const leftTone = badge && modeBadge ? modeBadge.tone : color.muted;
+  const showLeftBadge = Boolean(leftLabel);
 
   return <Box width={width} height={layout.formHeight} flexDirection="column">
     <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
@@ -233,10 +266,10 @@ export const Composer = memo(function Composer({
           <Text color={rule}>{' ' + '─'.repeat(Math.max(0, modelOffset - 5 - widthOf(leftLabel))) + ' '}</Text>
         </>
         : <Text color={rule}>{'╰' + '─'.repeat(Math.max(0, modelOffset - 2)) + ' '}</Text>}
-      <Action label={modelLabel} ariaLabel="选择模型" padding={0}
+      <Action label={modelLabel} ariaLabel="选择模型" padding={0} disabled={!ready}
         tone={ready ? color.secondary : color.muted} onPress={onModel}/>
       <Text color={color.faint}> · </Text>
-      <Action label={levelLabel} ariaLabel="推理级别" padding={0} tone={color.muted} onPress={onThinking}/>
+      <Action label={levelLabel} ariaLabel="推理级别" padding={0} disabled={!ready} tone={color.muted} onPress={onThinking}/>
       <Text color={rule}> ──╯</Text>
     </Row>
   </Box>;
@@ -316,7 +349,8 @@ export const Sidebar = memo(function Sidebar({
 });
 
 export function slashBounds(layout: Layout, count: number) {
-  const height = Math.min(count, Math.max(1, Math.min(7, layout.formY - 3))) + 2;
+  const hint = Number(layout.formY >= 6);
+  const height = Math.min(count, Math.max(1, Math.min(7, layout.formY - 3 - hint))) + 2 + hint;
   const width = Math.min(layout.lane, 58);
   return {x: layout.laneLeft + Math.floor((layout.lane - width) / 2), y: Math.max(0, layout.formY - height), width, height};
 }
@@ -333,7 +367,9 @@ export const SlashPopup = memo(function SlashPopup({
   if (!items.length) return null;
   const safeSelected = Math.max(0, Math.min(selected, items.length - 1));
   const {x, width, height, y: top} = slashBounds(layout, items.length);
-  const visible = height - 2;
+  const hint = layout.formY < 6 ? '' : width >= 47 ? '↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭'
+    : width >= 36 ? 'Tab 补全 · Enter 确认 · Esc 关闭' : 'Tab 补全 · Enter 确认';
+  const visible = height - 2 - Number(Boolean(hint));
   const first = Math.max(0, Math.min(safeSelected - Math.floor(visible / 2), items.length - visible));
   const slice = items.slice(first, first + visible);
   const inner = width - 2;
@@ -358,6 +394,7 @@ export const SlashPopup = memo(function SlashPopup({
         />
       </HitBox>;
     })}
+    {hint && <Row width={inner} padding={1}><Cut text={hint} width={bodyWidth} tone={color.muted}/></Row>}
   </HitBox>;
 });
 
@@ -428,7 +465,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const roomy = maxHeight >= (panel.variant === 'context' ? 15 : 13);
   const topPad = roomy ? 1 : 0;
   const bottomPad = topPad;
-  const hasFooter = Boolean(!panel.compact && !panel.gauge && roomy);
+  const hasFooter = Boolean(!panel.compact && !panel.gauge && (roomy || (diffView && maxHeight >= 10)));
   const searchY = 1 + topPad;
   const searchRows = panel.search ? 1 + topPad : 0;
   const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, panel.variant === 'context' ? 1 : 2) : [];
@@ -464,11 +501,13 @@ type SplitPreviewLine = {text: string; tone: keyof typeof color; bg?: keyof type
 export function formatSplitPreview(lines: readonly string[] | undefined, width: number, diffMode: boolean): SplitPreviewLine[] {
   if (!lines?.length || width < 4) return [];
   if (diffMode) {
+    const classify = createDiffClassifier();
     return lines.map((line, i) => {
       if (i === 0) return {text: clip(line, width), tone: 'text', bold: true};
-      if (line.startsWith('+') && !line.startsWith('+++ ')) return {text: clip(line, width), tone: 'success', bg: 'diffAddBg'};
-      if (line.startsWith('-') && !line.startsWith('--- ')) return {text: clip(line, width), tone: 'error', bg: 'diffDelBg'};
-      if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
+      const kind = classify(line);
+      if (kind === 'add') return {text: clip(line, width), tone: 'success', bg: 'diffAddBg'};
+      if (kind === 'remove') return {text: clip(line, width), tone: 'error', bg: 'diffDelBg'};
+      if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || kind === 'header') {
         return {text: clip(line, width), tone: 'muted'};
       }
       return {text: clip(line, width), tone: 'secondary'};
@@ -587,11 +626,13 @@ export const DialogPanel = memo(function DialogPanel({
   const blank = <Row width={bodyWidth}/>;
   const hints = panel.codeOffset !== undefined ? [['←→','横移'],['↑↓','滚动'],['Esc','关闭']]
     : planView ? [['a','批准'],['s','修改'],['v','全文'],['c','复制'],['Esc','关闭']]
+    : diffView && panel.options?.some(o => o.openFile) ? [['Enter','查看'],['O','打开文件'],['Esc','关闭']]
     : diffView ? [['↑↓','文件'],['Enter','展开 Diff'],['Esc','关闭']]
     : panel.readonly ? [['↑↓','滚动'],['Esc','关闭']]
     : panel.field ? [['Enter','确认'],['Esc','取消']]
     : [['↑↓','移动'],['Enter','选择'],['Esc','关闭']];
   const short = bodyWidth < 32;
+  const compactReview = short && diffView && panel.options?.some(o => o.openFile);
 
   return <HitBox scope="dialog" layer={LAYER.dialog} onPress={() => { /* Keep clicks within the panel. */ }} aria-role="menu"
     position="absolute" left={x} top={y} width={width} height={height} flexDirection="column">
@@ -720,7 +761,7 @@ export const DialogPanel = memo(function DialogPanel({
       {hasFooter && <>
         {blank}
         <Box width={bodyWidth} height={1} justifyContent="center" columnGap={short ? 1 : 3}>
-          {hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
+          {compactReview ? <Text color={color.secondary}>Enter 查看 · O 打开</Text> : hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
             {!short && <Text color={color.muted} bold={false}> {label}</Text>}
           </Text>)}
         </Box>

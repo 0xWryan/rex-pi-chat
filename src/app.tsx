@@ -11,7 +11,7 @@ import {
 import {macAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, type Attachment} from './attachments.js';
 import type {Chat, Snapshot} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
-import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
+import {addWorktree, gitDiffFiles, gitLineStats, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from './inspector.js';
 import {
@@ -25,6 +25,7 @@ import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectF
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
 import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettings, type UiSettings} from './settings.js';
+import {changeStats, createDiffClassifier, turnPreviews} from './turn-changes.js';
 import {ActivityLine} from './spinner.js';
 import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
 import {
@@ -87,7 +88,7 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
 const ChatViewport = memo(function ChatViewport({
   width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
   focusedTool, ready, theme, showWelcome, hasModal, overlayRect,
-  onAction, onModel, onResume, onChangelog, onQuit,
+  onAction, onModel, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree,
 }: {
   width: number; chatY: number; chatRows: number; laneLeft: number;
   content: ChatRow[]; top: number; items: Item[];
@@ -101,12 +102,16 @@ const ChatViewport = memo(function ChatViewport({
   overlayRect?: OverlayRect;
   onAction: (row: ChatRow, action: RowAction, x?: number) => void;
   onModel: () => void;
+  project: string;
+  recent: Session[];
+  onSelect: (session: Session) => void;
+  onWorktree?: () => void;
   onResume: () => void;
   onChangelog: () => void;
   onQuit: () => void;
 }) {
   if (showWelcome) {
-    return <Welcome width={width} height={visibleRows} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
+    return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
   }
   const rows: ReactNode[] = [];
   for (let slot = 0; slot < visibleRows; slot++) {
@@ -138,23 +143,41 @@ const ChatViewport = memo(function ChatViewport({
   return <>{rows}</>;
 });
 
-function footerMetrics(width: number, ctxGauge?: ReturnType<typeof contextGauge>) {
-  const usage = ctxGauge && (width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
-  const workspaceWidth = width - 8 - (usage ? widthOf(usage) + 3 : 0);
-  return {usage, workspaceWidth};
+function diffChoices(lines: string[]): Choice[] {
+  const classify = createDiffClassifier();
+  return lines.map(line => {
+    const kind = classify(line);
+    return {
+      label: cleanText(line),
+      tone: kind === 'add' ? 'success' : kind === 'remove' ? 'error' : /^(?:@@|diff --|index )/.test(line) ? 'muted' : 'text',
+      bg: kind === 'add' ? 'diffAddBg' : kind === 'remove' ? 'diffDelBg' : undefined,
+    };
+  });
+}
+
+export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string) {
+  const usage = ctxGauge && (mode !== 'minimal' && width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
+  const room = width - 8 - (usage ? widthOf(usage) + 3 : 0);
+  const details = mode === 'detailed' ? [
+    stats ?? (git?.dirty ? [git.staged && '已暂存 ' + git.staged, git.modified && '修改 ' + git.modified, git.untracked && '新增 ' + git.untracked].filter(Boolean).join(' ') : ''),
+    cost != null && Number.isFinite(cost) ? '$' + cost.toFixed(2) : '',
+  ].filter(Boolean) : [];
+  while (details.length && widthOf(details.join(' · ')) + 20 > room) details.shift();
+  const extra = details.join(' · ');
+  return {usage, extra, workspaceWidth: room - (extra ? widthOf(extra) + 2 : 0)};
 }
 
 const StatusBar = memo(function StatusBar({
   width, hidden, find, findRow, matchCount, matchIndex,
   toast, statusIsLiveActivity, activity, startedAt, streamChars, showRate, animating,
-  statusText, statusTone, subagentBadge, queueBadge, showLatest, scrollPercent, showStop,
+  statusText, idleHints, statusTone, subagentBadge, queueBadge, showLatest, scrollPercent, showStop,
   onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
 }: {
   width: number; hidden: boolean;
   find: boolean; findRow?: string; matchCount: number; matchIndex: number;
   toast?: Feedback;
   statusIsLiveActivity: boolean; activity: string; startedAt?: number; streamChars?: number; showRate?: boolean; animating: boolean;
-  statusText: string; statusTone: string;
+  statusText: string; idleHints?: readonly string[]; statusTone: string;
   subagentBadge: string; queueBadge: string; showLatest: boolean; scrollPercent?: number; showStop: boolean;
   theme: typeof color;
   onCloseFind: () => void;
@@ -172,30 +195,36 @@ const StatusBar = memo(function StatusBar({
           <Action label="×" ariaLabel="关闭查找" onPress={onCloseFind}/></Box>}/>
     </Row>;
   }
-  const latestLabel = showLatest ? (scrollPercent !== undefined ? `${scrollPercent}% ↓ 最新` : '↓ 最新') : '';
+  const stop = width < 42 ? 'Esc' : 'Esc 停止';
+  const reserve = (showStop ? widthOf(stop) + 1 : 0) + 16;
+  if (widthOf(subagentBadge + queueBadge) + reserve + 2 > width) subagentBadge = '';
+  const remaining = width - reserve - widthOf(subagentBadge + queueBadge) - 2;
+  const latestLabel = !showLatest || remaining < 2 ? '' : remaining < 7 ? '↓'
+    : scrollPercent !== undefined && remaining >= 12 ? `${scrollPercent}% ↓ 最新` : '↓ 最新';
   const rightStatusWidth = (subagentBadge ? widthOf(subagentBadge) + 1 : 0)
-    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (latestLabel ? widthOf(latestLabel) + 1 : 0) + (showStop ? 9 : 0);
+    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (latestLabel ? widthOf(latestLabel) + 1 : 0) + (showStop ? widthOf(stop) + 1 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
+  const label = statusText || idleHints?.find(hint => widthOf(hint) <= statusWidth) || '';
   return <Row width={width} padding={2}>
     <Between
       left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
         : statusIsLiveActivity
         ? <ActivityLine text={activity} width={statusWidth} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
-        : <Cut text={statusText} width={statusWidth} tone={statusTone}/>}
+        : <Cut text={label} width={statusWidth} tone={statusTone}/>}
       right={<Box columnGap={1}>
         {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel="打开子代理面板"/>}
         {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue}/>}
         {latestLabel && <Action label={latestLabel} padding={0} onPress={onLatest} tone={color.accent} ariaLabel="滚动到底部"/>}
-        {showStop && <Action label="Esc Stop" padding={0} onPress={onStop} tone={color.secondary}/>}
+        {showStop && <Action label={stop} ariaLabel="停止生成" padding={0} onPress={onStop} tone={color.secondary}/>}
       </Box>}/>
   </Row>;
 });
 
 const FooterBar = memo(function FooterBar({
-  width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace,
+  width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace, mode, cost,
   onToggleSidebar, onBranch, onProject, onContext, onActions,
 }: {
-  width: number; sidebarOpen: boolean; cwd: string;
+  width: number; sidebarOpen: boolean; cwd: string; mode: UiSettings['statusLine']; cost?: number;
   branch?: Snapshot['branch']; git?: Snapshot['git'];
   ctxGauge?: ReturnType<typeof contextGauge>;
   hasWorkspace: boolean;
@@ -206,17 +235,28 @@ const FooterBar = memo(function FooterBar({
   onContext: () => void;
   onActions: () => void;
 }) {
-  const {usage, workspaceWidth} = footerMetrics(width, ctxGauge);
+  const [stats, setStats] = useState<{cwd: string; value?: string}>();
+  useEffect(() => {
+    if (mode !== 'detailed' || !git?.dirty) {
+      setStats(undefined);
+      return;
+    }
+    let current = true;
+    void gitLineStats(cwd).then(value => { if (current) setStats({cwd, value}); });
+    return () => { current = false; };
+  }, [cwd, git, mode]);
+  const {usage, extra, workspaceWidth} = footerMetrics(width, ctxGauge, mode, git, cost, git?.dirty && stats?.cwd === cwd ? stats.value : undefined);
   const sidebarIcon = sidebarOpen ? '«' : '»';
   return <Row width={width}>
     <Between
       left={<Box>
         <Action label={sidebarIcon + '  '} padding={0} ariaLabel={sidebarOpen ? '收起会话' : '打开会话'}
           onPress={onToggleSidebar} tone={color.secondary}/>
-        <WorkspaceLabel width={workspaceWidth} cwd={cwd}
+        <WorkspaceLabel width={workspaceWidth} cwd={mode === 'default' ? cwd : basename(cwd) || '/'}
           branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
       </Box>}
       right={<Box columnGap={1}>
+        {extra && <Text color={color.muted}>{extra}</Text>}
         {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
           tone={ctxGauge.tone} onPress={onContext}/>}
         <Action label="  ···" padding={0} ariaLabel="会话操作与快捷键" onPress={onActions} tone={color.muted}/>
@@ -422,6 +462,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     }
     return list;
   }, [sessionId, sessionTitle, state.sessions, state.state?.sessionFile]);
+  const recent = useMemo(() => sessions.filter(s => s.id !== sessionId && s.path && !s.archived)
+    .sort((a, b) => b.modified - a.modified).slice(0, 3), [sessions, sessionId]);
   const activeSession = useMemo(() => sessions.find(s => s.id === sessionId), [sessions, sessionId]);
   const sideLines = useMemo(() => layout.sidebarWidth ? sidebarLines(sessions, sessionId) : [],
     [layout.sidebarWidth, sessions, sessionId]);
@@ -820,7 +862,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     return [
       {
         group: 'Pi 运行设置',
-        label: '自动压缩上下文 (autoCompaction)',
+        label: '自动压缩上下文',
         detail: autoCompaction ? '开启' : '关闭',
         active: autoCompaction,
         keepOpen: true,
@@ -828,21 +870,21 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       },
       {
         group: 'Pi 运行设置',
-        label: '引导消息模式 (steeringMode)',
-        detail: steering,
+        label: '引导消息模式',
+        detail: steering === 'all' ? '全部' : '逐条',
         keepOpen: true,
         action: () => { if (guardReady('修改设置')) void chat.setSteeringMode(steering === 'all' ? 'one-at-a-time' : 'all'); },
       },
       {
         group: 'Pi 运行设置',
-        label: '跟进队列模式 (followUpMode)',
-        detail: followUp,
+        label: '跟进队列模式',
+        detail: followUp === 'all' ? '全部' : '逐条',
         keepOpen: true,
         action: () => { if (guardReady('修改设置')) void chat.setFollowUpMode(followUp === 'all' ? 'one-at-a-time' : 'all'); },
       },
       {
         group: 'Pi 运行设置',
-        label: '失败自动重试 (autoRetry)',
+        label: '失败自动重试',
         detail: uiSettings.autoRetry ? '开启' : '关闭',
         active: uiSettings.autoRetry,
         keepOpen: true,
@@ -856,7 +898,14 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       },
       {
         group: '界面与通知偏好（本地持久化）',
-        label: '界面主题色板 (theme)',
+        label: '底部状态栏',
+        detail: {minimal: '极简', default: '默认', detailed: '详细'}[uiSettings.statusLine],
+        keepOpen: true,
+        action: () => updateUiSettings({statusLine: uiSettings.statusLine === 'default' ? 'detailed' : uiSettings.statusLine === 'detailed' ? 'minimal' : 'default'}),
+      },
+      {
+        group: '界面与通知偏好（本地持久化）',
+        label: '界面主题色板',
         detail: THEME_PRESETS.find(t => t.id === uiSettings.theme)?.label ?? uiSettings.theme,
         keepOpen: true,
         action: () => {
@@ -891,7 +940,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       },
       {
         group: '界面与通知偏好（本地持久化）',
-        label: '运行中 / 有草稿时双击 Ctrl+Q 退出',
+        label: '有任务或草稿时确认退出',
         detail: uiSettings.confirmQuitBusy ? '开启' : '关闭',
         active: uiSettings.confirmQuitBusy,
         keepOpen: true,
@@ -904,7 +953,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     ];
   }, [menu?.kind, state.state, uiSettings, updateUiSettings]);
 
-  const searchLabel = menu ? SEARCH_LABELS[menu.kind] : undefined;
+  const searchLabel = menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices
     : menu?.kind === 'dashboard' ? dashboardChoices
     : menu?.kind === 'settings' ? settingsChoices
@@ -965,7 +1014,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       ]
       : [];
     panel = {
-      title: MENU_NAMES[menu.kind],
+      title: menu.turnReview ? '本轮变更' : MENU_NAMES[menu.kind],
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
       metrics: menu.kind === 'context' && state.stats ? [
@@ -1192,7 +1241,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       options.push({label: '已归档', action: () => openMenu('archive')});
       for (const option of options) option.group = '会话';
       if (workspace) options.push({group: '工作区', label: '切换 Rex 工作区', detail: '⌘K', action: pickWorkspace});
-      if (state.branch && footerMetrics(layout.lane, ctxGauge).workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
+      if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost).workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
       options.push({group: '工作区', label: files.length ? '管理文件' : '添加文件', detail: 'Ctrl+G', action: manageAttachments},
         {group: '工作区', label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
         {group: '多 Agent 编排', label: '多 Agent 协作中心', detail: '使用与介绍', action: () => openMenu('collab')},
@@ -1267,7 +1316,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       return showOptions(kind, [], target ? `直接通过本地 Socket 向 @${target.name} 投递任务指令` : '向伙伴发送指令');
     }
     if (kind === 'settings') {
-      return showOptions(kind, [], '回车切换设置 · 本地偏好自动保存到 ~/.pi/agent/pi-chat/settings.json');
+      return showOptions(kind, [], 'Enter 切换 · 界面偏好自动保存');
     }
     if (kind === 'outline') {
       const entries = conversationOutline(items);
@@ -1376,7 +1425,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       })));
     }
     if (kind === 'context') {
-      return showOptions(kind, [{label: 'Compact context', action: () => {
+      return showOptions(kind, [{label: '压缩上下文', action: () => {
         if (guardReady('压缩上下文')) void chat.compact();
       }}], contextDetails(state));
     }
@@ -1961,7 +2010,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function toggleAllExpand() {
     const allSteps = content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []);
-    const targets = [...new Set([...allSteps, ...items.flatMap(i => i.kind === 'tool' ? [i.id] : [])])];
+    const targets = [...new Set([...allSteps, ...items.flatMap(i => i.kind === 'tool' || i.kind === 'thinking' ? [i.id] : [])])];
     if (!targets.length) {
       showFeedback('暂无可展开的工具或思考块');
       return;
@@ -2279,16 +2328,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
                     setMenu({id: ++serial.current, kind: 'diff', options, description: diffDesc});
                     setSelection(fileIdx);
                   },
-                  options: file.lines.map<Choice>(line => ({
-                    label: cleanText(line),
-                    tone: line.startsWith('+') && !line.startsWith('+++ ') ? 'success'
-                      : line.startsWith('-') && !line.startsWith('--- ') ? 'error'
-                      : line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') ? 'muted'
-                      : 'text',
-                    bg: line.startsWith('+') && !line.startsWith('+++ ') ? 'diffAddBg'
-                      : line.startsWith('-') && !line.startsWith('--- ') ? 'diffDelBg'
-                      : undefined,
-                  })),
+                  options: diffChoices(file.lines),
                 });
               },
             };
@@ -2531,13 +2571,50 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     return true;
   }
 
+  function reviewTurn(row: ChatRow) {
+    const files = row.turnFiles;
+    if (!files || row.anchor === undefined) return;
+    const previews = turnPreviews(items, row.anchor);
+    const showList = (index: number) => {
+      setSelection(index);
+      setCodeOffset(0);
+      setQuery(draft());
+      setMenu({id: ++serial.current, kind: 'diff', turnReview: true, options,
+        description: files.length + ' 个文件 · 操作累计 ' + changeStats(files)});
+    };
+    const options: Choice[] = files.map((file, index) => {
+      const lines = previews.get(file.path) ?? [];
+      const label = oneLine(file.path);
+      const openFile = () => void openProjectFile(chat.options.cwd, file.path)
+        .catch(() => showFeedback('无法打开 ' + label, 'warning'));
+      return {
+        label, detail: changeStats([file]), openFile,
+        preview: [label, ...lines],
+        action: () => {
+          setCodeOffset(0);
+          setSelection(0);
+          setMenu({id: ++serial.current, kind: 'code', description: label + ' · Esc 返回本轮变更',
+            back: () => showList(index), options: diffChoices(lines)});
+        },
+      };
+    });
+    options.push({label: '工作区 Diff', detail: '/diff', action: () => runBuiltin('/diff', '')});
+    showList(0);
+  }
+
   function toggleTool(id: string) {
+    const index = content.findIndex(line => line.tool === id);
+    const target = content[index];
+    if (target?.turnFiles) return reviewTurn(target);
     const next = new Set(expanded);
-    if (!next.delete(id)) {
+    if (next.delete(id)) {
+      if (target?.children && id.startsWith('steps:')) {
+        for (const child of target.children) next.delete(child);
+      }
+    } else {
       next.add(id);
-      const row = content.findIndex(line => line.tool === id);
-      if (row >= 0) {
-        const desired = row - Math.max(0, layout.chatRows - 6);
+      if (index >= 0) {
+        const desired = index - Math.max(0, layout.chatRows - 6);
         if (desired > top) setOffset(normalizeOffset(desired, bottom));
       }
     }
@@ -2580,6 +2657,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (panel) {
       if (key.escape || (key.ctrl && input === 'c')) {
         closeMenu();
+      } else if (menu?.turnReview && !extension && !key.ctrl && !key.meta && input.toLowerCase() === 'o') {
+        panel.options?.[safeSelection]?.openFile?.();
       } else if (panel.codeOffset !== undefined && modal && (key.leftArrow || key.rightArrow)) {
         setCodeOffset(old => clamp(old + (key.leftArrow ? -8 : 8), 0, Math.max(0, longestCodeWidth - modal.bodyWidth)));
       } else if (panel.field && modal) {
@@ -3124,6 +3203,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     onLatest: () => setOffset(undefined),
     onSearchSessions: () => openMenu('sessions'),
     onChangelog: () => openMenu('changelog'),
+    onWorktree: () => openMenu('worktreeAdd'),
     onQuit: () => exit(),
     onToggleSidebar: () => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'),
     onProject: () => void pickWorkspace(),
@@ -3173,6 +3253,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     onLatest: () => callbacksRef.current.onLatest(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
     onChangelog: () => callbacksRef.current.onChangelog(),
+    onWorktree: () => callbacksRef.current.onWorktree(),
     onQuit: () => callbacksRef.current.onQuit(),
     onToggleSidebar: () => callbacksRef.current.onToggleSidebar(),
     onProject: () => callbacksRef.current.onProject(),
@@ -3221,6 +3302,14 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
 
+  const guide = showLatest ? ['Ctrl+End 回到最新', 'Ctrl+End']
+    : focus === 'tools' ? ['↑↓ 选择 · Enter 查看 · Esc 返回', 'Enter 查看 · Esc 返回']
+    : activeSubagentRun && !value.text && focus === 'draft' ? ['Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A 子代理']
+    : !items.length ? ['Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R 历史 · F1 帮助']
+    : ready && items.some(i => i.kind === 'tool' || i.kind === 'thinking') ? ['Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O 展开或收起']
+    : ['Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Ctrl+K 命令 · F1 帮助'];
+  const idleHints = ready && (!value.text || focus === 'tools') && !modal ? guide : undefined;
+
   function retry(turn: number) {
     if (!guardReady('重试')) return;
     showOptions('retry', [
@@ -3248,10 +3337,10 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const item = items[row.anchor ?? -1];
         if (item?.kind !== 'user') return;
         const options: Choice[] = [
-          {label: 'copy', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
+          {label: '复制', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
         ];
-        if (ready && !item.localOnly) options.unshift({label: 'edit', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
-        if (!item.localOnly && item.failed) options.unshift({label: 'retry', action: () => retry(turn)});
+        if (ready && !item.localOnly) options.unshift({label: '编辑', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
+        if (!item.localOnly && item.failed) options.unshift({label: '重试', action: () => retry(turn)});
         if (!item.localOnly && item.text.includes('[图片]') && item.id !== 'pending-prompt') {
           options.push({label: '预览图片', action: () => {
             const reqId = ++serial.current;
@@ -3290,17 +3379,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       if (row.supervisor && !row.supervisor.resolved) {
         return openSupervisorDecision(row.supervisor.requestId, row.supervisor.agent);
       }
-      if (row.turnFiles?.length) {
-        const options: Choice[] = [
-          {label: '查看完整工作区 Diff', detail: '/diff', action: () => runBuiltin('/diff', '')},
-          ...row.turnFiles.map(file => ({
-            label: file.path,
-            detail: [file.added ? `+${file.added}` : '', file.removed ? `-${file.removed}` : ''].filter(Boolean).join(' '),
-            action: () => void openProjectFile(chat.options.cwd, file.path).catch(() => showFeedback('无法打开 ' + file.path, 'warning')),
-          })),
-        ];
-        return showOptions('actions', options, `本轮修改 ${row.turnFiles.length} 个文件`);
-      }
+      if (row.turnFiles?.length) return reviewTurn(row);
       if (row.subagentAgentId && row.subagentRunId) {
         const run = subagentRuns.find(r => r.id === row.subagentRunId);
         const agent = run?.agents.find(a => a.id === row.subagentAgentId);
@@ -3350,6 +3429,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             focusedTool={focusedTool} ready={ready} theme={palette}
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
             onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
+            project={project + (state.branch ? ' · ' + state.branch.name : '')} recent={recent}
+            onWorktree={state.branch && ready ? ui.onWorktree : undefined} onSelect={ui.onSelectSession}
             onChangelog={ui.onChangelog} onQuit={ui.onQuit}/>
           {layout.dockHeight > 0 && (
             hideDock
@@ -3383,7 +3464,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             matchCount={matches.length} matchIndex={matchIndex}
             toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={state.activity}
             startedAt={state.turnStartedAt} streamChars={liveStreamChars} showRate={!hasRunningTool} animating={animating}
-            statusText={statusText} statusTone={statusTone}
+            statusText={statusText} idleHints={idleHints} statusTone={statusTone}
             subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} scrollPercent={scrollPercent} showStop={showStop} theme={palette}
             onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onSubagents={ui.onSubagents} onQueue={ui.onQueue}
             onLatest={ui.onLatest} onStop={ui.onStop}/>
@@ -3391,11 +3472,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
             : <Composer layout={layout} value={value.text} view={editor}
               model={model} thinking={thinking}
-              busy={busy} ready={ready} offline={offline} focused={focus === 'draft' && !panel} planMode={planMode} theme={palette}
+              busy={busy} canGuide={state.canGuide} stopping={state.phase === 'stopping'} ready={ready}
+              offline={offline} focused={focus === 'draft' && !panel} planMode={planMode} theme={palette}
               onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
               filenames={filenames} onManage={ui.onManage}/>}
           <Row width={w}/>
-          <FooterBar width={w} sidebarOpen={Boolean(layout.sidebarWidth)} cwd={chat.options.cwd}
+          <FooterBar mode={uiSettings.statusLine} cost={state.stats?.cost} width={w} sidebarOpen={Boolean(layout.sidebarWidth)} cwd={chat.options.cwd}
             branch={state.branch} git={state.git} ctxGauge={ctxGauge} hasWorkspace={Boolean(workspace)}
             theme={palette} onToggleSidebar={ui.onToggleSidebar} onBranch={ui.onBranch}
             onProject={ui.onProject} onContext={ui.onContext} onActions={ui.onActions}/>

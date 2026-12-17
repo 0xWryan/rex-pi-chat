@@ -11,13 +11,15 @@ import {Spinner} from './spinner.js';
 import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, tokenizePromptLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
 import {
-  formatAgentUsage, formatRunSummary, indexSubagents, isMultiAgentRun, isSubagentTool, runCounts,
+  formatAgentUsage, formatRunSummary, indexSubagents, isMultiAgentRun, runCounts,
   type AsyncStatusSnapshot, type SubagentAgent, type SubagentRun,
 } from './subagents.js';
 import {
   toolArguments, type Item, type ModelState, type ReplyDetails, type SupervisorRequestItem, type ThinkingItem, type ToolItem,
 } from './transcript.js';
 
+import {changeStats, createDiffClassifier, recordedPatch, turnFileChanges, type TurnFileChange} from './turn-changes.js';
+export {turnFileChanges, type TurnFileChange} from './turn-changes.js';
 export {color};
 
 export type Layout = {
@@ -117,11 +119,11 @@ export const Toast = memo(function Toast({feedback, width, onQuote}: {
   </Box>;
 });
 
-export type TurnFileChange = {path: string; added: number; removed: number};
+
 
 export type ChatRow = RenderedRow & {
   bubble?: {textWidth: number; turn: number; edge?: 'top' | 'bottom'; first?: boolean; time?: string};
-  status?: {text: string; tone: string};
+  status?: {text: string; tone: string; delta?: boolean};
   copy?: string;
   reply?: ReplyDetails;
   errorAction?: boolean;
@@ -221,15 +223,13 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, spinner:
   }
   const lines = item.text.split('\n');
   const rows: ChatRow[] = [{
-    text: '思考 · ' + lines.length + ' 行',
+    text: item.streaming ? '正在思考…' : '已思考' + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
     tone: item.streaming ? color.secondary : color.muted,
     italic: false,
     marker: item.streaming ? spinner : (open ? '▾' : '▸'),
     markerTone: color.muted,
     spinMarker: Boolean(item.streaming),
-    status: item.streaming
-      ? {text: '思考中', tone: color.secondary}
-      : {text: open ? '收起' : '展开', tone: color.faint},
+    status: open ? {text: lines.length + ' 行', tone: color.faint} : undefined,
     tool: item.id,
     continued: false,
     anchor,
@@ -292,8 +292,9 @@ function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['statu
 function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overflowLabel: string, anchor: number) {
   const allLines = diffText.split('\n');
   const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
+  const classify = createDiffClassifier();
   for (const rawLine of shown) {
-    const rendered = renderDiffLines(rawLine, width);
+    const rendered = renderDiffLines(rawLine, width, undefined, classify);
     rendered.forEach((line, idx) => rows.push({...line, continued: idx > 0, anchor}));
   }
   if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
@@ -354,25 +355,34 @@ function toolRows(
   if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
     return cached.rows;
   }
-  const {summary, detail, diff} = toolArguments(item.args);
+  const {summary, detail, diff: fallback} = toolArguments(item.args);
+  const patch = recordedPatch(item);
+  const diff = open && patch && !patch.writes && !patch.unknown
+    ? patch.lines.slice(patch.lines[0] === '@@ 编辑片段 @@' ? 1 : 0).join('\n')
+    : fallback;
   const writePreview = !diff ? extractWritePreview(item) : undefined;
   const label = TOOL_LABELS[item.name] ?? (oneLine(item.name) || '工具');
-  const title = summary
-    ? `${label}  ${ansi.fgText}${summary}${ansi.fgReset}`
-    : label;
-  const status = toolStatus(item, spinner);
+  const running = item.status === 'running' || item.status === 'waiting';
+  const failed = item.status === 'failed';
+  const verb = running ? '正在' + (item.name === 'bash' ? '运行' : label) : label;
+  const title = verb + (summary ? (running ? ' ' : '  ') + redactError(oneLine(summary)) : '');
+  const local = /^(local-bash-|shell-)/.test(item.id);
+  const status = patch ? {text: clip(changeStats([patch]), Math.max(7, width - 20)), tone: color.muted, delta: true}
+    : running && !local ? undefined : toolStatus(item, spinner);
   const rows: ChatRow[] = [{
     text: title,
-    tone: color.muted,
-    marker: open ? '▾' : '▸',
-    markerTone: color.muted,
-    status,
-    running: item.status === 'running' || item.status === 'waiting',
-    spinStatus: item.status === 'running',
+    tone: failed ? color.error : running ? color.secondary : color.muted,
+    marker: running && !local ? spinner : open ? '▾' : '▸',
+    markerTone: failed ? color.error : running ? color.accent : color.muted,
+    status, running, spinMarker: running && !local,
+    spinStatus: local && item.status === 'running',
     tool: item.id,
     continued: false,
     anchor,
   }];
+  if (!open && failed && item.output.trim()) {
+    rows.push({text: redactError(oneLine(item.output)), marker: '│', tone: color.error, anchor, continued: false});
+  }
   if (!open && item.name === 'bash' && item.status === 'running') {
     for (const tailLine of bashTailLines(item.output, 2)) {
       rows.push({
@@ -428,9 +438,9 @@ function toolRows(
         rows.push({
           text: prefix + highlighted,
           tone: color.text,
-          surface: color.diffAddBg,
-          marker: '+',
-          markerTone: color.success,
+          surface: color.tool,
+          marker: '│',
+          markerTone: color.border,
           continued: false,
           anchor,
         });
@@ -478,8 +488,8 @@ function toolRows(
       rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
     }
     const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
-      && widthOf(title) <= width - 7 - widthOf(status.text);
-    if (detail && !diff && !writePreview && !argumentsVisible) {
+      && widthOf(title) <= width - 7 - widthOf(status?.text ?? '');
+    if (detail && !writePreview && (patch?.unknown || (!diff && !argumentsVisible))) {
       rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const rawLine of detail.split('\n')) {
         const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
@@ -694,57 +704,15 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
   return rows;
 }
 
-export function turnFileChanges(items: readonly Item[], assistantIndex: number): TurnFileChange[] {
-  const byPath = new Map<string, {added: number; removed: number}>();
-  for (let j = assistantIndex - 1; j >= 0; j--) {
-    const entry = items[j]!;
-    if (entry.kind === 'user') break;
-    if (entry.kind !== 'tool' || entry.status !== 'done') continue;
-    if (entry.name !== 'edit' && entry.name !== 'write') continue;
-    if (!entry.args || typeof entry.args !== 'object') continue;
-    const args = entry.args as {path?: unknown; file_path?: unknown; oldText?: unknown; old_string?: unknown; newText?: unknown; new_string?: unknown; content?: unknown};
-    const filePath = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
-    if (!filePath) continue;
-    let added = 0;
-    let removed = 0;
-    if (entry.name === 'edit') {
-      const oldStr = typeof args.oldText === 'string' ? args.oldText : typeof args.old_string === 'string' ? args.old_string : '';
-      const newStr = typeof args.newText === 'string' ? args.newText : typeof args.new_string === 'string' ? args.new_string : '';
-      const oldLines = oldStr ? oldStr.split('\n') : [];
-      const newLines = newStr ? newStr.split('\n') : [];
-      let prefix = 0;
-      const minLen = Math.min(oldLines.length, newLines.length);
-      while (prefix < minLen && oldLines[prefix] === newLines[prefix]) prefix++;
-      let suffix = 0;
-      while (suffix < minLen - prefix && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]) suffix++;
-      removed = oldLines.length - prefix - suffix;
-      added = newLines.length - prefix - suffix;
-    } else if (typeof args.content === 'string') {
-      added = args.content ? args.content.split('\n').length : 0;
-    }
-    const prev = byPath.get(filePath) ?? {added: 0, removed: 0};
-    byPath.set(filePath, {added: prev.added + added, removed: prev.removed + removed});
-  }
-  return [...byPath.entries()].map(([path, counts]) => ({path, ...counts}));
-}
-
-function turnChangesRow(changes: TurnFileChange[], anchor: number): ChatRow {
-  const summary = changes.slice(0, 3).map(c => {
-    const shortName = c.path.split('/').pop() || c.path;
-    const delta = [c.added ? `+${c.added}` : '', c.removed ? `-${c.removed}` : ''].filter(Boolean).join(' ');
-    return delta ? `${shortName} (${delta})` : shortName;
-  }).join(' · ');
-  const more = changes.length > 3 ? ` +${changes.length - 3}` : '';
+function turnChangesRow(changes: TurnFileChange[], anchor: number, id: string, width: number): ChatRow {
+  const stats = changeStats(changes);
+  const text = (width < 32 ? '本轮 ' : '本轮变更 ') + changes.length + ' 个文件';
+  const room = width - widthOf(text) - 7;
+  const detail = [stats + '  查看变更', stats, '查看'].find(label => widthOf(label) <= room);
   return {
-    text: `变更 ${changes.length} 个文件 · ${summary}${more}`,
-    tone: color.secondary,
-    marker: '◈',
-    markerTone: color.success,
-    status: {text: '查看 diff', tone: color.muted},
-    turnFiles: changes,
-    skipSelection: true,
-    continued: false,
-    anchor,
+    text, tone: color.secondary, marker: '▸', markerTone: color.muted,
+    status: detail ? {text: detail, tone: color.muted, delta: true} : undefined,
+    turnFiles: changes, tool: 'changes:' + id, skipSelection: true, continued: false, anchor,
   };
 }
 
@@ -829,57 +797,29 @@ function isStep(item?: Item): item is Step {
   return item?.kind === 'thinking' || (item?.kind === 'tool' && !/^(local-bash-|shell-)/.test(item.id));
 }
 
-function summarizeTools(tools: ToolItem[]): string {
-  const read = new Set<string>(), changed = new Set<string>();
-  let commands = 0, searches = 0, subagents = 0, other = 0;
-  for (const tool of tools) {
-    if (tool.parentId) continue;
-    const args = tool.args as {path?: string; file_path?: string} | undefined;
-    const key = args?.path || args?.file_path || tool.id;
-    switch (tool.name) {
-      case 'read': read.add(key); break;
-      case 'edit': case 'write': changed.add(key); break;
-      case 'bash': commands++; break;
-      case 'ls': case 'find': case 'grep': searches++; break;
-      default:
-        if (isSubagentTool(tool)) subagents++;
-        else other++;
-    }
-  }
-  return [
-    subagents && '运行 ' + subagents + ' 个子代理',
-    read.size && '读取 ' + read.size + ' 个文件',
-    searches && '检索 ' + searches + ' 次',
-    changed.size && '修改 ' + changed.size + ' 个文件',
-    commands && '执行 ' + commands + ' 条命令',
-    other && '完成 ' + other + ' 项操作',
-  ].filter(Boolean).join('，');
+function isExploration(item?: Item): item is ToolItem {
+  return item?.kind === 'tool' && !item.parentId && item.status === 'done'
+    && ['read', 'ls', 'find', 'grep'].includes(item.name);
 }
 
-function stepSummary(steps: Step[], id: string, open: boolean, spinner: string): ChatRow {
-  const tools = steps.filter((step): step is ToolItem => step.kind === 'tool' && !step.parentId);
-  const failed = tools.filter(t => t.status === 'failed');
-  const activeList = tools.filter(t => t.status === 'running' || t.status === 'waiting');
-  const active = activeList[0];
-  const thinking = steps.some(s => s.kind === 'thinking' && s.streaming);
-  const interrupted = tools.some(t => t.status === 'stopped' || t.status === 'incomplete');
-  const running = Boolean(active || thinking);
-  const label = active ? TOOL_LABELS[active.name] ?? oneLine(active.name) : '';
-  const target = active && toolArguments(active.args).summary;
-  const activeText = activeList.length > 1
-    ? `正在并行执行 ${activeList.length} 项操作…`
-    : active ? '正在' + (label === '命令' ? '执行' : label) + (target ? ' ' + redactError(target) : '…') : '';
-  const text = failed.length ? failed.length + ' 项操作失败 · ' + redactError(oneLine(failed[0]!.output || failed[0]!.name))
-    : activeText
-    || (thinking ? '正在思考…'
-      : interrupted ? '操作未完成'
-      : tools.length ? summarizeTools(tools) : '已思考');
-  const tone = failed.length ? color.error : interrupted ? color.warning : color.muted;
-  return {
-    text,
-    marker: running ? spinner : open ? '▾' : '▸', tone, markerTone: tone,
-    tool: id, running, spinMarker: running, children: steps.map(s => s.id), continued: false,
-  };
+function explorationSummary(tools: ToolItem[], width: number): string {
+  const read = new Set<string>();
+  let searches = 0;
+  for (const tool of tools) {
+    if (tool.name !== 'read') { searches++; continue; }
+    const args = tool.args as {path?: string; file_path?: string} | undefined;
+    read.add(args?.path || args?.file_path || tool.id);
+  }
+  const full = [read.size && '读取 ' + read.size + ' 个文件', searches && '检索 ' + searches + ' 次'].filter(Boolean).join('，');
+  return widthOf(full) <= width - 3 ? full
+    : [read.size && '读取 ' + read.size, searches && '检索 ' + searches].filter(Boolean).join(' · ');
+}
+
+function commandKey(item: ToolItem): string | undefined {
+  if (item.name !== 'bash' || item.parentId || !isStep(item)) return;
+  const args = item.args as {command?: unknown; cwd?: unknown} | undefined;
+  if (typeof args?.command !== 'string' || !args.command.trim()) return;
+  return JSON.stringify([args.cwd, args.command.trim()]);
 }
 
 function modelChanges(items: Item[], width: number, model?: ActiveModel, modelNames?: ModelNames) {
@@ -981,6 +921,23 @@ export function createChatLayout() {
       cache = undefined;
       return chatRows(items, width, expanded, focused, model, 0, forkOrigin, modelNames, asyncSubagents);
     }
+    // A successful command in the live step group can change a failed row before an
+    // intervening assistant message. Keep both in the same layout pass.
+    const completed = new Set<string>();
+    for (let j = anchor; j < items.length; j++) {
+      const item = items[j]!;
+      const key = item.kind === 'tool' && item.status === 'done' && commandKey(item);
+      if (key) completed.add(key);
+    }
+    if (completed.size) {
+      for (let j = anchor - 1; j >= 0; j--) {
+        const item = items[j]!;
+        if (item.kind === 'user') break;
+        const key = item.kind === 'tool' && item.status === 'failed' && commandKey(item);
+        if (key && completed.has(key)) anchor = j;
+      }
+      while (anchor > 0 && isStep(items[anchor - 1])) anchor--;
+    }
     const forkIndex = forkInsertIndex(items, forkOrigin);
     const prefixFork = forkIndex !== undefined && forkIndex <= anchor ? forkOrigin : undefined;
     const liveFork = forkIndex !== undefined && forkIndex > anchor ? forkOrigin : undefined;
@@ -1027,8 +984,8 @@ function chatRowsAt(
 ): ChatRow[] {
   const rows: ChatRow[] = [];
   const spinner = SPINNER_FRAMES[spinnerIndex % SPINNER_FRAMES.length]!;
-  let endOfGroup = 0;
   let turn = -1;
+  const failedCommands = new Map<string, number[]>();
   const changes = modelChanges(items, width, model, modelNames);
   const forkIndex = forkInsertIndex(items, forkOrigin);
   const subagents = indexSubagents(items, asyncSubagents);
@@ -1070,37 +1027,27 @@ function chatRowsAt(
       }
       continue;
     }
-    if (i >= endOfGroup && isPlainStep(item)) {
-      endOfGroup = i + 1;
-      while (endOfGroup < items.length && (isPlainStep(items[endOfGroup]) || (items[endOfGroup]?.kind === 'tool' && subagents.nestedToolIds.has(items[endOfGroup]!.id)))) {
-        endOfGroup++;
-      }
-      const steps = items.slice(i, endOfGroup).filter(isPlainStep);
+    if (isExploration(item) && i + 1 !== forkIndex && isExploration(items[i + 1])) {
+      let end = i + 1;
+      while (end !== forkIndex && isExploration(items[end])) end++;
+      const tools = items.slice(i, end) as ToolItem[];
       const id = 'steps:' + item.id;
       const open = expanded.has(id);
-      rows.push({...stepSummary(steps, id, open, spinner), anchor, surface: focused === id ? color.selected : undefined});
-      if (!open) {
-        const runningBash = steps.find((s): s is ToolItem => s.kind === 'tool' && s.name === 'bash' && s.status === 'running' && Boolean(s.output.trim()));
-        if (runningBash) {
-          for (const tailLine of bashTailLines(runningBash.output, 2)) {
-            rows.push({
-              text: tailLine,
-              tone: color.faint,
-              marker: '│',
-              markerTone: color.border,
-              skipSelection: true,
-              continued: false,
-              anchor,
-            });
-          }
-        }
-        i = endOfGroup - 1;
-        rows.push(BLANK_ROW);
-        continue;
+      pushCached([{text: explorationSummary(tools, width), marker: open ? '▾' : '▸', tone: color.muted,
+        markerTone: color.muted, tool: id, children: tools.map(tool => tool.id), anchor, continued: false}]);
+      if (open) {
+        tools.forEach((tool, index) => {
+          const [header, ...body] = toolRows(tool, width, expanded.has(tool.id), spinner, anchor + index);
+          if (header) pushCached([{...header, text: (index === tools.length - 1 ? '└─ ' : '├─ ') + header.text}, ...body]);
+        });
       }
+      i = end - 1;
+      if (!isPlainStep(items[end])) rows.push(BLANK_ROW);
+      continue;
     }
     switch (item.kind) {
       case 'user':
+        failedCommands.clear();
         if (!item.localOnly) turn++;
         pushCached(userRows(item, width, anchor, item.localOnly ? -1 : turn));
         break;
@@ -1113,14 +1060,28 @@ function chatRowsAt(
           const changedFiles = turnFileChanges(items, i);
           if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
           if (changedFiles.length > 0) {
-            rows.push(turnChangesRow(changedFiles, anchor));
+            pushCached([turnChangesRow(changedFiles, anchor, item.id, width)]);
           }
           rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model, modelNames));
         }
         break;
-      case 'tool':
+      case 'tool': {
+        const key = commandKey(item);
+        if (key) {
+          if (item.status === 'failed' && !expanded.has(item.id)) {
+            failedCommands.set(key, [...(failedCommands.get(key) ?? []), rows.length]);
+          } else if (item.status === 'done' && failedCommands.has(key)) {
+            for (const index of failedCommands.get(key)!) {
+              const failed = rows[index]!;
+              rows[index] = {...failed, tone: color.muted, markerTone: color.muted, status: {text: '重试成功', tone: color.muted}};
+              if (rows[index + 1]?.anchor === failed.anchor) rows[index + 1] = {...rows[index + 1]!, tone: color.faint};
+            }
+            failedCommands.delete(key);
+          }
+        }
         pushCached(toolRows(item, width, expanded.has(item.id), spinner, anchor, subagents.childrenByParent.get(item.id)));
         break;
+      }
       case 'error':
         pushCached(errorRows(item, width, expanded.has(item.id), anchor));
         break;
@@ -1140,7 +1101,7 @@ function chatRowsAt(
         });
         break;
     }
-    if (i + 1 < endOfGroup) continue;
+    if (isPlainStep(item) && isPlainStep(items[i + 1])) continue;
     const last = rows.at(-1);
     if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push(BLANK_ROW);
   }
@@ -1220,7 +1181,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       <Text color={border}>{lang ? '╭─ ' : '╭'}</Text>
       {lang && <Text color={color.muted}>{lang}</Text>}
       <Text color={border}>{(lang ? ' ' : '') + '─'.repeat(fill) + ' '}</Text>
-      {showView && <Action label="view" padding={0} tone={color.muted} onPress={onInfo} ariaLabel="查看完整代码"/>}
+      {showView && <Action label="查看" padding={0} tone={color.muted} onPress={onInfo} ariaLabel="查看完整代码"/>}
       <HitBox width={showView ? 5 : 3} height={1} paddingLeft={showView ? 2 : 0} paddingRight={1}
         onPress={onCopy} aria-role="button" aria-label="复制代码">
         <Icon name="copy" done={done === 'copy'}/>
@@ -1269,7 +1230,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       {row.forkTurn !== undefined && <HitBox width={4} height={1} aria-role="button" aria-label="从此回复分叉会话" onPress={onFork}>
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
-      <Text color={color.muted} wrap="truncate-end">{row.text}</Text>
+      <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
     </Row>;
   }
   // Plain text and spacers need neither a pointer target nor a status column.
@@ -1287,7 +1248,8 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     <Between left={highlighted ?? <Cut text={row.text} width={Math.max(1, width - prefix - suffix)} tone={row.tone} bold={row.bold} italic={row.italic}/>}
       right={row.status && (row.spinStatus
         ? <Spinner tone={row.status.tone} prefix="  " suffix=" 运行中  "/>
-        : <Text color={row.status.tone}>  {row.status.text}  </Text>)}/>
+        : <Text color={row.status.tone}>  {row.status.delta ? row.status.text.split(/([+-]\d+)/).map((part, i) =>
+          <Text key={i} color={part.startsWith('+') ? color.success : part.startsWith('-') ? color.error : row.status?.tone}>{part}</Text>) : row.status.text}  </Text>)}/>
   </HitBox>;
 });
 

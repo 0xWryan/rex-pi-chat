@@ -788,6 +788,7 @@ test('Codex CLI runner streams JSONL events, writes trace, parses direct flags, 
     rawCommand: '/codex SLOW_CODEX',
     executable: fakeCodex,
   });
+  assert.equal(chat.snapshot().canGuide, false);
   await new Promise(r => setTimeout(r, 120));
   await chat.stop();
   const stoppedRes = await slowPromise;
