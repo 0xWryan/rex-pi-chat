@@ -64,28 +64,58 @@ const SLASH_COMMENT_LANGS = new Set([
 
 const REGEX_LITERAL_LANGS = new Set(['', 'js', 'javascript', 'ts', 'typescript', 'tsx', 'jsx', 'mjs', 'cjs']);
 
-const tokenRegexCache = new Map<string, RegExp>();
+const NON_ASCII = /[^\x00-\x7f]/;
+const REGEX_BEFORE_CODES = new Set([...'=,:(!&|?{};[]'].map(c => c.charCodeAt(0)));
+const REGEX_FLAGS_CODES = new Set([...'dgimsuvy'].map(c => c.charCodeAt(0)));
 
-function tokenRegexFor(allowSlash: boolean, allowHash: boolean, allowDash: boolean, allowRegex: boolean): RegExp {
-  const key = `${Number(allowSlash)}${Number(allowHash)}${Number(allowDash)}${Number(allowRegex)}`;
-  const cached = tokenRegexCache.get(key);
-  if (cached) return cached;
-  const parts: string[] = [];
-  if (allowSlash) parts.push('\\/\\/[^\\n]*');
-  if (allowHash) parts.push('#[^\\n]*');
-  if (allowDash) parts.push('--[^\\n]*');
-  parts.push('"(?:\\\\.|[^"\\\\])*"', "'(?:\\\\.|[^'\\\\])*'", '`(?:\\\\.|[^`\\\\])*`');
-  if (allowRegex) {
-    parts.push('(?<=(?:^|[=,:(!&|?{};[\\]]|\\breturn|\\bcase)\\s*)\\/(?![/*])(?:\\\\.|\\[(?:\\\\.|[^\\]\\\\\\n])*\\]|[^/\\\\\\n])+\\/[dgimsuvy]*');
+function isIdentStart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95; // A-Z a-z _
+}
+
+function isIdentPart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function scanRegexLiteralEnd(line: string, start: number): number {
+  const len = line.length;
+  let i = start + 1;
+  if (i >= len) return -1;
+  const first = line.charCodeAt(i);
+  if (first === 47 || first === 42 || first === 10) return -1; // '/' or '*' or '\n'
+  let inClass = false;
+  while (i < len) {
+    const c = line.charCodeAt(i);
+    if (c === 10) return -1;
+    if (c === 92) { // '\'
+      i += 2;
+      continue;
+    }
+    if (c === 91) { // '['
+      inClass = true;
+      i++;
+      continue;
+    }
+    if (c === 93) { // ']'
+      inClass = false;
+      i++;
+      continue;
+    }
+    if (c === 47 && !inClass) { // closing '/'
+      i++;
+      while (i < len && REGEX_FLAGS_CODES.has(line.charCodeAt(i))) i++;
+      return i;
+    }
+    i++;
   }
-  parts.push('\\b\\d+(?:\\.\\d+)?\\b', '\\b[A-Z][A-Za-z0-9_]*\\b', '\\b[a-zA-Z_][A-Za-z0-9_]*\\b');
-  const regex = new RegExp(parts.join('|'), 'g');
-  tokenRegexCache.set(key, regex);
-  return regex;
+  return -1;
 }
 
 export function highlightCodeLine(line: string, lang = ''): string {
-  if (!line || !line.trim()) return line;
+  const len = line.length;
+  if (len === 0) return line;
+  let firstNonWs = 0;
+  while (firstNonWs < len && (line.charCodeAt(firstNonWs) === 32 || line.charCodeAt(firstNonWs) === 9)) firstNonWs++;
+  if (firstNonWs === len) return line;
   const lower = lang.toLowerCase();
   if (lower === 'diff' || lower === 'patch') {
     if (line.startsWith('+') && !line.startsWith('+++')) return ansi.fgSuccess + line + ansi.fgReset;
@@ -94,26 +124,126 @@ export function highlightCodeLine(line: string, lang = ''): string {
     return line;
   }
   if (lower === 'text' || lower === 'txt' || lower === 'plain') return line;
+
   const allowHash = HASH_COMMENT_LANGS.has(lower);
   const allowDash = DASH_COMMENT_LANGS.has(lower);
   const allowSlash = SLASH_COMMENT_LANGS.has(lower) || (!allowHash && !allowDash);
   const allowRegex = REGEX_LITERAL_LANGS.has(lower);
-  const regex = tokenRegexFor(allowSlash, allowHash, allowDash, allowRegex);
-  return line.replace(regex, token => {
-    const c0 = token.charCodeAt(0);
-    if (c0 === 47) { // '/'
-      if (allowSlash && token.charCodeAt(1) === 47) return ansi.fgComment + token + ansi.fgReset;
-      if (allowRegex) return ansi.fgString + token + ansi.fgReset;
-      return token;
+
+  const fgComment = ansi.fgComment;
+  const fgString = ansi.fgString;
+  const fgNumber = ansi.fgNumber;
+  const fgKeyword = ansi.fgKeyword;
+  const fgType = ansi.fgType;
+  const fgReset = ansi.fgReset;
+
+  let out = '';
+  let plainStart = 0;
+  let i = firstNonWs;
+  let canStartRegex = true;
+
+  const emitStyled = (start: number, end: number, colorSeq: string) => {
+    if (start > plainStart) out += line.slice(plainStart, start);
+    out += colorSeq + line.slice(start, end) + fgReset;
+    plainStart = end;
+  };
+
+  while (i < len) {
+    const c = line.charCodeAt(i);
+    // Whitespace preserves canStartRegex
+    if (c === 32 || c === 9) {
+      i++;
+      continue;
     }
-    if (c0 === 35 && allowHash) return ansi.fgComment + token + ansi.fgReset; // '#'
-    if (c0 === 45 && allowDash && token.charCodeAt(1) === 45) return ansi.fgComment + token + ansi.fgReset; // '--'
-    if (c0 === 34 || c0 === 39 || c0 === 96) return ansi.fgString + token + ansi.fgReset; // '"', '\'', '`'
-    if (c0 >= 48 && c0 <= 57) return ansi.fgNumber + token + ansi.fgReset; // '0'-'9'
-    if (KEYWORDS.has(token)) return ansi.fgKeyword + token + ansi.fgReset;
-    if (c0 >= 65 && c0 <= 90 && token.length > 1) return ansi.fgType + token + ansi.fgReset; // 'A'-'Z'
-    return token;
-  });
+    // Line comments: //, #, --
+    if (c === 47 && allowSlash && i + 1 < len && line.charCodeAt(i + 1) === 47) {
+      emitStyled(i, len, fgComment);
+      break;
+    }
+    if (c === 35 && allowHash) {
+      emitStyled(i, len, fgComment);
+      break;
+    }
+    if (c === 45 && allowDash && i + 1 < len && line.charCodeAt(i + 1) === 45) {
+      emitStyled(i, len, fgComment);
+      break;
+    }
+    // Regex literal
+    if (c === 47 && allowRegex && canStartRegex) {
+      const end = scanRegexLiteralEnd(line, i);
+      if (end > 0) {
+        emitStyled(i, end, fgString);
+        i = end;
+        canStartRegex = false;
+        continue;
+      }
+    }
+    // String literals: ", ', `
+    if (c === 34 || c === 39 || c === 96) {
+      let j = i + 1;
+      let closed = false;
+      while (j < len) {
+        const sc = line.charCodeAt(j);
+        if (sc === 92) { j += 2; continue; }
+        if (sc === c) { j++; closed = true; break; }
+        j++;
+      }
+      if (closed) {
+        emitStyled(i, j, fgString);
+        i = j;
+        canStartRegex = false;
+        continue;
+      }
+      i++;
+      canStartRegex = false;
+      continue;
+    }
+    // Numbers (word-boundary: not preceded by ident part)
+    if (c >= 48 && c <= 57 && (i === 0 || !isIdentPart(line.charCodeAt(i - 1)))) {
+      let j = i + 1;
+      while (j < len) {
+        const dc = line.charCodeAt(j);
+        if (dc >= 48 && dc <= 57) j++;
+        else break;
+      }
+      if (j + 1 < len && line.charCodeAt(j) === 46 && line.charCodeAt(j + 1) >= 48 && line.charCodeAt(j + 1) <= 57) {
+        j += 2;
+        while (j < len && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57) j++;
+      }
+      if (j >= len || !isIdentPart(line.charCodeAt(j))) {
+        emitStyled(i, j, fgNumber);
+      } else {
+        // Keep numeric-prefixed tokens like 0XFF intact and unstyled.
+        while (j < len && isIdentPart(line.charCodeAt(j))) j++;
+      }
+      i = j;
+      canStartRegex = false;
+      continue;
+    }
+    // Identifiers / Keywords / PascalCase types
+    if (isIdentStart(c) && (i === 0 || !isIdentPart(line.charCodeAt(i - 1)))) {
+      let j = i + 1;
+      while (j < len && isIdentPart(line.charCodeAt(j))) j++;
+      const word = line.slice(i, j);
+      if (KEYWORDS.has(word)) {
+        emitStyled(i, j, fgKeyword);
+        canStartRegex = word === 'return' || word === 'case';
+      } else if (c >= 65 && c <= 90 && j - i > 1) {
+        emitStyled(i, j, fgType);
+        canStartRegex = false;
+      } else {
+        canStartRegex = false;
+      }
+      i = j;
+      continue;
+    }
+    canStartRegex = REGEX_BEFORE_CODES.has(c);
+    i++;
+  }
+
+  if (plainStart === 0) return line;
+  if (plainStart < len) out += line.slice(plainStart);
+  return out;
 }
 
 const HTML_ENTITIES: Record<string, string> = {
@@ -322,11 +452,13 @@ type CodeLineCache = {
 };
 
 const codeLineCache = new Map<string, CodeLineCache>();
-const MAX_CODE_CACHE = 24;
+const MAX_CODE_CACHE = 128;
 
 function renderCodeLine(rawLine: string, rawLang: string, innerWidth: number): RenderedRow[] {
   const highlighted = highlightCodeLine(rawLine, rawLang);
-  const parts = widthOf(rawLine) <= innerWidth ? [highlighted.normalize()] : wrap(highlighted, innerWidth, true);
+  const parts = widthOf(rawLine) <= innerWidth
+    ? [NON_ASCII.test(highlighted) ? highlighted.normalize() : highlighted]
+    : wrap(highlighted, innerWidth, true);
   return parts.map((wrapped, index) => ({
     // Mark soft-wrapped continuations so they are not mistaken for new source lines.
     text: (index > 0 ? ansi.fgMuted + '↪' + ansi.fgReset + ' ' : '  ') + wrapped,

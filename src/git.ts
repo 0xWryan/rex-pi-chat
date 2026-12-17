@@ -317,29 +317,33 @@ async function readUntrackedPreview(cwd: string, relPath: string): Promise<{adde
 }
 
 export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
-  try {
-    const files: GitDiffFile[] = [];
-    for (const staged of [false, true]) {
-      const flags = staged ? ['--cached'] : [];
-      const diff = await git(cwd, [...SAFE_READ_FLAGS, 'diff', ...flags, '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000);
-      if (diff) files.push(...parseUnifiedDiffBlocks(diff, staged ? 'Staged' : 'Unstaged'));
-    }
-    const untrackedRaw = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000);
-    const untrackedList = untrackedRaw ? untrackedRaw.split('\n').filter(Boolean).slice(0, 50) : [];
-    const untrackedPreviews = await Promise.all(untrackedList.map(async relPath => {
+  const results = await Promise.allSettled([
+    git(cwd, [...SAFE_READ_FLAGS, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
+    git(cwd, [...SAFE_READ_FLAGS, 'diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
+    git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000),
+  ]);
+  // Outside a repository, diff --cached can report an option error before ls-files fails.
+  if (results.some(r => r.status === 'rejected' && /not a git repository/i.test(r.reason?.stderr ?? ''))) {
+    throw new Error('当前目录不是 Git 仓库');
+  }
+  const [unstagedDiff, stagedDiff, untrackedRaw] = results.map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+  const files: GitDiffFile[] = [];
+  if (unstagedDiff) files.push(...parseUnifiedDiffBlocks(unstagedDiff, 'Unstaged'));
+  if (stagedDiff) files.push(...parseUnifiedDiffBlocks(stagedDiff, 'Staged'));
+  const untrackedList = untrackedRaw ? untrackedRaw.split('\n').filter(Boolean).slice(0, 50) : [];
+  const CONCURRENCY = 8;
+  for (let i = 0; i < untrackedList.length; i += CONCURRENCY) {
+    const batch = untrackedList.slice(i, i + CONCURRENCY);
+    const previews = await Promise.all(batch.map(async relPath => {
       const {added, lines} = await readUntrackedPreview(cwd, relPath);
       return {path: relPath, section: 'Untracked' as const, added, deleted: 0, lines};
     }));
-    files.push(...untrackedPreviews);
-    return files;
-  } catch (error) {
-    const stderr = error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
-      ? error.stderr : '';
-    if (/not a git repository/i.test(stderr)) {
-      throw new Error('当前目录不是 Git 仓库');
-    }
-    throw error;
+    files.push(...previews);
   }
+  return files;
 }
 
 export type GitWorktree = {

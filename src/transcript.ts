@@ -523,7 +523,10 @@ export class Transcript {
     const status = details.status === 'done' || details.status === 'failed' || details.status === 'stopped'
       ? details.status
       : 'done';
-    const output = typeof details.output === 'string' ? details.output : '';
+    const preview = typeof details.output === 'string' ? details.output : '';
+    const orchestration = details.orchestration as {results?: Array<{output?: unknown}>} | undefined;
+    const full = orchestration?.results?.[0]?.output;
+    const output = typeof full === 'string' && full.startsWith(preview) ? full : preview;
     const errText = typeof details.error === 'string' ? details.error : '';
     this.tool(toolId || ('direct-worker-' + (++this.sequence)), {
       name: 'orchestrate_agents',

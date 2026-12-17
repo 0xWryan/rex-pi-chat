@@ -13,7 +13,7 @@ import type {Chat, Snapshot} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
 import {addWorktree, gitDiffFiles, gitLineStats, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
-import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from './inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
 import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
   TodoDock, todoDockHeight, Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
@@ -21,10 +21,10 @@ import {
 import {parseDirectWorkerArgs} from './orchestrator.js';
 import {buildHandoffPacket, callPeer, findPeer, listPeers, type PeerInfo, type PeerServer} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
-import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
+import {hasTarget, matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
 import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
-import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettings, type UiSettings} from './settings.js';
+import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
 import {changeStats, createDiffClassifier, turnPreviews} from './turn-changes.js';
 import {ActivityLine} from './spinner.js';
 import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
@@ -50,10 +50,42 @@ type RowAction = 'copy' | 'fork' | 'info' | 'press';
 type HighlightSlice = ReturnType<typeof lineSelection>;
 type OverlayRect = {x: number; y: number; width: number; height: number};
 
+const EMPTY_SUPERVISOR_MAP: ReadonlyMap<string, Extract<Item, {kind: 'supervisor'}>> = new Map();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+const GUIDE_LATEST = ['Ctrl+End 回到最新', 'Ctrl+End'] as const;
+const GUIDE_TOOLS = ['↑↓ 选择 · Enter 查看 · Esc 返回', 'Enter 查看 · Esc 返回'] as const;
+const GUIDE_SUBAGENTS = ['Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A 子代理'] as const;
+const GUIDE_EMPTY = ['Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R 历史 · F1 帮助'] as const;
+const GUIDE_EXPAND = ['Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O 展开或收起'] as const;
+const GUIDE_DEFAULT = ['Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Ctrl+K 命令 · F1 帮助'] as const;
+
+function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.done !== b.done || a.total !== b.total || a.items.length !== b.items.length) return false;
+  if (a.active?.text !== b.active?.text || a.active?.status !== b.active?.status) return false;
+  for (let i = 0; i < a.items.length; i++) {
+    if (a.items[i]!.text !== b.items[i]!.text || a.items[i]!.status !== b.items[i]!.status) return false;
+  }
+  return true;
+}
+
 function sameHighlight(a: HighlightSlice, b: HighlightSlice): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.before === b.before && a.selected === b.selected && a.after === b.after;
+}
+
+const rowLinkCache = new WeakMap<ChatRow, boolean>();
+
+function rowHasLink(row: ChatRow): boolean {
+  if (row.codeLine !== undefined || row.skipSelection || row.copy || row.bubble || !row.text) return false;
+  const cached = rowLinkCache.get(row);
+  if (cached !== undefined) return cached;
+  const linked = hasTarget(row.text);
+  rowLinkCache.set(row, linked);
+  return linked;
 }
 
 const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highlight, onAction, onModel}: {
@@ -62,8 +94,7 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
   onAction: (row: ChatRow, action: RowAction, x?: number) => void;
   onModel?: () => void;
 }) {
-  const linked = row.codeLine === undefined && /[./]/.test(row.text) && !row.skipSelection && !row.copy && !row.bubble;
-  const pressable = Boolean(row.tool || (row.supervisor && !row.supervisor.resolved) || row.turnFiles || linked);
+  const pressable = Boolean(row.tool || (row.supervisor && !row.supervisor.resolved) || row.turnFiles || rowHasLink(row));
   const handlePress = useCallback(({x}: Point) => onAction(row, 'press', x), [onAction, row]);
   const handleCopy = useCallback(() => onAction(row, 'copy'), [onAction, row]);
   const handleFork = useCallback(() => onAction(row, 'fork'), [onAction, row]);
@@ -111,7 +142,7 @@ const ChatViewport = memo(function ChatViewport({
   onQuit: () => void;
 }) {
   if (showWelcome) {
-    return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
+    return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows} theme={theme} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
   }
   const rows: ReactNode[] = [];
   for (let slot = 0; slot < visibleRows; slot++) {
@@ -141,6 +172,43 @@ const ChatViewport = memo(function ChatViewport({
       : <Row key={'slot:' + slot} width={width} padding={2}/>);
   }
   return <>{rows}</>;
+}, (prev, next) => {
+  if (
+    prev.width !== next.width
+    || prev.chatY !== next.chatY
+    || prev.chatRows !== next.chatRows
+    || prev.laneLeft !== next.laneLeft
+    || prev.top !== next.top
+    || prev.check !== next.check
+    || prev.selectionSpan !== next.selectionSpan
+    || prev.focusedTool !== next.focusedTool
+    || prev.ready !== next.ready
+    || prev.theme !== next.theme
+    || prev.showWelcome !== next.showWelcome
+    || prev.hasModal !== next.hasModal
+    || prev.overlayRect !== next.overlayRect
+    || prev.onAction !== next.onAction
+    || prev.onModel !== next.onModel
+  ) return false;
+  if (next.showWelcome) {
+    return prev.project === next.project
+      && prev.recent === next.recent
+      && prev.onSelect === next.onSelect
+      && prev.onWorktree === next.onWorktree
+      && prev.onResume === next.onResume
+      && prev.onChangelog === next.onChangelog
+      && prev.onQuit === next.onQuit;
+  }
+  if (prev.content === next.content && (!next.check || prev.items === next.items)) return true;
+  for (let slot = 0; slot < next.chatRows; slot++) {
+    const idx = next.top + slot;
+    const row = next.content[idx];
+    if (prev.content[idx] !== row) return false;
+    if (next.check && row && row.anchor !== undefined && prev.items[row.anchor]?.id !== next.items[row.anchor]?.id) {
+      return false;
+    }
+  }
+  return true;
 });
 
 function diffChoices(lines: string[]): Choice[] {
@@ -315,12 +383,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const lastEscapeAtRef = useRef(0);
   const quitArmedAtRef = useRef(0);
 
+  const uiSettingsRef = useRef(uiSettings);
+  uiSettingsRef.current = uiSettings;
   const updateUiSettings = useCallback((patch: Partial<UiSettings>) => {
-    setUiSettings(old => {
-      const next = {...old, ...patch};
-      writeUiSettings(next);
-      return next;
-    });
+    const next = {...uiSettingsRef.current, ...patch};
+    uiSettingsRef.current = next;
+    setUiSettings(next);
+    void writeUiSettingsAsync(next);
   }, []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarOffset, setSidebarOffset] = useState(0);
@@ -339,6 +408,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
   const [mentionPeers, setMentionPeers] = useState<PeerInfo[]>([]);
   const mentionFilesLoadedAt = useRef(0);
+  const mentionPeersLoadedAt = useRef(0);
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
   const [feedback, setFeedback] = useState<Feedback>();
@@ -385,15 +455,18 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   }, [latestMultiRun?.id, latestMultiRun?.status, subagentRuns.length, subagentPanelOpen, focus, uiSettings.autoOpenSubagents]);
 
   const pendingSupervisorByRun = useMemo(() => {
-    const map = new Map<string, Extract<Item, {kind: 'supervisor'}>>();
+    let map: Map<string, Extract<Item, {kind: 'supervisor'}>> | undefined;
     for (const item of items) {
       if (item.kind === 'supervisor' && !item.resolved && item.runId) {
-        map.set(item.runId, item);
+        (map ??= new Map()).set(item.runId, item);
       }
     }
-    return map;
+    return map ?? EMPTY_SUPERVISOR_MAP;
   }, [items]);
-  const pendingSupervisorRunIds = useMemo(() => new Set(pendingSupervisorByRun.keys()), [pendingSupervisorByRun]);
+  const pendingSupervisorRunIds = useMemo(
+    () => pendingSupervisorByRun.size ? new Set(pendingSupervisorByRun.keys()) : EMPTY_STRING_SET,
+    [pendingSupervisorByRun],
+  );
 
   const activeSubagentRunIndex = useMemo(() => {
     if (!subagentRuns.length) return -1;
@@ -411,15 +484,21 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const [layoutEditor] = useState(createEditorLayout);
   const fullEditor = useMemo(() => layoutEditor(value, draftWidth, 5), [layoutEditor, value, draftWidth]);
   const sessionId = state.state?.sessionId;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const firstQuestion = state.items.find(item => item.kind === 'user');
   const hasConversation = Boolean(firstQuestion);
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
   const files = useMemo(() => attachments.get(sessionId ?? '') ?? [], [attachments, sessionId]);
   useLayoutEffect(() => {
     if (!peerServer) return;
-    peerServer.isComposerBusy = () => Boolean(value.text || files.length || picking.current);
+    peerServer.isComposerBusy = () => Boolean(
+      currentValue.current.text
+      || (attachmentsRef.current.get(sessionIdRef.current ?? '')?.length ?? 0)
+      || picking.current,
+    );
     return () => { peerServer.isComposerBusy = undefined; };
-  }, [peerServer, value.text, files]);
+  }, [peerServer]);
   const filenames = useMemo(() => files.map(file => file.name), [files]);
   const aboveWidgets = state.widgets;
   const widgetDockRows = extensionWidgetsHeight(aboveWidgets);
@@ -427,7 +506,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     () => layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, 0),
     [columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0],
   );
-  const turnTodos = useMemo(() => extractTurnTodos(items), [items]);
+  const prevTodosRef = useRef<TodoSummary | undefined>(undefined);
+  const turnTodos = useMemo(() => {
+    const next = extractTurnTodos(items);
+    if (sameTodoSummary(prevTodosRef.current, next)) return prevTodosRef.current;
+    prevTodosRef.current = next;
+    return next;
+  }, [items]);
   const liveStreamChars = useMemo(() => busy ? streamOutputChars(items) : 0, [busy, items]);
   const hasRunningTool = useMemo(() => busy && items.some(item => item.kind === 'tool' && item.status === 'running'), [busy, items]);
   const rawTodoRows = todoDockHeight(turnTodos, todoExpanded);
@@ -733,9 +818,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   }, [mentionActive, mentionPeerOnly, chat.options.cwd, mentionFiles.length]);
   useEffect(() => {
     if (!mentionActive) return;
+    if (Date.now() - mentionPeersLoadedAt.current < 2_000) return;
     let active = true;
-    void listPeers({excludeId: peerServer?.id, verifySocket: true}).then(peers => {
-      if (active) setMentionPeers(peers);
+    void listPeers({excludeId: peerServer?.id, verifySocket: true, pingTimeoutMs: 500}).then(peers => {
+      if (active) {
+        mentionPeersLoadedAt.current = Date.now();
+        setMentionPeers(peers);
+      }
     }).catch(() => {
       if (active) setMentionPeers([]);
     });
@@ -975,17 +1064,28 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     [menu?.kind, items],
   );
 
-  let panel: ChoicePanel | undefined;
-  if (extension) {
-    panel = {
-      title: oneLine(extension.title) || 'Pi 扩展',
-      description: extension.method === 'confirm' ? oneLine(extension.message) : undefined,
-      options: extensionChoices(chat, extension),
-      field: extension.method === 'input' || extension.method === 'editor' ? field : undefined,
-      fieldRows: extension.method === 'editor' ? 5 : 1,
-      placeholder: extension.method === 'input' ? oneLine(extension.placeholder ?? '') : undefined,
-    };
-  } else if (menu) {
+  const extensionOptions = useMemo(() => extension ? extensionChoices(chat, extension) : undefined, [chat, extension]);
+  const fileSearchOptions = useMemo(
+    () => fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, action: () => addReference(path)})) : undefined,
+    [fileSearch, rankedFiles],
+  );
+  const hasItems = state.items.length > 0;
+  const helpDescription = useMemo(
+    () => menu?.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : undefined,
+    [menu?.kind, state.stats, hasItems, layout.lane],
+  );
+  const panel = useMemo<ChoicePanel | undefined>(() => {
+    if (extension) {
+      return {
+        title: oneLine(extension.title) || 'Pi 扩展',
+        description: extension.method === 'confirm' ? oneLine(extension.message) : undefined,
+        options: extensionOptions,
+        field: extension.method === 'input' || extension.method === 'editor' ? field : undefined,
+        fieldRows: extension.method === 'editor' ? 5 : 1,
+        placeholder: extension.method === 'input' ? oneLine(extension.placeholder ?? '') : undefined,
+      };
+    }
+    if (!menu) return undefined;
     const quickPicker = menu.kind === 'models' || menu.kind === 'levels' || menu.kind === 'branches';
     const groupLabels: Partial<Record<MenuKind, string>> = {
       archive: '已归档 · 选择会话以恢复',
@@ -1004,7 +1104,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         ...(contextSubUsage.cost > 0 ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]] : []),
       ]
       : [];
-    panel = {
+    return {
       title: menu.turnReview ? '本轮变更' : MENU_NAMES[menu.kind],
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
@@ -1017,8 +1117,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       ] : undefined,
       field: menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
-      options: fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, action: () => addReference(path)})) : filtered,
-      description: menu.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
+      options: fileSearchOptions ?? filtered,
+      description: menu.kind === 'help' ? helpDescription : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
       placeholder: menu.kind === 'worktreeAdd' ? '输入新分支 / Worktree 名称（如 feat-ui）'
         : menu.kind === 'peerMessage' ? '输入要发送给伙伴的任务指令（回车投递）'
@@ -1030,9 +1130,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         : menu.kind === 'outline' || menu.kind === 'peers' || menu.kind === 'collab' ? 'dashboard' : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
     };
-  }
+  }, [
+    extension, extensionOptions, menu, field, ctxGauge, contextSegments, contextSubUsage,
+    menu?.kind === 'context' ? state.stats : undefined,
+    fileSearchOptions, filtered, helpDescription, searchLabel, query, codeOffset,
+  ]);
 
-  const modal = panel && !small ? measurePanel(layout, panel, selection) : undefined;
+  const modal = useMemo(() => panel && !small ? measurePanel(layout, panel, selection) : undefined, [panel, small, layout, selection]);
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
   const panelFieldView = useMemo(
     () => modal && panel?.field ? editorView(panel.field, modal.bodyWidth, modal.fieldRows) : undefined,
@@ -2305,7 +2409,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
               label: file.path,
               detail: statLabel,
               search: `${file.path} ${file.section}`,
-              preview: [`${file.path}  (${statLabel})`, ...bodyLines.map(cleanText)],
+              preview: [`${file.path}  (${statLabel})`, ...bodyLines.slice(0, 120).map(cleanText)],
               action: () => {
                 setCodeOffset(0);
                 setSelection(0);
@@ -3293,12 +3397,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
 
-  const guide = showLatest ? ['Ctrl+End 回到最新', 'Ctrl+End']
-    : focus === 'tools' ? ['↑↓ 选择 · Enter 查看 · Esc 返回', 'Enter 查看 · Esc 返回']
-    : activeSubagentRun && !value.text && focus === 'draft' ? ['Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A 子代理']
-    : !items.length ? ['Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R 历史 · F1 帮助']
-    : ready && items.some(i => i.kind === 'tool' || i.kind === 'thinking') ? ['Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O 展开或收起']
-    : ['Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Ctrl+K 命令 · F1 帮助'];
+  const hasExpandableSteps = useMemo(() => items.some(i => i.kind === 'tool' || i.kind === 'thinking'), [items]);
+  const guide = showLatest ? GUIDE_LATEST
+    : focus === 'tools' ? GUIDE_TOOLS
+    : activeSubagentRun && !value.text && focus === 'draft' ? GUIDE_SUBAGENTS
+    : !items.length ? GUIDE_EMPTY
+    : ready && hasExpandableSteps ? GUIDE_EXPAND
+    : GUIDE_DEFAULT;
   const idleHints = ready && (!value.text || focus === 'tools') && !modal ? guide : undefined;
 
   function retry(turn: number) {

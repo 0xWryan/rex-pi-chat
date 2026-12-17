@@ -1,6 +1,6 @@
 import type {Key} from 'ink';
 
-import {cleanText, widthOf} from './text.js';
+import {cleanText, fastCharWidth, widthOf} from './text.js';
 
 const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 const wordSegmenter = new Intl.Segmenter(undefined, {granularity: 'word'});
@@ -110,6 +110,15 @@ export function insert(value: Draft, incoming: string): Draft {
   };
 }
 
+function isFastEditorSlice(text: string, offset: number): boolean {
+  for (let i = offset; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x0a) continue;
+    if (fastCharWidth(code) < 0) return false;
+  }
+  return true;
+}
+
 function lines(text: string, width: number, prefix: VisualLine[] = []): VisualLine[] {
   const limit = Math.max(1, width);
   const result = prefix;
@@ -117,6 +126,27 @@ function lines(text: string, width: number, prefix: VisualLine[] = []): VisualLi
   const offset = last ? last.end + Number(!last.softWrap) : 0;
   let start = offset;
   let used = 0;
+  if (isFastEditorSlice(text, offset)) {
+    const len = text.length;
+    for (let index = offset; index < len; index++) {
+      const code = text.charCodeAt(index);
+      if (code === 0x0a) {
+        result.push({start, end: index, text: text.slice(start, index), softWrap: false});
+        start = index + 1;
+        used = 0;
+        continue;
+      }
+      const cells = fastCharWidth(code);
+      if (used + cells > limit && index > start) {
+        result.push({start, end: index, text: text.slice(start, index), softWrap: true});
+        start = index;
+        used = 0;
+      }
+      used += cells;
+    }
+    result.push({start, end: len, text: text.slice(start), softWrap: false});
+    return result;
+  }
   for (const {segment, index: local} of segmenter.segment(text.slice(offset))) {
     const index = offset + local;
     if (segment === '\n') {
@@ -135,6 +165,32 @@ function lines(text: string, width: number, prefix: VisualLine[] = []): VisualLi
   }
   result.push({start, end: text.length, text: text.slice(start), softWrap: false});
   return result;
+}
+
+type LinesCacheEntry = {text: string; width: number; visual: VisualLine[]};
+const recentLinesCache: LinesCacheEntry[] = [];
+
+function cachedLines(text: string, width: number): VisualLine[] {
+  for (let i = recentLinesCache.length - 1; i >= 0; i--) {
+    const entry = recentLinesCache[i]!;
+    if (entry.width === width && entry.text === text) return entry.visual;
+  }
+  const visual = lines(text, width);
+  if (recentLinesCache.length >= 2) recentLinesCache.shift();
+  recentLinesCache.push({text, width, visual});
+  return visual;
+}
+
+function storeLinesCache(text: string, width: number, visual: VisualLine[]): void {
+  for (let i = recentLinesCache.length - 1; i >= 0; i--) {
+    const entry = recentLinesCache[i]!;
+    if (entry.width === width && entry.text === text) {
+      entry.visual = visual;
+      return;
+    }
+  }
+  if (recentLinesCache.length >= 2) recentLinesCache.shift();
+  recentLinesCache.push({text, width, visual});
 }
 
 function lastGraphemeStart(line: VisualLine): number {
@@ -160,30 +216,41 @@ function columnIndex(line: VisualLine, column: number): number {
 
 function wordBefore(text: string, cursor: number): number {
   if (cursor <= 0) return 0;
-  const before = text.slice(0, cursor);
-  const segs = [...wordSegmenter.segment(before)];
+  let end = cursor;
+  while (end > 0 && /\s/u.test(text[end - 1]!)) end--;
+  if (end <= 0) return 0;
+  const nl = text.lastIndexOf('\n', end - 1);
+  const winStart = nl >= 0 ? nl + 1 : 0;
+  const slice = text.slice(winStart, end);
+  const segs = [...wordSegmenter.segment(slice)];
   let i = segs.length - 1;
   while (i >= 0 && /^\s+$/u.test(segs[i]!.segment)) i--;
-  if (i < 0) return 0;
-  if (segs[i]!.isWordLike) return segs[i]!.index;
+  if (i < 0) return winStart;
+  if (segs[i]!.isWordLike) return winStart + segs[i]!.index;
   const punctEnd = i;
   while (i >= 0 && !segs[i]!.isWordLike && !/^\s+$/u.test(segs[i]!.segment)) i--;
-  if (i >= 0 && segs[i]!.isWordLike) return segs[i]!.index;
-  return segs[Math.max(0, i + 1)]?.index ?? segs[punctEnd]!.index;
+  if (i >= 0 && segs[i]!.isWordLike) return winStart + segs[i]!.index;
+  return winStart + (segs[Math.max(0, i + 1)]?.index ?? segs[punctEnd]!.index);
 }
 
 function wordAfter(text: string, cursor: number): number {
-  if (cursor >= text.length) return text.length;
-  const after = text.slice(cursor);
-  const segs = [...wordSegmenter.segment(after)];
+  const len = text.length;
+  if (cursor >= len) return len;
+  let start = cursor;
+  while (start < len && /\s/u.test(text[start]!)) start++;
+  if (start >= len) return len;
+  const nl = text.indexOf('\n', start);
+  const winEnd = nl >= 0 ? nl : len;
+  const slice = text.slice(start, winEnd);
+  const segs = [...wordSegmenter.segment(slice)];
   let i = 0;
   while (i < segs.length && /^\s+$/u.test(segs[i]!.segment)) i++;
-  if (i >= segs.length) return text.length;
-  if (segs[i]!.isWordLike) return cursor + segs[i]!.index + segs[i]!.segment.length;
+  if (i >= segs.length) return winEnd;
+  if (segs[i]!.isWordLike) return start + segs[i]!.index + segs[i]!.segment.length;
   while (i < segs.length && !segs[i]!.isWordLike && !/^\s+$/u.test(segs[i]!.segment)) i++;
-  if (i < segs.length && segs[i]!.isWordLike) return cursor + segs[i]!.index + segs[i]!.segment.length;
+  if (i < segs.length && segs[i]!.isWordLike) return start + segs[i]!.index + segs[i]!.segment.length;
   const prev = segs[i - 1]!;
-  return cursor + prev.index + prev.segment.length;
+  return start + prev.index + prev.segment.length;
 }
 
 // Retain only this composer's previous draft. Reflow the preceding row as
@@ -200,8 +267,10 @@ export function createEditorLayout() {
     const unchanged = old?.visual.at(-1)?.start ?? 0;
     const prefix = old && old.visual.length > 2 && value.text.startsWith(old.text.slice(0, unchanged))
       ? old.visual.slice(0, -2) : [];
-    previous = {text: value.text, width, visual: lines(value.text, width, prefix)};
-    return editorView(value, width, height, previous.visual);
+    const visual = lines(value.text, width, prefix);
+    previous = {text: value.text, width, visual};
+    storeLinesCache(value.text, width, visual);
+    return editorView(value, width, height, visual);
   };
 }
 
@@ -217,7 +286,7 @@ export function editorView(value: Draft, width: number, height: number, cached?:
       return {...value, cursor: pos < start ? pos : pos - label.length + end - start};
     }};
   }
-  const visual = cached ?? lines(value.text, width);
+  const visual = cached ?? cachedLines(value.text, width);
   const active = Math.max(0, visual.findLastIndex(line => line.start <= value.cursor));
   const line = visual[active]!;
   const top = Math.max(0, active - height + 1);
@@ -284,12 +353,24 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
   }
 
   if (key.leftArrow || key.backspace) {
-    const before = segmenter.segment(text).containing(cursor - 1)?.index ?? 0;
+    if (cursor <= 0) return value;
+    const prevCode = text.charCodeAt(cursor - 1);
+    const nextCode = cursor < text.length ? text.charCodeAt(cursor) : 0x20;
+    const fastPrev = (prevCode === 0x0a || (prevCode >= 0x20 && prevCode <= 0x7e))
+      && (nextCode === 0x0a || (nextCode >= 0x20 && nextCode <= 0x7e));
+    const before = fastPrev ? cursor - 1 : (segmenter.segment(text).containing(cursor - 1)?.index ?? 0);
     return key.leftArrow ? {...value, cursor: before} : deleteRange(value, before, cursor);
   }
   if (key.rightArrow || key.delete) {
-    const after = segmenter.segment(text).containing(cursor);
-    const next = after ? after.index + after.segment.length : text.length;
+    if (cursor >= text.length) return value;
+    const curCode = text.charCodeAt(cursor);
+    const afterCode = cursor + 1 < text.length ? text.charCodeAt(cursor + 1) : 0x20;
+    const fastNext = (curCode === 0x0a || (curCode >= 0x20 && curCode <= 0x7e))
+      && (afterCode === 0x0a || (afterCode >= 0x20 && afterCode <= 0x7e));
+    const next = fastNext ? cursor + 1 : (() => {
+      const after = segmenter.segment(text).containing(cursor);
+      return after ? after.index + after.segment.length : text.length;
+    })();
     return key.rightArrow ? {...value, cursor: next} : deleteRange(value, cursor, next);
   }
 
@@ -304,7 +385,7 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
     }
     if (fold) {
       const folded = toFoldedView(value);
-      const visual = lines(folded.text, width);
+      const visual = cachedLines(folded.text, width);
       const index = Math.max(0, visual.findLastIndex(line => line.start <= folded.cursor));
       const line = visual[index]!;
       if (key.home || (key.ctrl && lower === 'a')) {
@@ -328,7 +409,7 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
       }
       return value;
     }
-    const visual = lines(text, width);
+    const visual = cachedLines(text, width);
     const index = Math.max(0, visual.findLastIndex(line => line.start <= cursor));
     const line = visual[index]!;
     if (key.home || (key.ctrl && lower === 'a')) return {...value, cursor: line.start};

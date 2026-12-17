@@ -266,44 +266,53 @@ function parseTaskList(value: unknown): RawTaskArg[] {
   return out;
 }
 
+const EMPTY_ARGS_LISTS: {tasks: RawTaskArg[]; chain: RawTaskArg[]; workflow?: string} = {tasks: [], chain: []};
+
 function extractArgTaskLists(args: unknown): {tasks: RawTaskArg[]; chain: RawTaskArg[]; workflow?: string} {
-  if (!isRecord(args)) return {tasks: [], chain: []};
+  if (!isRecord(args)) return EMPTY_ARGS_LISTS;
   const nested = isRecord(args.args) ? args.args : undefined;
-  const tasks = parseTaskList(args.tasks ?? nested?.tasks);
-  const chain = parseTaskList(args.chain ?? nested?.chain);
-  const workflow = oneLine(asString(args.workflow)) || undefined;
-  return {tasks, chain, workflow};
+  const rawTasks = args.tasks ?? nested?.tasks;
+  const rawChain = args.chain ?? nested?.chain;
+  const rawWorkflow = typeof args.workflow === 'string' && args.workflow ? oneLine(args.workflow) : undefined;
+  if (!Array.isArray(rawTasks) && !Array.isArray(rawChain) && !rawWorkflow) return EMPTY_ARGS_LISTS;
+  const tasks = parseTaskList(rawTasks);
+  const chain = parseTaskList(rawChain);
+  return {tasks, chain, workflow: rawWorkflow || undefined};
 }
 
 export function isSubagentTool(item: ToolItem): boolean {
   if (item.parentId) return false;
-  const parsed = parseDetails(item.details);
-  if (parsed?.isManagement) return false;
+  const hasDetails = isRecord(item.details);
+  const args = isRecord(item.args) ? item.args : undefined;
+  const nameLower = item.name.trim().toLowerCase();
+  const isKnownName = SUBAGENT_TOOL_NAMES.has(nameLower);
 
-  if (isRecord(item.args)) {
-    const action = asString(item.args.action).trim().toLowerCase();
+  // Fast reject ordinary tools (read, edit, write, bash, grep, find, ls) with zero allocations.
+  if (!isKnownName && !hasDetails && !args) return false;
+  if (args) {
+    const action = asString(args.action).trim().toLowerCase();
     if (action && NON_EXECUTION_ACTIONS.has(action)) return false;
   }
 
-  if (parsed && !parsed.isManagement) {
+  const parsed = hasDetails ? parseDetails(item.details) : undefined;
+  if (parsed?.isManagement) return false;
+  if (parsed) {
     // Only treat parsed details as an execution run if it carries results, an asyncId, or launch args.
     if (parsed.results.length > 0 || parsed.asyncId || parsed.isWorkflow) return true;
   }
 
-  const {tasks, chain, workflow} = extractArgTaskLists(item.args);
-  if (tasks.length > 0 || chain.length > 0 || workflow) return true;
-
-  if (isRecord(item.args)) {
-    const hasAgent = typeof item.args.agent === 'string' || typeof item.args.subagent_type === 'string';
-    const hasTask = typeof item.args.task === 'string' || typeof item.args.prompt === 'string' || typeof item.args.description === 'string';
+  if (args) {
+    const {tasks, chain, workflow} = extractArgTaskLists(args);
+    if (tasks.length > 0 || chain.length > 0 || workflow) return true;
+    const hasAgent = typeof args.agent === 'string' || typeof args.subagent_type === 'string';
+    const hasTask = typeof args.task === 'string' || typeof args.prompt === 'string' || typeof args.description === 'string';
     if (hasAgent && hasTask) return true;
   }
 
-  const normalized = item.name.trim().toLowerCase();
-  if (SUBAGENT_TOOL_NAMES.has(normalized)) {
+  if (isKnownName) {
     // Reject management/action calls whose details haven't arrived yet.
-    if (isRecord(item.args) && typeof item.args.action === 'string' && item.args.action.trim()) {
-      const action = item.args.action.trim().toLowerCase();
+    if (args && typeof args.action === 'string' && args.action.trim()) {
+      const action = args.action.trim().toLowerCase();
       return action === 'run' || action === 'spawn' || action === 'launch' || action === 'resume';
     }
     return true;
@@ -848,16 +857,62 @@ export type SubagentIndex = {
   childrenByParent: ReadonlyMap<string, ToolItem[]>;
 };
 
+const EMPTY_SUBAGENT_INDEX: SubagentIndex = {
+  runs: [],
+  byFirstToolId: new Map(),
+  consumedToolIds: new Set(),
+  nestedToolIds: new Set(),
+  childrenByParent: new Map(),
+};
+
+type SubagentCacheSlot = {
+  asyncSnapshot?: AsyncStatusSnapshot;
+  lastToolIdx: number;
+  itemsLen: number;
+  hasOrphan: boolean;
+  prefix: Item[];
+  result: SubagentIndex;
+};
+
+const subagentIndexCache: SubagentCacheSlot[] = [];
+const MAX_SUBAGENT_CACHE = 4;
+
 export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStatusSnapshot): SubagentIndex {
+  let lastToolIdx = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.kind === 'tool') {
+      lastToolIdx = i;
+      break;
+    }
+  }
+  const hasAsyncRuns = Boolean(asyncSnapshot?.runs?.length);
+  if (lastToolIdx < 0 && !hasAsyncRuns) return EMPTY_SUBAGENT_INDEX;
+
+  for (let s = subagentIndexCache.length - 1; s >= 0; s--) {
+    const slot = subagentIndexCache[s]!;
+    if (slot.asyncSnapshot !== asyncSnapshot || slot.lastToolIdx !== lastToolIdx) continue;
+    if (slot.hasOrphan && slot.itemsLen !== items.length) continue;
+    let same = true;
+    for (let i = 0; i <= lastToolIdx; i++) {
+      if (items[i] !== slot.prefix[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return slot.result;
+  }
+
   const asyncById = collectAsyncNodes(asyncSnapshot);
   const matchedAsyncIds = new Set<string>();
   const childrenByParent = new Map<string, ToolItem[]>();
   const toolIdsPresent = new Set<string>();
-  for (const item of items) {
+  for (let i = 0; i <= lastToolIdx; i++) {
+    const item = items[i]!;
     if (item.kind === 'tool') toolIdsPresent.add(item.id);
   }
   const nestedToolIds = new Set<string>();
-  for (const item of items) {
+  for (let i = 0; i <= lastToolIdx; i++) {
+    const item = items[i]!;
     if (item.kind === 'tool' && item.parentId && toolIdsPresent.has(item.parentId)) {
       nestedToolIds.add(item.id);
       const list = childrenByParent.get(item.parentId) ?? [];
@@ -883,14 +938,14 @@ export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStat
   };
 
   let i = 0;
-  while (i < items.length) {
+  while (i <= lastToolIdx) {
     const item = items[i]!;
     if (!isStepItem(item)) {
       i++;
       continue;
     }
     let groupEnd = i + 1;
-    while (groupEnd < items.length && isStepItem(items[groupEnd])) groupEnd++;
+    while (groupEnd <= lastToolIdx && isStepItem(items[groupEnd])) groupEnd++;
 
     const subagentEntries: Array<{tool: ToolItem; index: number}> = [];
     for (let j = i; j < groupEnd; j++) {
@@ -956,16 +1011,33 @@ export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStat
   }
 
   // Surface any live async widget runs not already paired with a ToolItem.
-  if (asyncSnapshot?.runs?.length) {
-    const orphans = asyncSnapshot.runs.filter(node =>
+  let hasOrphan = false;
+  if (hasAsyncRuns) {
+    const orphans = asyncSnapshot!.runs.filter(node =>
       !matchedAsyncIds.has(node.id)
       && !(node.children?.length && node.children.every(child => matchedAsyncIds.has(child.id))),
     );
     const orphanRun = buildRunFromOrphanAsyncNodes(orphans, Math.max(0, items.length - 1));
-    if (orphanRun) runs.push(orphanRun);
+    if (orphanRun) {
+      hasOrphan = true;
+      runs.push(orphanRun);
+    }
   }
 
-  return {runs, byFirstToolId, consumedToolIds, nestedToolIds, childrenByParent};
+  const result: SubagentIndex = !runs.length && !nestedToolIds.size
+    ? EMPTY_SUBAGENT_INDEX
+    : {runs, byFirstToolId, consumedToolIds, nestedToolIds, childrenByParent};
+
+  if (subagentIndexCache.length >= MAX_SUBAGENT_CACHE) subagentIndexCache.shift();
+  subagentIndexCache.push({
+    asyncSnapshot,
+    lastToolIdx,
+    itemsLen: items.length,
+    hasOrphan,
+    prefix: lastToolIdx >= 0 ? items.slice(0, lastToolIdx + 1) : [],
+    result,
+  });
+  return result;
 }
 
 export function isMultiAgentRun(run: SubagentRun): boolean {

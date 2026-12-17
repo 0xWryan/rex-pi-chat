@@ -211,7 +211,10 @@ function parseTodoToolArgs(args: unknown): TodoEntry[] | undefined {
   return parsed.length ? parsed : undefined;
 }
 
+const CHECKLIST_QUICK_RE = /^\s*[-*]\s+\[[ xX\-~]\]/m;
+
 function parseMarkdownChecklist(text: string): TodoEntry[] | undefined {
+  if (!text.includes('[') || !CHECKLIST_QUICK_RE.test(text)) return undefined;
   const entries: TodoEntry[] = [];
   let inFence = false;
   for (const line of text.split('\n')) {

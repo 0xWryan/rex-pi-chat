@@ -47,6 +47,24 @@ test('unknown edit keeps original arguments visible when expanded', () => {
   assert.ok(!rows.some(row => row.text === '变更预览'));
 });
 
+test('empty composer right-aligns shortcuts and hides them when IME space is limited', () => {
+  for (const columns of [32, 80]) {
+    const layout = layoutFor(columns, 24);
+    const render = value => screen(Composer, {
+      layout, value, view: {rows: [value], lineCount: 1}, focused: true,
+      model: 'Example', thinking: 'High', ready: true, busy: false,
+    }, columns);
+    const [border, input] = render('').split('\n');
+    assert.match(border, /^╭─+╮$/);
+    assert.equal(widthOf(border), layout.lane);
+    assert.equal(widthOf(input), layout.lane);
+    assert.match(input, columns === 32 ? /^│ ❯ +│$/ : /^│ ❯ {21,}\/ 命令 · @ 文件 │$/);
+    const committed = render('的');
+    assert.match(committed, /❯ 的/);
+    assert.doesNotMatch(committed, /命令|文件/);
+  }
+});
+
 test('non-guidable work and stopping show no idle or steer affordance', () => {
   for (const columns of [32, 48, 80]) {
     const props = {layout: layoutFor(columns, 24), value: '', view: {rows: [''], lineCount: 1},

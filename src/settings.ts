@@ -1,4 +1,6 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdir, rm, writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
 
@@ -101,10 +103,44 @@ export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
 }
 
 export function writeUiSettings(settings: UiSettings, filePath = uiSettingsPath()): void {
+  const tmp = filePath + '.' + randomUUID() + '.tmp';
   try {
     mkdirSync(dirname(filePath), {recursive: true, mode: 0o700});
-    writeFileSync(filePath, JSON.stringify(settings, null, 2) + '\n', {mode: 0o600});
+    writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', {mode: 0o600});
+    renameSync(tmp, filePath);
+    pendingUiWrites.delete(filePath);
   } catch {
-    // Best-effort local preference persistence.
+    try { rmSync(tmp, {force: true}); } catch { /* Best effort. */ }
   }
+}
+
+const pendingUiWrites = new Map<string, {payload: string; done: Promise<void>}>();
+
+export function writeUiSettingsAsync(settings: UiSettings, filePath = uiSettingsPath()): Promise<void> {
+  const payload = JSON.stringify(settings, null, 2) + '\n';
+  const pending = pendingUiWrites.get(filePath);
+  if (pending) {
+    pending.payload = payload;
+    return pending.done;
+  }
+  const entry = {payload, done: Promise.resolve()};
+  pendingUiWrites.set(filePath, entry);
+  entry.done = Promise.resolve().then(async () => {
+    while (entry.payload && pendingUiWrites.get(filePath) === entry) {
+      const latest = entry.payload;
+      entry.payload = '';
+      const tmp = filePath + '.' + randomUUID() + '.tmp';
+      try {
+        await mkdir(dirname(filePath), {recursive: true, mode: 0o700});
+        await writeFile(tmp, latest, {mode: 0o600});
+        // A synchronous save can supersede this writer during either await.
+        if (pendingUiWrites.get(filePath) === entry && !entry.payload) renameSync(tmp, filePath);
+        else await rm(tmp, {force: true});
+      } catch {
+        await rm(tmp, {force: true}).catch(() => undefined);
+      }
+    }
+    if (pendingUiWrites.get(filePath) === entry) pendingUiWrites.delete(filePath);
+  });
+  return entry.done;
 }

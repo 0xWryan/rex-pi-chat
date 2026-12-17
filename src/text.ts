@@ -3,8 +3,94 @@ import stripAnsi from 'strip-ansi';
 import wrapAnsi from 'wrap-ansi';
 
 const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-const widthCache = new Map<string, number>();
-const MAX_WIDTH_CACHE = 4096;
+let widthCache = new Map<string, number>();
+let prevWidthCache = new Map<string, number>();
+const MAX_WIDTH_CACHE = 2048;
+
+function lookupWidthCache(value: string): number | undefined {
+  const hit = widthCache.get(value);
+  if (hit !== undefined) return hit;
+  const prev = prevWidthCache.get(value);
+  if (prev !== undefined) {
+    if (widthCache.size >= MAX_WIDTH_CACHE) {
+      prevWidthCache = widthCache;
+      widthCache = new Map();
+    }
+    widthCache.set(value, prev);
+    return prev;
+  }
+  return undefined;
+}
+
+function storeWidthCache(value: string, measured: number): void {
+  if (widthCache.size >= MAX_WIDTH_CACHE) {
+    prevWidthCache = widthCache;
+    widthCache = new Map();
+  }
+  widthCache.set(value, measured);
+}
+
+// -1 means the caller must fall back to grapheme segmentation.
+export function fastCharWidth(code: number): number {
+  if (code >= 0x20 && code <= 0x7e) return 1;
+  if ((code >= 0x4e00 && code <= 0x9fff)
+    || (code >= 0x3400 && code <= 0x4dbf)
+    || (code >= 0x3000 && code <= 0x3029)
+    || (code >= 0x3041 && code <= 0x3096)
+    || (code >= 0x309b && code <= 0x30ff)
+    || (code >= 0xff01 && code <= 0xff60)
+    || (code >= 0xffe0 && code <= 0xffe6)
+    || (code >= 0xac00 && code <= 0xd7a3)
+    || (code >= 0xf900 && code <= 0xfaff)) return 2;
+  if ((code >= 0x00a0 && code <= 0x02ff && code !== 0x00ad)
+    || (code >= 0x2010 && code <= 0x2027)
+    || (code >= 0x2030 && code <= 0x205f)
+    || (code >= 0x2190 && code <= 0x21ff)
+    || (code >= 0x2500 && code <= 0x259f)
+    || (code >= 0x2800 && code <= 0x28ff)
+    || code === 0x2713 || code === 0x2717 || code === 0x276f) return 1;
+  return -1;
+}
+
+// Returns the index right after a valid SGR sequence `\x1b[...m`, or -1 if not SGR.
+function scanSgrEnd(value: string, escIdx: number): number {
+  const len = value.length;
+  if (escIdx + 2 >= len || value.charCodeAt(escIdx + 1) !== 0x5b) return -1; // '['
+  let j = escIdx + 2;
+  while (j < len) {
+    const c = value.charCodeAt(j);
+    if (c === 0x6d) return j + 1; // 'm'
+    if ((c >= 0x30 && c <= 0x39) || c === 0x3b) { // '0'-'9' or ';'
+      j++;
+      continue;
+    }
+    return -1;
+  }
+  return -1;
+}
+
+// Exact terminal cell width for BMP printable + CJK + SGR strings; returns -1 to defer to string-width.
+function fastWidth(value: string): number {
+  const len = value.length;
+  let width = 0;
+  for (let i = 0; i < len; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      width++;
+      continue;
+    }
+    if (code === 0x1b) {
+      const end = scanSgrEnd(value, i);
+      if (end < 0) return -1;
+      i = end - 1;
+      continue;
+    }
+    const cw = fastCharWidth(code);
+    if (cw < 0) return -1;
+    width += cw;
+  }
+  return width;
+}
 
 export function widthOf(value: string): number {
   const len = value.length;
@@ -12,22 +98,16 @@ export function widthOf(value: string): number {
   if (len === 1) {
     const code = value.charCodeAt(0);
     if (code >= 0x20 && code <= 0x7e) return 1;
+    const cw = fastCharWidth(code);
+    if (cw >= 0) return cw;
   }
-  let ascii = true;
-  for (let i = 0; i < len; i++) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) {
-      ascii = false;
-      break;
-    }
-  }
-  if (ascii) return len;
+  const fast = fastWidth(value);
+  if (fast >= 0) return fast;
   if (len <= 512) {
-    const cached = widthCache.get(value);
+    const cached = lookupWidthCache(value);
     if (cached !== undefined) return cached;
     const measured = stringWidth(value);
-    if (widthCache.size >= MAX_WIDTH_CACHE) widthCache.clear();
-    widthCache.set(value, measured);
+    storeWidthCache(value, measured);
     return measured;
   }
   return stringWidth(value);
@@ -81,11 +161,34 @@ function isPrintableAscii(value: string): boolean {
 
 export function clip(value: string, width: number): string {
   if (width < 1) return '';
-  if (isPrintableAscii(value)) {
-    if (value.length <= width) return value;
-    return width === 1 ? '…' : value.slice(0, width - 1) + '…';
+  const fast = fastWidth(value);
+  if (fast >= 0) {
+    if (fast <= width) return value;
+    const target = width - 1;
+    if (target === 0) return '…';
+    let used = 0;
+    let firstAnsi = -1;
+    let cut = 0;
+    const len = value.length;
+    for (let i = 0; i < len; i++) {
+      const code = value.charCodeAt(i);
+      if (code === 0x1b) {
+        const end = scanSgrEnd(value, i);
+        if (firstAnsi < 0) firstAnsi = i;
+        i = end - 1;
+        continue;
+      }
+      const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
+      if (used + size > target) break;
+      used += size;
+      cut = i + 1;
+    }
+    return value.slice(0, cut) + (firstAnsi >= 0 && firstAnsi < cut ? '\x1b[0m' : '') + '…';
   }
-  if (widthOf(value) <= width) return value;
+  const fullWidth = value.length <= 512
+    ? (lookupWidthCache(value) ?? (() => { const m = stringWidth(value); storeWidthCache(value, m); return m; })())
+    : stringWidth(value);
+  if (fullWidth <= width) return value;
   const target = Math.max(0, width - 1);
   if (target === 0) return '…';
   let result = '';
@@ -125,9 +228,76 @@ export function clip(value: string, width: number): string {
   return result + (hasAnsi ? '\x1b[0m' : '') + '…';
 }
 
+function wrapPreformattedLine(line: string, limit: number): string[] {
+  const fast = fastWidth(line);
+  if (fast >= 0) {
+    if (fast <= limit) return [line];
+    const hasAnsi = line.includes('\x1b');
+    if (!hasAnsi) {
+      const out: string[] = [];
+      let start = 0;
+      let used = 0;
+      for (let i = 0; i < line.length; i++) {
+        const code = line.charCodeAt(i);
+        const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
+        if (used + size > limit && i > start) {
+          out.push(line.slice(start, i));
+          start = i;
+          used = 0;
+        }
+        used += size;
+      }
+      if (start < line.length) out.push(line.slice(start));
+      return out;
+    }
+    const out: string[] = [];
+    const styles = new Map<SgrSlot, string>();
+    let current = '';
+    let hasLineAnsi = false;
+    let used = 0;
+    let i = 0;
+    const len = line.length;
+    while (i < len) {
+      const code = line.charCodeAt(i);
+      if (code === 0x1b) {
+        const end = scanSgrEnd(line, i);
+        const seq = line.slice(i, end);
+        applySgr(styles, seq);
+        current += seq;
+        hasLineAnsi = true;
+        i = end;
+        continue;
+      }
+      const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
+      if (used + size > limit && used > 0) {
+        out.push(hasLineAnsi ? current + '\x1b[0m' : current);
+        const prefix = styles.size ? [...styles.values()].join('') : '';
+        current = prefix;
+        hasLineAnsi = prefix.length > 0;
+        used = 0;
+      }
+      current += line[i]!;
+      used += size;
+      i++;
+    }
+    if (used > 0 || !out.length) {
+      out.push(hasLineAnsi && styles.size ? current + '\x1b[0m' : current);
+    }
+    return out;
+  }
+  return wrapAnsi(line, limit, {hard: true, trim: false, wordWrap: false}).split('\n');
+}
+
 export function wrap(value: string, width: number, preformatted = false): string[] {
   const limit = Math.max(width, 2);
-  if (preformatted) return wrapAnsi(value, limit, {hard: true, trim: false, wordWrap: false}).split('\n');
+  if (preformatted) {
+    if (!value.includes('\n')) return wrapPreformattedLine(value, limit);
+    const out: string[] = [];
+    for (const line of value.split('\n')) {
+      for (const wrapped of wrapPreformattedLine(line, limit)) out.push(wrapped);
+    }
+    return out;
+  }
   return wrapRows(value, limit).map(row => row.text);
 }
 
@@ -199,21 +369,174 @@ function applySgr(styles: Map<SgrSlot, string>, sequence: string): void {
 }
 
 const WORD_CHAR = /^(?:[\w./:@-]|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{N}])/u;
+const ASCII_WORD = new Uint8Array(128);
+for (let c = 0; c < 128; c++) {
+  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    || c === 95 || c === 46 || c === 47 || c === 58 || c === 64 || c === 45) {
+    ASCII_WORD[c] = 1;
+  }
+}
 // Lines must not start with closing punctuation, nor end with opening punctuation.
-const KINSOKU_LEAD = /^[，。、！？；：）】》」』〕’”…%,.;:!?)\]}]/u;
-const KINSOKU_TRAIL = /^[（【《「『〔‘“(\[{]/u;
+const KINSOKU_LEAD_CODES = new Set([...'，。、！？；：）】》」』〕’”…%,.;:!?)]}'].map(c => c.charCodeAt(0)));
+const KINSOKU_TRAIL_CODES = new Set([...'（【《「『〔‘“([{'].map(c => c.charCodeAt(0)));
 // Doubled ellipsis and em dash are a single mark and must not split.
-const INSEPARABLE = new Set(['…', '—']);
+const CODE_ELLIPSIS = 0x2026; // '…'
+const CODE_EMDASH = 0x2014; // '—'
 const SGR_SPLIT = /(\x1b\[[0-9;]*m)/;
+
+function isWordCode(code: number, text: string): boolean {
+  if (code < 128) return ASCII_WORD[code] === 1;
+  if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf) || (code >= 0x3041 && code <= 0x30ff)) {
+    return false;
+  }
+  return WORD_CHAR.test(text);
+}
+
+function isWordSegment(seg: string): boolean {
+  if (!seg) return false;
+  return seg.length === 1 ? isWordCode(seg.charCodeAt(0), seg) : WORD_CHAR.test(seg);
+}
+
+function isKinsokuLeadSeg(seg: string): boolean {
+  return seg.length === 1 && KINSOKU_LEAD_CODES.has(seg.charCodeAt(0));
+}
+
+function isKinsokuTrailSeg(seg: string): boolean {
+  return seg.length === 1 && KINSOKU_TRAIL_CODES.has(seg.charCodeAt(0));
+}
+
+function isInseparableCode(code: number): boolean {
+  return code === CODE_ELLIPSIS || code === CODE_EMDASH;
+}
+
+// Both fast paths use the same break rules. Styled text maps visible indices
+// back to the original string so escape sequences never count as cells.
+function fastLineEnd(input: string, start: number, width: number, pos?: number[]): number {
+  const len = pos?.length ?? input.length;
+  let end = start;
+  let used = 0;
+  let normal = start;
+  let slash = start;
+  while (end < len) {
+    const index = pos ? pos[end]! : end;
+    const code = input.charCodeAt(index);
+    used += fastCharWidth(code);
+    if (used > width) break;
+    end++;
+    const nextIndex = pos ? pos[end] : end;
+    const next = end < len ? input.charCodeAt(nextIndex!) : 0;
+    if ((code !== 0x20 && KINSOKU_LEAD_CODES.has(next)) || KINSOKU_TRAIL_CODES.has(code)) continue;
+    if (code === next && isInseparableCode(code)) continue;
+    if (!next || !isWordCode(code, input[index]!) || !isWordCode(next, input[nextIndex!]!)) normal = end;
+    if (code === 0x2f) slash = end;
+  }
+  if (end < len) {
+    if (normal > start) end = normal;
+    else if (slash > start) end = slash;
+  }
+  if (end <= start) return start + 1;
+  while (end > start + 1 && input.charCodeAt(pos ? pos[end - 1]! : end - 1) === 0x20) end--;
+  return end;
+}
+
+function wrapFastPlainParagraph(input: string, width: number): WrappedRow[] {
+  const len = input.length;
+  const output: WrappedRow[] = [];
+  let start = 0;
+  let previousEnd = 0;
+  while (start < len) {
+    while (start < len && input.charCodeAt(start) === 0x20) start++;
+    if (start >= len) break;
+    const end = fastLineEnd(input, start, width);
+    output.push({
+      text: input.slice(start, end),
+      continued: output.length > 0,
+      joiner: previousEnd ? input.slice(previousEnd, start) : '',
+    });
+    previousEnd = start = end;
+  }
+  return output.length ? output : [{text: '', continued: false}];
+}
+
+// Flat-index fast wrapper for ANSI-styled BMP paragraphs without per-character object allocations.
+function wrapFastAnsiParagraph(input: string, width: number): WrappedRow[] {
+  const len = input.length;
+  const pos: number[] = [];
+  const styleAt: string[] = [];
+  const prefixAt: string[] = [];
+  const styles = new Map<SgrSlot, string>();
+  let activeStyle = '';
+  let pendingPrefix = '';
+  let i = 0;
+  while (i < len) {
+    const code = input.charCodeAt(i);
+    if (code === 0x1b) {
+      const end = scanSgrEnd(input, i);
+      const seq = input.slice(i, end);
+      applySgr(styles, seq);
+      activeStyle = styles.size ? [...styles.values()].join('') : '';
+      pendingPrefix += seq;
+      i = end;
+      continue;
+    }
+    pos.push(i);
+    styleAt.push(activeStyle);
+    prefixAt.push(pendingPrefix);
+    pendingPrefix = '';
+    i++;
+  }
+  const n = pos.length;
+  const output: WrappedRow[] = [];
+  let start = 0;
+  let previousEnd = 0;
+  while (start < n) {
+    while (start < n && input.charCodeAt(pos[start]!) === 0x20) start++;
+    if (start >= n) break;
+    const end = fastLineEnd(input, start, width, pos);
+    // Slice contiguous non-SGR runs directly from `input`.
+    let line = styleAt[start]!;
+    let hasEsc = line.length > 0;
+    let spanStart = pos[start]!;
+    for (let k = start + 1; k < end; k++) {
+      const pref = prefixAt[k]!;
+      if (pref) {
+        line += input.slice(spanStart, pos[k - 1]! + 1) + pref;
+        hasEsc = true;
+        spanStart = pos[k]!;
+      }
+    }
+    line += input.slice(spanStart, pos[end - 1]! + 1);
+    let joiner = '';
+    if (previousEnd) {
+      for (let k = previousEnd; k < start; k++) joiner += input[pos[k]!]!;
+    }
+    output.push({
+      text: hasEsc ? line + '\x1b[0m' : line,
+      continued: output.length > 0,
+      joiner,
+    });
+    previousEnd = start = end;
+  }
+  return output.length ? output : [{text: '', continued: false}];
+}
 
 // Measure grapheme cells once. Prefer keeping identifiers intact and split long paths at a slash.
 // Reapply only the active SGR attributes on a soft break, since each row is rendered separately.
 function wrapParagraph(input: string, width: number): WrappedRow[] {
-  if (widthOf(input) <= width) return [{text: input.trim(), continued: false}];
+  const fast = fastWidth(input);
+  if (fast >= 0) {
+    if (fast <= width) return [{text: input.trim(), continued: false}];
+    if (!input.includes('\x1b')) return wrapFastPlainParagraph(input, width);
+    return wrapFastAnsiParagraph(input, width);
+  }
+  if (widthOf(input) <= width) {
+    return [{text: input.trim(), continued: false}];
+  }
   const cells: {text: string; size: number; prefix: string; style: string}[] = [];
   const styles = new Map<SgrSlot, string>();
   let prefix = '';
-  for (const piece of input.split(SGR_SPLIT)) {
+  const pieces = input.includes('\x1b') ? input.split(SGR_SPLIT) : [input];
+  for (const piece of pieces) {
     if (!piece) continue;
     if (piece.startsWith('\x1b[')) {
       applySgr(styles, piece);
@@ -244,9 +567,9 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       end++;
       const next = cells[end]?.text ?? '';
       // After a space, a leading '.' or ')' starts a new token (e.g. `.env`), so allow the break.
-      if ((c !== ' ' && KINSOKU_LEAD.test(next)) || KINSOKU_TRAIL.test(c)) continue;
-      if (c === next && INSEPARABLE.has(c)) continue;
-      if (!WORD_CHAR.test(c) || !WORD_CHAR.test(next)) normal = end;
+      if ((c !== ' ' && isKinsokuLeadSeg(next)) || isKinsokuTrailSeg(c)) continue;
+      if (c === next && c.length === 1 && isInseparableCode(c.charCodeAt(0))) continue;
+      if (!isWordSegment(c) || !isWordSegment(next)) normal = end;
       if (c === '/') slash = end;
     }
     if (end < cells.length) {
@@ -257,10 +580,14 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
     while (end > start + 1 && cells[end - 1]!.text === ' ') end--;
     let line = cells[start]!.style + cells[start]!.text;
     for (let i = start + 1; i < end; i++) line += cells[i]!.prefix + cells[i]!.text;
+    let joiner = '';
+    if (previousEnd) {
+      for (let i = previousEnd; i < start; i++) joiner += cells[i]!.text;
+    }
     output.push({
       text: line + (line.includes('\x1b') ? '\x1b[0m' : ''),
       continued: output.length > 0,
-      joiner: previousEnd ? cells.slice(previousEnd, start).map(cell => cell.text).join('') : '',
+      joiner,
     });
     previousEnd = start = end;
   }
@@ -432,6 +759,9 @@ const PROMPT_MENTION_RE = /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）
 // Tokenize a single already-clipped prompt line for inline highlighting without altering cell widths.
 export function tokenizePromptLine(line: string, isFirstLine: boolean): PromptToken[] {
   if (!line) return [];
+  const hasSlash = line.includes('/');
+  const hasAt = line.includes('@');
+  if (!isFirstLine && !hasSlash && !hasAt) return [{text: line, kind: 'plain'}];
   const tokens: PromptToken[] = [];
   let offset = 0;
   let shellMode = false;
@@ -444,8 +774,17 @@ export function tokenizePromptLine(line: string, isFirstLine: boolean): PromptTo
       shellMode = true;
     }
   }
+  if (!hasSlash && !hasAt) {
+    const tail = offset ? line.slice(offset) : line;
+    if (tail) tokens.push({text: tail, kind: 'plain'});
+    return tokens;
+  }
   const tail = line.slice(offset);
   if (!tail) return tokens;
+  if (shellMode && !tail.includes('@')) {
+    tokens.push({text: tail, kind: 'plain'});
+    return tokens;
+  }
   let last = 0;
   const pattern = shellMode ? PROMPT_MENTION_RE : PROMPT_TOKEN_RE;
   pattern.lastIndex = 0;

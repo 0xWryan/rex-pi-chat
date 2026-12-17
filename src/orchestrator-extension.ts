@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 
@@ -111,11 +111,11 @@ function selfPeerId(): string | undefined {
   return process.env.PI_CHAT_PEER_ID?.trim() || undefined;
 }
 
-function selfPeerName(): string | undefined {
+async function selfPeerName(): Promise<string | undefined> {
   const id = selfPeerId();
   if (id) {
     try {
-      const raw = JSON.parse(readFileSync(join(peersDir(), `${id}.json`), 'utf8')) as {name?: unknown};
+      const raw = JSON.parse(await readFile(join(peersDir(), `${id}.json`), 'utf8')) as {name?: unknown};
       if (typeof raw.name === 'string' && raw.name.trim()) return raw.name.trim();
     } catch {
       // Fall back to startup env var if metadata file is absent or unreadable.
@@ -183,7 +183,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         : '当前没有其他在线的 pi-chat 窗口（仍可直接用 orchestrate_agents target="claude" 或 target="codex" 委派给本地 CLI）。';
       return {
         content: [{type: 'text', text}],
-        details: {peers, selfId: selfPeerId(), selfName: selfPeerName()},
+        details: {peers, selfId: selfPeerId(), selfName: await selfPeerName()},
       };
     },
   });
@@ -237,12 +237,34 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         : childMeta[0]!.agent;
 
       tracker.startRun(batchId, batchLabel, childMeta);
-      const emitWidget = () => {
+      let active = true;
+      let emitTimer: NodeJS.Timeout | undefined;
+      let pendingUpdate: {text: string; progress: string} | undefined;
+      const emitWidgetNow = () => {
+        clearTimeout(emitTimer);
+        emitTimer = undefined;
         if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, tracker.widgetLines());
+        if (pendingUpdate) {
+          const next = pendingUpdate;
+          pendingUpdate = undefined;
+          onUpdate?.({
+            content: [{type: 'text', text: next.text}],
+            details: {mode: specs.length > 1 ? 'parallel' : 'single', progress: next.progress},
+          });
+        }
       };
-      emitWidget();
+      const scheduleEmit = (updateText?: string, progress?: string) => {
+        if (updateText !== undefined && progress !== undefined) {
+          pendingUpdate = {text: updateText, progress};
+        }
+        if (emitTimer) return;
+        emitTimer = setTimeout(emitWidgetNow, 50);
+        emitTimer.unref?.();
+      };
+      emitWidgetNow();
 
-      const results = await Promise.all(specs.map(async (spec, idx): Promise<OrchestratedTaskResult> => {
+      const fromName = await selfPeerName();
+      const runSpec = async (spec: OrchestratedTaskSpec, idx: number): Promise<OrchestratedTaskResult> => {
         const childId = childMeta[idx]!.id;
         if (spec.target === 'claude' || spec.target === 'codex') {
           const onProgress = (st: {
@@ -252,6 +274,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             turnCount: number;
             toolCount: number;
           }) => {
+            if (!active) return;
             tracker.updateChild(batchId, childId, {
               state: 'running',
               model: st.model,
@@ -260,11 +283,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
               turnCount: st.turnCount,
               toolCount: st.toolCount,
             });
-            emitWidget();
-            onUpdate?.({
-              content: [{type: 'text', text: `${childMeta[idx]!.agent}: ${st.progressText}`}],
-              details: {mode: specs.length > 1 ? 'parallel' : 'single', progress: st.progressText},
-            });
+            scheduleEmit(`${childMeta[idx]!.agent}: ${st.progressText}`, st.progressText);
           };
           const res = spec.target === 'claude'
             ? await runClaudeCli({
@@ -291,13 +310,14 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
               signal,
               onProgress,
             });
+          if (!active) return res;
           tracker.updateChild(batchId, childId, {
             state: res.status === 'done' ? 'completed' : res.status,
             model: res.model,
             progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
             endedAt: Date.now(),
           });
-          emitWidget();
+          emitWidgetNow();
           return res;
         }
 
@@ -306,39 +326,50 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           runId: childId,
           peerRef,
           task: spec.task,
-          fromName: selfPeerName(),
+          fromName,
           excludePeerId: selfPeerId(),
           wait: spec.wait,
           steerIfBusy: spec.steerIfBusy,
           signal,
           onPeerResolved: peer => {
+            if (!active) return;
             tracker.updateChild(batchId, childId, {
               state: 'running',
               model: peer.model,
               progressText: `正在 @${peer.name} 窗口执行…`,
               currentTool: `peer:${peer.name}`,
             });
-            emitWidget();
+            emitWidgetNow();
           },
         });
+        if (!active) return res;
         tracker.updateChild(batchId, childId, {
           state: res.status === 'done' ? 'completed' : res.status,
           model: res.model,
           progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
           endedAt: Date.now(),
         });
-        emitWidget();
+        emitWidgetNow();
         return res;
-      }));
-
-      const anyFailed = results.some(r => r.status === 'failed');
-      tracker.finishRun(batchId, anyFailed);
-      emitWidget();
-
-      return {
-        content: [{type: 'text', text: formatResultsText(results)}],
-        details: buildOrchestrationDetails(results),
       };
+
+      try {
+        const results = await Promise.all(specs.map(runSpec));
+        tracker.finishRun(batchId, results.some(r => r.status === 'failed'));
+        emitWidgetNow();
+        return {
+          content: [{type: 'text', text: formatResultsText(results)}],
+          details: buildOrchestrationDetails(results),
+        };
+      } catch (error) {
+        tracker.finishRun(batchId, true);
+        throw error;
+      } finally {
+        // Other branches may still report progress after Promise.all rejects.
+        active = false;
+        clearTimeout(emitTimer);
+        pendingUpdate = undefined;
+      }
     },
   });
 
@@ -357,7 +388,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           const res = await callPeer(peer.socketPath, {
             type: 'steer',
             message: params.message,
-            from: selfPeerName(),
+            from: await selfPeerName(),
           }, 15_000, signal);
           return {
             content: [{type: 'text', text: res.ok ? `已向 @${peer.name} 发送实时引导` : `引导失败: ${res.error}`}],
@@ -381,7 +412,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         runId: childId,
         peerRef: params.peer,
         task: params.message,
-        fromName: selfPeerName(),
+        fromName: await selfPeerName(),
         excludePeerId: selfPeerId(),
         wait: params.wait,
         signal,
@@ -426,7 +457,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           type: 'handoff',
           summary: params.summary,
           goal: params.goal,
-          from: selfPeerName(),
+          from: await selfPeerName(),
           newSession: params.newSession,
           autoSend: params.autoSend ?? true,
         }, 30_000, signal);

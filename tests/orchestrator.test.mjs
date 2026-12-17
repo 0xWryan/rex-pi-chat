@@ -20,7 +20,7 @@ import {
 } from '../dist/orchestrator.js';
 import orchestratorExtension from '../dist/orchestrator-extension.js';
 import {
-  buildHandoffPacket, callPeer, createChatPeerServer, findPeer, isAbortError, listPeers,
+  buildHandoffPacket, callPeer, createChatPeerServer, findPeer, isAbortError, listPeers, PeerServer,
 } from '../dist/peer-bus.js';
 import {SubagentPanel, subagentPanelLayout} from '../dist/subagent-panel.js';
 import {
@@ -113,6 +113,69 @@ test('direct CLI status follows structured events without copying panel previews
   assert.doesNotMatch(directActivity(claude, 'Claude Code'), /secret/);
 });
 
+test('orchestrator cancels queued progress when a worker rejects before launch', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'orch-reject-'));
+  const original = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (original === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = original;
+    await rm(dir, {recursive: true, force: true});
+  });
+  const tools = new Map();
+  orchestratorExtension({registerTool: tool => tools.set(tool.name, tool)});
+  let calls = 0;
+  const record = () => { calls++; };
+  const ctx = {cwd: dir, hasUI: true, ui: {setWidget: record}};
+  // runCli checks cancellation immediately after queuing its initial progress.
+  const signal = {get aborted() { throw new Error('test rejection'); }};
+  await assert.rejects(tools.get('orchestrate_agents').execute(
+    'reject', {target: 'codex', task: 'test'}, signal, record, ctx,
+  ), /test rejection/);
+  const before = calls;
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(calls, before);
+});
+
+test('a pending peer update cannot overwrite a synchronous rename', async t => {
+  const peersDir = await mkdtemp(join(tmpdir(), 'peer-rename-'));
+  const peer = new PeerServer({cwd: peersDir, peersDir, name: 'old'}, {});
+  t.after(async () => {
+    await peer.close();
+    await rm(peersDir, {recursive: true, force: true});
+  });
+  await peer.start();
+  peer.update({phase: 'ready'});
+  await Promise.resolve(); // Let the queued writer take its snapshot.
+  peer.setName('new');
+  await peer.metaWriteChain;
+  const info = JSON.parse(await readFile(peer.metaPath, 'utf8'));
+  assert.equal(info.name, 'new');
+  assert.equal(info.phase, 'ready');
+});
+
+test('CLI rejects oversized events and drains large traces without losing messages', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'cli-events-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const executable = join(cwd, 'fake-codex');
+  await writeFile(executable, [
+    '#!' + process.execPath,
+    'const big = process.argv.at(-1) === "overflow";',
+    'const text = "x".repeat(big ? 17 * 1024 * 1024 : 128 * 1024);',
+    'for (let i = 0; i < (big ? 1 : 8); i++) console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:text+i}}));',
+    'console.log(JSON.stringify({type:"turn.completed"}));',
+  ].join('\n'), {mode: 0o700});
+  const options = {cwd, executable, tracePath: join(cwd, 'trace')};
+  const overflow = await runCodexCli({...options, task: 'overflow'});
+  assert.equal(overflow.status, 'failed');
+  assert.match(overflow.error, /单行事件超过/);
+  const valid = await runCodexCli({...options, task: 'valid'});
+  assert.equal(valid.status, 'done');
+  assert.ok(valid.output.endsWith('7'));
+  const lines = (await readFile(options.tracePath, 'utf8')).trim().split('\n');
+  assert.deepEqual(lines.map(line => JSON.parse(line).message.content[0].text.at(-1)), [...'01234567']);
+});
+
 test('Direct commands preserve code, apply sandbox on resume, and require a complete Codex turn', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'direct-args-'));
   t.after(() => rm(cwd, {recursive: true, force: true}));
@@ -157,10 +220,11 @@ test('Bundled Pi persists direct-only sessions, aligns mixed turns and isolates 
     env: {HOME: cwd, PI_OFFLINE: '1'},
   };
   const executable = join(cwd, 'fake-codex');
+  const workerOutput = '测试'.repeat(5000) + 'worker result';
   await writeFile(executable, [
-    '#!/bin/sh',
-    'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"worker result"}}\'',
-    'echo \'{"type":"turn.completed"}\'',
+    '#!' + process.execPath,
+    `console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:${JSON.stringify(workerOutput)}}}));`,
+    'console.log(JSON.stringify({type:"turn.completed"}));',
   ].join('\n'), {mode: 0o700});
   const first = new Chat(options);
   let session;
@@ -182,7 +246,8 @@ test('Bundled Pi persists direct-only sessions, aligns mixed turns and isolates 
   const chat = new Chat({...options, session});
   try {
     await chat.start();
-    assert.equal(chat.snapshot().items.filter(i => i.kind === 'assistant' && i.text === 'worker result').length, 1);
+    assert.equal(chat.snapshot().items.filter(i => i.kind === 'assistant' && i.text === workerOutput).length, 1);
+    assert.equal(chat.snapshot().items.find(i => i.kind === 'tool').details.results[0].output, workerOutput);
     await chat.runDirectWorker('codex', {task: 'last', executable});
     const checkpoints = rewindCheckpoints(chat.snapshot().items);
     assert.deepEqual(checkpoints.map(c => c.text), ['/codex first', 'ordinary', '/codex last']);

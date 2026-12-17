@@ -42,7 +42,15 @@ export async function readSessionOrigin(file?: string): Promise<ForkOrigin | und
 }
 
 const archiveDir = () => join(agentDir(), 'pi-chat', 'archive');
-const marker = (id: string) => createHash('sha256').update(id).digest('hex');
+const markerCache = new Map<string, string>();
+const marker = (id: string) => {
+  const cached = markerCache.get(id);
+  if (cached !== undefined) return cached;
+  const hash = createHash('sha256').update(id).digest('hex');
+  if (markerCache.size >= 1024) markerCache.clear();
+  markerCache.set(id, hash);
+  return hash;
+};
 
 const pinDir = () => join(agentDir(), 'pi-chat', 'pins');
 
@@ -395,14 +403,15 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
     }
     if (!meta.valid || !meta.id) return undefined;
     if (meta.cwd && meta.cwd !== project && meta.canonicalCwd !== project) return undefined;
+    const hash = pins.size || archived.size ? marker(meta.id) : '';
     const session: Session = {
       id: meta.id,
       path,
       title: meta.title || '新会话',
       preview: meta.preview || '',
       parent: meta.parent,
-      pinned: pins.has(marker(meta.id)),
-      archived: archived.has(marker(meta.id)),
+      pinned: pins.size > 0 && pins.has(hash),
+      archived: archived.size > 0 && archived.has(hash),
       modified: info.mtimeMs,
       messages: meta.messages ?? 0,
     };

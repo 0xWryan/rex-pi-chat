@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
-import {chmodSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
-import {lstat, readdir, readFile, rm} from 'node:fs/promises';
+import {chmodSync, mkdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createConnection, createServer, type Server, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
@@ -101,6 +101,9 @@ export class PeerServer {
   private server?: Server;
   private closed = false;
   private readonly connections = new Set<Socket>();
+  private metaWriteChain: Promise<void> = Promise.resolve();
+  private metaWriteQueued = false;
+  private metaWriteSeq = 0;
   isComposerBusy?: () => boolean;
 
   constructor(
@@ -135,23 +138,55 @@ export class PeerServer {
 
   setName(name: string): PeerInfo {
     const clean = oneLine(name).replace(/^@+/, '').trim();
-    if (clean) this.update({name: clean});
+    if (clean) {
+      this.info = {...this.info, name: clean, updatedAt: Date.now()};
+      this.writeMetaSync();
+    }
     return this.info;
   }
 
   update(patch: Partial<Omit<PeerInfo, 'id' | 'pid' | 'socketPath' | 'startedAt'>>): void {
     this.info = {...this.info, ...patch, updatedAt: Date.now()};
-    this.writeMeta();
+    this.scheduleMetaWrite();
   }
 
-  private writeMeta(): void {
+  private writeMetaSync(): void {
     if (this.closed) return;
+    const tmpPath = `${this.metaPath}.${++this.metaWriteSeq}.tmp`;
     try {
       mkdirSync(this.dir, {recursive: true, mode: 0o700});
-      writeFileSync(this.metaPath, JSON.stringify(this.info, null, 2) + '\n', {mode: 0o600});
+      writeFileSync(tmpPath, JSON.stringify(this.info, null, 2) + '\n', {mode: 0o600});
+      renameSync(tmpPath, this.metaPath);
     } catch {
+      try { rmSync(tmpPath, {force: true}); } catch { /* ignore */ }
       // Best-effort peer discovery metadata.
     }
+  }
+
+  private scheduleMetaWrite(): void {
+    if (this.closed || this.metaWriteQueued) return;
+    this.metaWriteQueued = true;
+    this.metaWriteChain = this.metaWriteChain.then(async () => {
+      this.metaWriteQueued = false;
+      if (this.closed) return;
+      const payload = JSON.stringify(this.info, null, 2) + '\n';
+      const seq = ++this.metaWriteSeq;
+      const tmpPath = `${this.metaPath}.${seq}.tmp`;
+      try {
+        await mkdir(this.dir, {recursive: true, mode: 0o700});
+        if (this.closed) return;
+        await writeFile(tmpPath, payload, {mode: 0o600});
+        // setName publishes synchronously. Keep the version check and rename indivisible.
+        if (this.closed || seq !== this.metaWriteSeq) {
+          await rm(tmpPath, {force: true}).catch(() => undefined);
+          return;
+        }
+        renameSync(tmpPath, this.metaPath);
+      } catch {
+        await rm(tmpPath, {force: true}).catch(() => undefined);
+        // Best-effort peer discovery metadata.
+      }
+    });
   }
 
   async start(): Promise<void> {
@@ -174,7 +209,7 @@ export class PeerServer {
       throw error;
     }
     try { chmodSync(this.socketPath, 0o600); } catch { /* ignore */ }
-    this.writeMeta();
+    this.writeMetaSync();
   }
 
   private handleConnection(socket: Socket): void {
@@ -182,6 +217,7 @@ export class PeerServer {
     socket.setTimeout(15_000, () => socket.destroy());
     socket.setEncoding('utf8');
     let buf = '';
+    let bufBytes = 0;
     let handled = false;
     let responded = false;
     const ac = new AbortController();
@@ -199,19 +235,24 @@ export class PeerServer {
       this.connections.delete(socket);
       if (!responded) ac.abort();
     });
-    socket.on('data', chunk => {
+    socket.on('data', (chunk: string) => {
       if (handled) return;
-      buf += chunk;
-      if (Buffer.byteLength(buf, 'utf8') > MAX_SOCKET_MSG_BYTES) {
+      bufBytes += Buffer.byteLength(chunk, 'utf8');
+      if (bufBytes > MAX_SOCKET_MSG_BYTES) {
         handled = true;
+        buf = '';
         reply({ok: false, error: '消息超过 4 MiB 上限'});
         return;
       }
-      const nl = buf.indexOf('\n');
-      if (nl < 0) return;
+      const nlInChunk = chunk.indexOf('\n');
+      if (nlInChunk < 0) {
+        buf += chunk;
+        return;
+      }
       handled = true;
       socket.setTimeout(0);
-      const line = buf.slice(0, nl).trim();
+      const line = (buf + chunk.slice(0, nlInChunk)).trim();
+      buf = '';
       let req: PeerRequest;
       try {
         req = JSON.parse(line) as PeerRequest;
@@ -264,10 +305,18 @@ export class PeerServer {
     this.server = undefined;
     if (server) {
       await new Promise<void>(resolve => {
-        try { server.close(() => resolve()); } catch { resolve(); }
+        const done = () => {
+          clearTimeout(fallback);
+          resolve();
+        };
+        const fallback = setTimeout(done, 1000);
+        fallback.unref();
+        try { server.close(done); } catch { done(); }
         for (const socket of this.connections) socket.destroy();
+        this.connections.clear();
       });
     }
+    await this.metaWriteChain.catch(() => undefined);
     try { rmSync(this.metaPath, {force: true}); } catch { /* ignore */ }
     // Node unlinks the Unix socket it owns when the server closes.
   }
@@ -284,6 +333,7 @@ export function callPeer(
     const socket = createConnection(socketPath);
     socket.setEncoding('utf8');
     let buf = '';
+    let bufBytes = 0;
     let settled = false;
     const onAbort = () => {
       socket.destroy();
@@ -307,11 +357,22 @@ export function callPeer(
       if (settled) return;
       socket.write(JSON.stringify(request) + '\n');
     });
-    socket.on('data', chunk => {
-      buf += chunk;
-      const nl = buf.indexOf('\n');
-      if (nl < 0) return;
-      const line = buf.slice(0, nl).trim();
+    socket.on('data', (chunk: string) => {
+      if (settled) return;
+      bufBytes += Buffer.byteLength(chunk, 'utf8');
+      if (bufBytes > MAX_SOCKET_MSG_BYTES) {
+        buf = '';
+        socket.destroy();
+        finish(() => reject(new Error('Peer 响应超过 4 MiB 上限')));
+        return;
+      }
+      const nlInChunk = chunk.indexOf('\n');
+      if (nlInChunk < 0) {
+        buf += chunk;
+        return;
+      }
+      const line = (buf + chunk.slice(0, nlInChunk)).trim();
+      buf = '';
       socket.destroy();
       finish(() => {
         try {
@@ -338,7 +399,12 @@ export function callPeer(
   });
 }
 
-export async function listPeers(options?: {peersDir?: string; excludeId?: string; verifySocket?: boolean}): Promise<PeerInfo[]> {
+export async function listPeers(options?: {
+  peersDir?: string;
+  excludeId?: string;
+  verifySocket?: boolean;
+  pingTimeoutMs?: number;
+}): Promise<PeerInfo[]> {
   const dir = peersDir(options?.peersDir);
   let names: string[];
   try {
@@ -346,20 +412,20 @@ export async function listPeers(options?: {peersDir?: string; excludeId?: string
   } catch {
     return [];
   }
-  const peers: PeerInfo[] = [];
-  for (const file of names) {
-    if (!file.endsWith('.json')) continue;
+  const pingTimeout = options?.pingTimeoutMs ?? 1500;
+  const jsonFiles = names.filter(file => file.endsWith('.json'));
+  const resolved = await Promise.all(jsonFiles.map(async (file): Promise<PeerInfo | undefined> => {
     const metaPath = join(dir, file);
     let parsed: unknown;
     try {
       parsed = JSON.parse(await readFile(metaPath, 'utf8'));
     } catch {
-      continue;
+      return undefined;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
     const info = parsed as Partial<PeerInfo>;
-    if (typeof info.id !== 'string' || typeof info.pid !== 'number' || typeof info.socketPath !== 'string') continue;
-    if (!/^[\w-]+$/.test(info.id) || file !== info.id + '.json') continue;
+    if (typeof info.id !== 'string' || typeof info.pid !== 'number' || typeof info.socketPath !== 'string') return undefined;
+    if (!/^[\w-]+$/.test(info.id) || file !== info.id + '.json') return undefined;
     const expectedPath = chooseSocketPath(dir, info.id);
     const prune = async () => {
       await rm(metaPath, {force: true}).catch(() => undefined);
@@ -369,23 +435,23 @@ export async function listPeers(options?: {peersDir?: string; excludeId?: string
     };
     if (!isProcessAlive(info.pid)) {
       await prune();
-      continue;
+      return undefined;
     }
-    if (info.socketPath !== expectedPath || (options?.excludeId && info.id === options.excludeId)) continue;
+    if (info.socketPath !== expectedPath || (options?.excludeId && info.id === options.excludeId)) return undefined;
     if (options?.verifySocket) {
-      const pong = await callPeer(info.socketPath, {type: 'ping'}, 1500).catch(() => undefined);
+      const pong = await callPeer(info.socketPath, {type: 'ping'}, pingTimeout).catch(() => undefined);
       if (!pong?.ok) {
         if (!isProcessAlive(info.pid)) {
           await prune();
         }
-        continue;
+        return undefined;
       }
-      if (pong.peer?.id !== info.id || pong.peer.socketPath !== expectedPath) continue;
-      peers.push(pong.peer);
-      continue;
+      if (pong.peer?.id !== info.id || pong.peer.socketPath !== expectedPath) return undefined;
+      return pong.peer;
     }
-    peers.push(info as PeerInfo);
-  }
+    return info as PeerInfo;
+  }));
+  const peers = resolved.filter((peer): peer is PeerInfo => peer !== undefined);
   return peers.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 

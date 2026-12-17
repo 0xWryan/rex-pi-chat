@@ -39,7 +39,23 @@ export type Snapshot = {
 };
 
 const FLUSH_INTERVAL_MS = 30;
+const DIRECT_FLUSH_INTERVAL_MS = 40;
 const MAX_BASH_STREAM_CHARS = 262_144;
+
+function sameGitHead(a?: GitHead, b?: GitHead): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.name === b.name && a.detached === b.detached;
+}
+
+function sameGitStatus(a?: GitStatus, b?: GitStatus): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.dirty !== b.dirty || a.staged !== b.staged || a.modified !== b.modified || a.untracked !== b.untracked) return false;
+  if (a.files.length !== b.files.length) return false;
+  for (let i = 0; i < a.files.length; i++) if (a.files[i] !== b.files[i]) return false;
+  return true;
+}
 
 export class Chat {
   private value: Snapshot = {
@@ -116,6 +132,9 @@ export class Chat {
     clearTimeout(this.legacyTimer);
     this.cancelFlush();
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
+    this.dialogTimers.clear();
+    this.dialogs.length = 0;
+    this.directTracker.clear();
     await this.rpc.close();
   }
 
@@ -352,17 +371,27 @@ export class Chat {
       agent: agentLabel,
       model: options.model,
     }]);
-    const syncDirectWidget = (activity?: string) => {
-      const parsed = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
-      if (parsed) this.asyncWidgets.set('pi-chat-direct-worker', parsed);
+    let directSyncTimer: NodeJS.Timeout | undefined;
+    let pendingDirectActivity: string | undefined;
+    const flushDirectWidget = () => {
+      clearTimeout(directSyncTimer);
+      directSyncTimer = undefined;
+      const activity = pendingDirectActivity;
+      pendingDirectActivity = undefined;
+      if (this.disposed || this.version !== sessionEpoch || this.workEpoch !== runEpoch) return;
+      this.asyncWidgets.set('pi-chat-direct-worker', this.directTracker.snapshot());
       this.set({
-        items: this.transcript.snapshot(),
         asyncSubagents: this.mergedAsyncSubagents(),
-        ...(activity ? {activity} : {}),
+        ...(activity && this.value.phase !== 'stopping' && this.value.activity !== activity ? {activity} : {}),
       });
     };
-    const parsedInitial = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
-    if (parsedInitial) this.asyncWidgets.set('pi-chat-direct-worker', parsedInitial);
+    const scheduleDirectWidget = (activity?: string) => {
+      if (activity !== undefined) pendingDirectActivity = activity;
+      if (directSyncTimer) return;
+      directSyncTimer = setTimeout(flushDirectWidget, DIRECT_FLUSH_INTERVAL_MS);
+      directSyncTimer.unref?.();
+    };
+    this.asyncWidgets.set('pi-chat-direct-worker', this.directTracker.snapshot());
     this.set({
       phase: 'working',
       activity: 'Starting ' + workerLabel + '…',
@@ -382,7 +411,7 @@ export class Chat {
         turnCount: st.turnCount,
         toolCount: st.toolCount,
       });
-      syncDirectWidget(this.value.phase === 'stopping' ? undefined : directActivity(st, workerLabel));
+      scheduleDirectWidget(this.value.phase === 'stopping' ? undefined : directActivity(st, workerLabel));
     };
 
     let res: OrchestratedTaskResult;
@@ -397,6 +426,10 @@ export class Chat {
         exitCode: 1, durationMs: Date.now() - (userItem?.timestamp ?? Date.now()),
         error: errorText(error), output: '',
       };
+    } finally {
+      clearTimeout(directSyncTimer);
+      directSyncTimer = undefined;
+      pendingDirectActivity = undefined;
     }
 
     if (this.activeWorkerAbort === ac) this.activeWorkerAbort = undefined;
@@ -410,8 +443,7 @@ export class Chat {
       endedAt: Date.now(),
     });
     this.directTracker.finishRun(toolId, res.status === 'failed');
-    const parsedDone = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
-    if (parsedDone) this.asyncWidgets.set('pi-chat-direct-worker', parsedDone);
+    this.asyncWidgets.set('pi-chat-direct-worker', this.directTracker.snapshot());
 
     this.transcript.tool(toolId, {
       name: 'orchestrate_agents',
@@ -470,6 +502,7 @@ export class Chat {
         status: res.status,
         model: res.model,
         durationMs: res.durationMs,
+        // Keep the legacy preview bounded. The nested result holds the full response.
         output: res.output.slice(0, 8000),
         error: res.error,
         resumeId: res.claudeSessionId ?? res.codexSessionId,
@@ -896,14 +929,20 @@ export class Chat {
       gitSummary(this.options.cwd),
       localBranches(this.options.cwd),
     ]);
-    if (change === this.branchChange && !this.disposed) this.set({branch: summary.branch, git: summary.git});
+    if (change === this.branchChange && !this.disposed
+      && (!sameGitHead(this.value.branch, summary.branch) || !sameGitStatus(this.value.git, summary.git))) {
+      this.set({branch: summary.branch, git: summary.git});
+    }
     return {head: this.value.branch, names};
   }
 
   async refreshGit(): Promise<GitStatus | undefined> {
     const change = this.branchChange;
     const {branch, git} = await gitSummary(this.options.cwd);
-    if (change === this.branchChange && !this.disposed) this.set({branch, git});
+    if (change === this.branchChange && !this.disposed
+      && (!sameGitHead(this.value.branch, branch) || !sameGitStatus(this.value.git, git))) {
+      this.set({branch, git});
+    }
     return git;
   }
 

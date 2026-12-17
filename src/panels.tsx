@@ -20,9 +20,10 @@ const IS_REX = Boolean(rexContext());
 // Four logical pixels across, with half blocks to compensate for tall terminal cells.
 const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
 
-export function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree}: {
+export const Welcome = memo(function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree}: {
   width: number; height: number; onResume: () => void; onChangelog: () => void; onQuit: () => void;
   project?: string; recent?: Session[]; onSelect?: (session: Session) => void; onWorktree?: () => void;
+  theme?: typeof color;
 }) {
   const card = Math.min(68, width);
   const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, 3) : undefined;
@@ -64,7 +65,7 @@ export function Welcome({width, height, onResume, onChangelog, onQuit, project, 
       })}
     </Box>}
   </Box>;
-}
+});
 
 export const CHANGELOG = [
   {label: 'Pi Chat v' + pkg.version},
@@ -157,6 +158,8 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
   return {modelLabel, levelLabel, levelOffset, modelOffset};
 }
 
+const INLINE_GUIDE_LABEL_WIDTH = widthOf('Enter 引导 · Alt+Enter 排队') + 6;
+
 export const Composer = memo(function Composer({
   layout, value, view, model, thinking, busy, canGuide = busy, stopping = false, ready, offline, focused = true, planMode = false,
   onEdit, onModel, onThinking, filenames = [], onManage,
@@ -198,11 +201,15 @@ export const Composer = memo(function Composer({
         : busy
           ? {labels: ['Enter 引导 · Alt+Enter 排队', 'Enter 引导', '引导'], glyph: '▸', tone: color.inlineCode}
           : undefined;
-  const inlineGuide = canGuide && !value && !planMode && !filenames.length &&
-    composerTriggerLayout(width, model, thinking).modelOffset < widthOf('Enter 引导 · Alt+Enter 排队') + 6;
+  const baseTrigger = canGuide && !value && !planMode && !filenames.length
+    ? composerTriggerLayout(width, model, thinking)
+    : undefined;
+  const inlineGuide = Boolean(baseTrigger && baseTrigger.modelOffset < INLINE_GUIDE_LABEL_WIDTH);
   const hideBadge = inlineGuide || (blocked && !value);
   const minimum = modeBadge && !hideBadge ? widthOf(modeBadge.labels.at(-1)!) + 6 : 0;
-  const {modelLabel, levelLabel, modelOffset} = composerTriggerLayout(width, model, thinking, minimum);
+  const {modelLabel, levelLabel, modelOffset} = !minimum && baseTrigger
+    ? baseTrigger
+    : composerTriggerLayout(width, model, thinking, minimum);
   const rule = isLocalShell || isShell
     ? color.warning
     : planMode
@@ -210,7 +217,7 @@ export const Composer = memo(function Composer({
       : focused ? color.borderActive : color.border;
   const glyph = modeBadge ? modeBadge.glyph : '❯';
   const glyphTone = modeBadge ? modeBadge.tone : (focused ? color.brand : color.muted);
-  const hint = offline
+  const statusHint = offline
     ? '可继续编辑草稿'
     : stopping ? '正在停止任务…'
     : blocked ? '任务运行中 · Esc 停止'
@@ -221,8 +228,10 @@ export const Composer = memo(function Composer({
         : planMode
           ? 'Plan 模式 · 输入需求生成只读方案…'
           : inlineGuide ? (width < 30 ? '↵ 引导 · Alt+↵ 排队' : 'Enter 引导 · Alt+↵ 排队')
-          : busy ? '输入补充要求…'
-          : width < 40 ? '输入消息…' : '输入消息 · / 命令 · @ 文件';
+          : busy ? '输入补充要求…' : '';
+  // The terminal draws IME preedit at the cursor before Ink receives any text.
+  const shortcuts = '/ 命令 · @ 文件';
+  const hint = value ? '' : statusHint || (textWidth >= widthOf(shortcuts) + 20 ? shortcuts : '');
   const side = <Text color={rule}>│</Text>;
   const draftCounter = value && (view.lineCount > 1 || value.length >= 120)
     ? `${view.lineCount} 行 · ${value.length} 字`
@@ -242,8 +251,10 @@ export const Composer = memo(function Composer({
         aria-role="textbox" aria-label="消息" aria-state={{multiline: true}}>
         {Array.from({length: layout.inputRows}, (_, index) => <Row key={index} width={inner}>
           <Text color={glyphTone}>{index === 0 ? ` ${glyph} ` : '   '}</Text>
-          {index === 0 && !value
-            ? <Cut text={hint} width={textWidth} tone={color.muted}/>
+          {index === 0 && hint
+            ? <Box width={textWidth} justifyContent="flex-end">
+              <Cut text={hint} width={Math.min(textWidth, widthOf(hint))} tone={color.muted}/>
+            </Box>
             : <PromptText text={view.rows[index] ?? ''} width={textWidth} isFirstLine={index === 0}/>}
         </Row>)}
       </HitBox>
@@ -498,29 +509,45 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
 
 type SplitPreviewLine = {text: string; tone: keyof typeof color; bg?: keyof typeof color; bold?: boolean};
 
-export function formatSplitPreview(lines: readonly string[] | undefined, width: number, diffMode: boolean): SplitPreviewLine[] {
-  if (!lines?.length || width < 4) return [];
+export function formatSplitPreview(
+  lines: readonly string[] | undefined,
+  width: number,
+  diffMode: boolean,
+  maxRows = Infinity,
+): SplitPreviewLine[] {
+  if (!lines?.length || width < 4 || maxRows <= 0) return [];
+  const limit = Math.min(lines.length, maxRows);
   if (diffMode) {
     const classify = createDiffClassifier();
-    return lines.map((line, i) => {
-      if (i === 0) return {text: clip(line, width), tone: 'text', bold: true};
-      const kind = classify(line);
-      if (kind === 'add') return {text: clip(line, width), tone: 'success', bg: 'diffAddBg'};
-      if (kind === 'remove') return {text: clip(line, width), tone: 'error', bg: 'diffDelBg'};
-      if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || kind === 'header') {
-        return {text: clip(line, width), tone: 'muted'};
+    const out: SplitPreviewLine[] = [];
+    for (let i = 0; i < limit; i++) {
+      const line = lines[i]!;
+      if (i === 0) {
+        out.push({text: clip(line, width), tone: 'text', bold: true});
+        continue;
       }
-      return {text: clip(line, width), tone: 'secondary'};
-    });
+      const kind = classify(line);
+      if (kind === 'add') out.push({text: clip(line, width), tone: 'success', bg: 'diffAddBg'});
+      else if (kind === 'remove') out.push({text: clip(line, width), tone: 'error', bg: 'diffDelBg'});
+      else if (line.startsWith('@@') || line.startsWith('diff --') || line.startsWith('index ') || kind === 'header') {
+        out.push({text: clip(line, width), tone: 'muted'});
+      } else {
+        out.push({text: clip(line, width), tone: 'secondary'});
+      }
+    }
+    return out;
   }
   const out: SplitPreviewLine[] = [];
-  for (let i = 0; i < lines.length; i++) {
+  for (let i = 0; i < lines.length && out.length < maxRows; i++) {
     const line = lines[i]!;
     if (i === 0) out.push({text: clip(line, width), tone: 'text', bold: true});
     else if (i === 1) out.push({text: clip(line, width), tone: 'muted'});
     else if (!line) out.push({text: '', tone: 'secondary'});
     else {
-      for (const wrapped of wrap(line, width)) out.push({text: wrapped, tone: 'secondary'});
+      for (const wrapped of wrap(line, width)) {
+        out.push({text: wrapped, tone: 'secondary'});
+        if (out.length >= maxRows) break;
+      }
     }
   }
   return out;
@@ -689,7 +716,6 @@ export const DialogPanel = memo(function DialogPanel({
       </HitBox>}
       {splitDashboard ? (() => {
         const currentOption = panel.options?.[safeSelected];
-        const previewLines = formatSplitPreview(currentOption?.preview, previewWidth, diffView);
         const listNodes: React.ReactNode[] = [];
         options.forEach((option, index) => {
           const hovered = first + index === safeSelected;
@@ -712,6 +738,7 @@ export const DialogPanel = memo(function DialogPanel({
           </HitBox>);
         });
         const totalRows = Math.max(listNodes.length, metrics.dashboardRows);
+        const previewLines = formatSplitPreview(currentOption?.preview, previewWidth, diffView, totalRows);
         return <Box width={bodyWidth} flexDirection="column">
           {Array.from({length: totalRows}, (_, rowIdx) => {
             const pLine = previewLines[rowIdx];

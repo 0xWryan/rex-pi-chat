@@ -154,6 +154,11 @@ const toolCache = new WeakMap<Item, {width: number; anchor: number; open: boolea
 const errorCache = new WeakMap<Item, {width: number; anchor: number; open: boolean; palette: typeof color; rows: ChatRow[]}>();
 const noticeCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
 const supervisorCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; rows: ChatRow[]}>();
+const subagentRunCache = new WeakMap<SubagentRun, {width: number; anchor: number; open: boolean; spinner: string; palette: typeof color; rows: ChatRow[]}>();
+const explorationCache = new WeakMap<ToolItem, {width: number; anchor: number; open: boolean; palette: typeof color; tools: ToolItem[]; row: ChatRow}>();
+const turnChangesCache = new WeakMap<Item, {width: number; anchor: number; palette: typeof color; files: TurnFileChange[]; row: ChatRow}>();
+const modelDividerCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; modelNames?: ModelNames; row: ChatRow}>();
+const transitionDividerCache = new WeakMap<Item, {text: string; row: ChatRow}>();
 
 function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string {
   if (!expanded.size) return '';
@@ -515,8 +520,13 @@ function subagentAgentStatus(agent: SubagentAgent, spinner: string): NonNullable
 }
 
 function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
-  const counts = runCounts(run);
   const running = run.status === 'running' || run.status === 'pending';
+  const spinKey = running ? spinner : '';
+  const cached = subagentRunCache.get(run);
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color && cached.spinner === spinKey) {
+    return cached.rows;
+  }
+  const counts = runCounts(run);
   const failed = counts.failed > 0;
   const headerTone = failed ? color.error : running ? color.secondary : color.muted;
   const status: NonNullable<ChatRow['status']> = running
@@ -600,6 +610,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
       });
     }
   }
+  subagentRunCache.set(run, {width, anchor, open, spinner: spinKey, palette: color, rows});
   return rows;
 }
 
@@ -702,16 +713,78 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
   return rows;
 }
 
-function turnChangesRow(changes: TurnFileChange[], anchor: number, id: string, width: number): ChatRow {
+function sameTurnChanges(a: readonly TurnFileChange[], b: readonly TurnFileChange[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!;
+    if (x.path !== y.path || x.added !== y.added || x.removed !== y.removed || x.writes !== y.writes || x.unknown !== y.unknown) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function turnChangesRow(item: Item, changes: TurnFileChange[], anchor: number, id: string, width: number): ChatRow {
+  const cached = turnChangesCache.get(item);
+  if (cached?.width === width && cached.anchor === anchor && cached.palette === color && sameTurnChanges(cached.files, changes)) {
+    return cached.row;
+  }
   const stats = changeStats(changes);
   const text = (width < 32 ? '本轮 ' : '本轮变更 ') + changes.length + ' 个文件';
   const room = width - widthOf(text) - 7;
   const detail = [stats + '  查看变更', stats, '查看'].find(label => widthOf(label) <= room);
-  return {
+  const row: ChatRow = {
     text, tone: color.secondary, marker: '▸', markerTone: color.muted,
     status: detail ? {text: detail, tone: color.muted, delta: true} : undefined,
     turnFiles: changes, tool: 'changes:' + id, skipSelection: true, continued: false, anchor,
   };
+  turnChangesCache.set(item, {width, anchor, palette: color, files: changes, row});
+  return row;
+}
+
+function explorationGroupRow(tools: ToolItem[], width: number, anchor: number, open: boolean): ChatRow {
+  const first = tools[0]!;
+  const cached = explorationCache.get(first);
+  if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color
+    && cached.tools.length === tools.length && cached.tools.every((t, idx) => t === tools[idx])) {
+    return cached.row;
+  }
+  const row: ChatRow = {
+    text: explorationSummary(tools, width), marker: open ? '▾' : '▸', tone: color.muted,
+    markerTone: color.muted, tool: 'steps:' + first.id, children: tools.map(tool => tool.id), anchor, continued: false,
+  };
+  explorationCache.set(first, {width, anchor, open, palette: color, tools, row});
+  return row;
+}
+
+function modelDividerRow(
+  item: Extract<Item, {kind: 'model'}>,
+  width: number,
+  anchor: number,
+  model?: ActiveModel,
+  modelNames?: ModelNames,
+): ChatRow {
+  const cached = modelDividerCache.get(item);
+  if (cached?.width === width && cached.anchor === anchor && cached.model === model && cached.modelNames === modelNames) {
+    return cached.row;
+  }
+  const row: ChatRow = {
+    text: formatModelTransition(item.from, item.to, width, model, modelNames),
+    divider: true,
+    skipSelection: true,
+    continued: false,
+    anchor,
+  };
+  modelDividerCache.set(item, {width, anchor, model, modelNames, row});
+  return row;
+}
+
+function transitionDividerRow(item: Item, text: string): ChatRow {
+  const cached = transitionDividerCache.get(item);
+  if (cached?.text === text) return cached.row;
+  const row: ChatRow = {text, divider: true, skipSelection: true, continued: false};
+  transitionDividerCache.set(item, {text, row});
+  return row;
 }
 
 type ActiveModel = NonNullable<Snapshot['state']>['model'];
@@ -1016,7 +1089,7 @@ function chatRowsAt(
     const anchor = i + anchorOffset;
     if (forkIndex === i) pushForkBanner();
     const change = changes.get(i);
-    if (change) rows.push({text: change, divider: true, skipSelection: true, continued: false}, BLANK_ROW);
+    if (change) rows.push(transitionDividerRow(item, change), BLANK_ROW);
     if (item.kind === 'tool' && subagents.nestedToolIds.has(item.id)) {
       continue;
     }
@@ -1034,8 +1107,7 @@ function chatRowsAt(
       const tools = items.slice(i, end) as ToolItem[];
       const id = 'steps:' + item.id;
       const open = expanded.has(id);
-      pushCached([{text: explorationSummary(tools, width), marker: open ? '▾' : '▸', tone: color.muted,
-        markerTone: color.muted, tool: id, children: tools.map(tool => tool.id), anchor, continued: false}]);
+      pushCached([explorationGroupRow(tools, width, anchor, open)]);
       if (open) {
         tools.forEach((tool, index) => {
           const [header, ...body] = toolRows(tool, width, expanded.has(tool.id), spinner, anchor + index);
@@ -1062,7 +1134,7 @@ function chatRowsAt(
           const changedFiles = turnFileChanges(items, i);
           if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
           if (changedFiles.length > 0) {
-            pushCached([turnChangesRow(changedFiles, anchor, item.id, width)]);
+            pushCached([turnChangesRow(item, changedFiles, anchor, item.id, width)]);
           }
           rows.push(replyRow(item as Item & {text: string; reply: ReplyDetails}, width, anchor, model, modelNames));
         }
@@ -1094,13 +1166,7 @@ function chatRowsAt(
         pushCached(supervisorRows(item, width, anchor));
         break;
       case 'model':
-        rows.push({
-          text: formatModelTransition(item.from, item.to, width, model, modelNames),
-          divider: true,
-          skipSelection: true,
-          continued: false,
-          anchor,
-        });
+        rows.push(modelDividerRow(item, width, anchor, model, modelNames));
         break;
     }
     if (isPlainStep(item) && isPlainStep(items[i + 1])) continue;

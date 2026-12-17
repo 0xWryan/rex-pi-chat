@@ -88,24 +88,58 @@ export async function projectFiles(cwd: string, rel: string, signal: AbortSignal
   return paths;
 }
 
-export function matchPaths(paths: string[], input: string): string[] {
+type PathIndex = {len: number; lower: string[]; nameStart: Int32Array};
+// The cache uses array identity. Replace the array when paths change.
+const pathIndexCache = new WeakMap<readonly string[], PathIndex>();
+
+function indexPaths(paths: readonly string[]): PathIndex {
+  const cached = pathIndexCache.get(paths);
+  if (cached && cached.len === paths.length) return cached;
+  const len = paths.length;
+  const lower = new Array<string>(len);
+  const nameStart = new Int32Array(len);
+  for (let i = 0; i < len; i++) {
+    const key = paths[i]!.toLowerCase();
+    lower[i] = key;
+    nameStart[i] = key.lastIndexOf('/') + 1;
+  }
+  const idx: PathIndex = {len, lower, nameStart};
+  pathIndexCache.set(paths, idx);
+  return idx;
+}
+
+export function matchPaths(paths: readonly string[], input: string): string[] {
   const prefix = input.match(/:\d+(?:-\d+)?$/)?.[0] ?? '';
   const needle = input.slice(0, input.length - prefix.length).toLowerCase();
-  if (!needle) return paths.slice(0, 100).map(path => path + prefix);
+  if (!needle) {
+    const slice = paths.slice(0, 100);
+    return prefix ? slice.map(path => path + prefix) : slice;
+  }
+  const {lower, nameStart} = indexPaths(paths);
+  const needleChars = Array.from(needle);
+  const needleLen = needleChars.length;
+  const firstChar = needleChars[0]!;
   const matches: {path: string; rank: number}[] = [];
-  for (const path of paths) {
-    const key = path.toLowerCase();
-    const name = key.slice(key.lastIndexOf('/') + 1);
-    let index = -1;
-    for (const ch of needle) {
-      index = key.indexOf(ch, index + 1);
+  for (let p = 0; p < paths.length; p++) {
+    const key = lower[p]!;
+    let index = key.indexOf(firstChar);
+    if (index < 0) continue;
+    for (let i = 1; i < needleLen; i++) {
+      index = key.indexOf(needleChars[i]!, index + 1);
       if (index < 0) break;
     }
     if (index < 0) continue;
-    const rank = name.startsWith(needle) ? 0 : name.includes(needle) ? 1 : key.includes(needle) ? 2 : 3;
-    matches.push({path: path + prefix, rank});
+    const ns = nameStart[p]!;
+    let rank: number;
+    if (key.startsWith(needle, ns)) rank = 0;
+    else if (key.indexOf(needle, ns) >= 0) rank = 1;
+    else if (key.includes(needle)) rank = 2;
+    else rank = 3;
+    matches.push({path: paths[p]!, rank});
   }
-  return matches.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length).slice(0, 100).map(m => m.path);
+  matches.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length);
+  const top = matches.length > 100 ? matches.slice(0, 100) : matches;
+  return prefix ? top.map(m => m.path + prefix) : top.map(m => m.path);
 }
 
 function trimUrl(raw: string): string {
@@ -135,6 +169,13 @@ function trimUrl(raw: string): string {
 }
 
 const TARGET_PATTERN = /https?:\/\/[^\s<>"'）），。；！？]+|(?:\.{0,2}\/)?(?:(?:[\p{L}\p{N}_@.\[\]-]+|\([\p{L}\p{N}_@.-]+\))\/)*[\p{L}\p{N}_@\[\]-][\p{L}\p{N}_@.\[\]-]*\.[a-zA-Z0-9]+(?::\d+(?:-\d+|:\d+)?)?/gu;
+const HAS_TARGET_QUICK = /[./]/;
+const HAS_TARGET_PATTERN = new RegExp(TARGET_PATTERN.source, 'u');
+
+export function hasTarget(text: string): boolean {
+  if (!HAS_TARGET_QUICK.test(text)) return false;
+  return HAS_TARGET_PATTERN.test(cleanText(text));
+}
 
 export function targetAt(text: string, column: number): string | undefined {
   const plain = cleanText(text);

@@ -1,6 +1,6 @@
 import type {Point} from './pointer.js';
 import type {ChatRow} from './views.js';
-import {cleanText, clip, widthOf} from './text.js';
+import {cleanText, clip, fastCharWidth, widthOf} from './text.js';
 
 const segments = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
@@ -55,48 +55,115 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
   return fragments.join('\n').replace(/^\n+|\n+$/g, '');
 }
 
+type SearchRowCache = {width: number; prefix: number; shift: number; body: string; lower: string; fast: boolean};
+const searchRowCache = new WeakMap<ChatRow, SearchRowCache>();
+
+function isFastSearchText(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (fastCharWidth(value.charCodeAt(i)) < 0) return false;
+  }
+  return true;
+}
+
+function rowSearchInfo(row: ChatRow, width: number): SearchRowCache {
+  const cached = searchRowCache.get(row);
+  if (cached && cached.width === width) return cached;
+  const {prefix, budget, shift} = rowDisplayGeometry(row, width);
+  const body = row.codeLine !== undefined
+    ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
+    : cleanText(clip(row.text, budget)).slice(shift).replace(/\u00a0/g, ' ');
+  const lower = body.toLowerCase();
+  const fast = lower.length === body.length && isFastSearchText(body);
+  const info: SearchRowCache = {width, prefix, shift, body, lower, fast};
+  searchRowCache.set(row, info);
+  return info;
+}
+
 // Search displayed characters, never style sequences, borders, or action captions.
 export function findMatches(rows: ChatRow[], width: number, query: string): Range[] {
   const matches: Range[] = [];
   if (!query.trim()) return matches;
   const needle = query.trim().toLowerCase();
-  const cells: Point[] = [];
-  let haystack = '';
-  let anchor: number | undefined;
-  function flush() {
-    for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + needle.length)) {
-      matches.push({start: cells[pos]!, end: cells[pos + needle.length - 1]!});
-    }
-    haystack = '';
-    cells.length = 0;
-  }
   const isSearchable = (row?: ChatRow) => Boolean(row && row.text && !row.copy && !row.code && !row.skipSelection && !row.errorAction);
-  rows.forEach((row, y) => {
+
+  type ParaEntry = {row: ChatRow; y: number; info: SearchRowCache; startOffset: number; joinerLen: number};
+  const para: ParaEntry[] = [];
+  let paraLower = '';
+  let paraFast = true;
+  let anchor: number | undefined;
+
+  // Match endpoints arrive in order. Advance through each row and cell only once.
+  function flushFast() {
+    let rowIndex = 0;
+    let column = 0;
+    let cells = 0;
+    function pointAt(pos: number): Point {
+      while (rowIndex + 1 < para.length && para[rowIndex + 1]!.startOffset <= pos) {
+        rowIndex++;
+        column = cells = 0;
+      }
+      const {info, startOffset, joinerLen, y} = para[rowIndex]!;
+      const local = pos - startOffset - joinerLen;
+      while (column < local) cells += fastCharWidth(info.body.charCodeAt(column++));
+      return {x: info.prefix + info.shift + cells, y};
+    }
+    for (let pos = paraLower.indexOf(needle); pos >= 0; pos = paraLower.indexOf(needle, pos + needle.length)) {
+      matches.push({start: pointAt(pos), end: pointAt(pos + needle.length - 1)});
+    }
+  }
+
+  function flush() {
+    if (!para.length) return;
+    if (paraLower.includes(needle)) {
+      if (paraFast) {
+        flushFast();
+      } else {
+        const cells: Point[] = [];
+        let haystack = '';
+        for (let idx = 0; idx < para.length; idx++) {
+          const {row, y, info} = para[idx]!;
+          let x = info.prefix + info.shift;
+          if (row.joiner && haystack) {
+            haystack += row.joiner;
+            for (let i = 0; i < row.joiner.length; i++) cells.push({x, y});
+          }
+          for (const {segment} of segments.segment(info.body)) {
+            const token = segment.toLowerCase();
+            haystack += token;
+            for (let i = 0; i < token.length; i++) cells.push({x, y});
+            x += widthOf(segment);
+          }
+        }
+        for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + needle.length)) {
+          matches.push({start: cells[pos]!, end: cells[pos + needle.length - 1]!});
+        }
+      }
+    }
+    para.length = 0;
+    paraLower = '';
+    paraFast = true;
+  }
+
+  for (let y = 0; y < rows.length; y++) {
+    const row = rows[y]!;
     if (row.anchor !== anchor || row.continued === false || !isSearchable(row)) {
       flush();
       anchor = row.anchor;
     }
-    if (!isSearchable(row)) return;
-    const {prefix, budget, shift} = rowDisplayGeometry(row, width);
-    const body = row.codeLine !== undefined
-      ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
-      : cleanText(clip(row.text, budget)).slice(shift).replace(/\u00a0/g, ' ');
-    // Skip grapheme segmentation on standalone single-row paragraphs that cannot match.
-    const next = rows[y + 1];
-    const standalone = !haystack && (!isSearchable(next) || next?.anchor !== anchor || next?.continued === false);
-    if (standalone && !body.toLowerCase().includes(needle)) return;
-    let x = prefix + shift;
-    if (row.joiner && haystack) {
-      haystack += row.joiner;
-      for (let i = 0; i < row.joiner.length; i++) cells.push({x,y});
+    if (!isSearchable(row)) continue;
+    const info = rowSearchInfo(row, width);
+    const startOffset = paraLower.length;
+    let joinerLen = 0;
+    if (row.joiner && paraLower) {
+      const lowerJoiner = row.joiner.toLowerCase();
+      if (lowerJoiner.length !== row.joiner.length) paraFast = false;
+      paraLower += lowerJoiner;
+      joinerLen = lowerJoiner.length;
     }
-    for (const {segment} of segments.segment(body)) {
-      const token = segment.toLowerCase();
-      haystack += token;
-      for (let i = 0; i < token.length; i++) cells.push({x,y});
-      x += widthOf(segment);
-    }
-  });
+    if (!info.fast) paraFast = false;
+    paraLower += info.lower;
+    para.push({row, y, info, startOffset, joinerLen});
+  }
   flush();
   return matches;
 }

@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
-import {appendFileSync, mkdirSync} from 'node:fs';
+import {appendFileSync, createWriteStream, type WriteStream} from 'node:fs';
+import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 
 import {addWorktree} from './git.js';
@@ -187,10 +188,17 @@ function traceDir(): string {
   return join(agentDir(), 'pi-chat', 'traces');
 }
 
-function appendTraceLine(tracePath: string | undefined, entry: unknown): void {
-  if (!tracePath) return;
+type TraceSink = string | ((line: string) => void);
+
+function appendTraceLine(traceSink: TraceSink | undefined, entry: unknown): void {
+  if (!traceSink) return;
+  const serialized = JSON.stringify(entry) + '\n';
+  if (typeof traceSink === 'function') {
+    traceSink(serialized);
+    return;
+  }
   try {
-    appendFileSync(tracePath, JSON.stringify(entry) + '\n', {mode: 0o600});
+    appendFileSync(traceSink, serialized, {mode: 0o600});
   } catch {
     // Best-effort trace recording.
   }
@@ -260,7 +268,7 @@ export function createClaudeStreamState(): ClaudeStreamState {
 export function applyClaudeStreamEvent(
   state: ClaudeStreamState,
   rawLine: string,
-  tracePath?: string,
+  tracePath?: TraceSink,
 ): boolean {
   const trimmed = rawLine.trim();
   if (!trimmed.startsWith('{')) return false;
@@ -422,6 +430,8 @@ function cliArgs(target: 'claude' | 'codex', options: CliOptions, cwd: string, s
   return args;
 }
 
+const MAX_CLI_LINE_LENGTH = 16 * 1024 * 1024;
+
 async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<OrchestratedTaskResult> {
   const runId = options.runId || `${target}-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
   const startedAt = Date.now();
@@ -456,12 +466,48 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
   if (!tracePath) {
     try {
       const dir = traceDir();
-      mkdirSync(dir, {recursive: true, mode: 0o700});
+      await mkdir(dir, {recursive: true, mode: 0o700});
       tracePath = join(dir, `${runId}.jsonl`);
     } catch {
       tracePath = undefined;
     }
   }
+
+  let traceStream: WriteStream | undefined;
+  let traceDisabled = false;
+  const writeTrace: ((line: string) => void) | undefined = tracePath
+    ? (line: string) => {
+      if (traceDisabled || !tracePath) return;
+      if (!traceStream) {
+        try {
+          traceStream = createWriteStream(tracePath, {flags: 'a', mode: 0o600});
+          traceStream.on('error', () => { traceDisabled = true; });
+        } catch {
+          traceDisabled = true;
+          return;
+        }
+      }
+      try {
+        traceStream.write(line);
+      } catch {
+        traceDisabled = true;
+      }
+    }
+    : undefined;
+  const closeTrace = () => {
+    const stream = traceStream;
+    traceStream = undefined;
+    if (!stream || stream.destroyed || stream.writableEnded) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      const done = () => { clearTimeout(guard); resolve(); };
+      const guard = setTimeout(done, 500);
+      guard.unref();
+      stream.once('finish', done);
+      stream.once('close', done);
+      stream.once('error', done);
+      try { stream.end(); } catch { done(); }
+    });
+  };
 
   const stdin = options.task.startsWith('-') || Buffer.byteLength(options.task) > 32_768;
   const args = cliArgs(target, options, execCwd, stdin);
@@ -470,21 +516,25 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
   options.onProgress?.(streamState);
 
   return new Promise<OrchestratedTaskResult>(resolve => {
-    let stdoutBuf = '';
+    const partialChunks: string[] = [];
+    let partialLength = 0;
+    let overflowError: string | undefined;
     let stderrText = '';
     let aborted = false;
     let settled = false;
 
     let timer: NodeJS.Timeout | undefined;
+    let forceTimer: NodeJS.Timeout | undefined;
     const killChild = () => {
       if (child.killed || child.exitCode !== null) return;
       try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      const force = setTimeout(() => {
+      clearTimeout(forceTimer);
+      forceTimer = setTimeout(() => {
         if (child.exitCode === null) {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
         }
       }, 2000);
-      force.unref?.();
+      forceTimer.unref?.();
     };
 
     const onAbort = () => {
@@ -492,18 +542,20 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       killChild();
     };
 
-    const finish = (exitCode: number | null, err?: string) => {
+    const finish = (exitCode: number | null, err?: string, trailingText = '') => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', onAbort);
+      if (overflowError) err = overflowError;
       const status: OrchestratedTaskResult['status'] = aborted
         ? 'stopped'
         : (err || streamState.isError || exitCode !== 0 || !streamState.receivedResult)
           ? 'failed'
           : 'done';
       const errorMsg = err || streamState.error || (status === 'failed' ? (stderrText.trim() || `${label} 退出码 ${exitCode}`) : undefined);
-      resolve({
+      const result: OrchestratedTaskResult = {
         runId,
         target,
         agent: agentLabel,
@@ -512,7 +564,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
         exitCode: status === 'done' ? 0 : exitCode || (aborted ? 130 : 1),
         durationMs: Date.now() - startedAt,
         model: streamState.model ?? options.model,
-        output: streamState.output || (status === 'done' ? stdoutBuf.trim() : ''),
+        output: streamState.output || (status === 'done' ? trailingText.trim() : ''),
         error: errorMsg,
         sessionFile: tracePath,
         ...(target === 'claude' ? {claudeSessionId: streamState.sessionId} : {codexSessionId: streamState.sessionId}),
@@ -524,7 +576,8 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
           cost: streamState.cost,
           turns: Math.max(1, streamState.turnCount),
         },
-      });
+      };
+      void closeTrace().then(() => resolve(result));
     };
 
     if (options.signal?.aborted) {
@@ -560,16 +613,56 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       }
     });
     child.stdin.end(stdin ? options.task : undefined);
+    let stdoutPaused = false;
     child.stdout.setEncoding('utf8');
+    function exceedsLimit(length: number): boolean {
+      if (partialLength + length <= MAX_CLI_LINE_LENGTH) return false;
+      partialChunks.length = 0;
+      partialLength = 0;
+      overflowError = `${label} 单行事件超过 ${MAX_CLI_LINE_LENGTH} 个字符，已终止任务，输出不完整`;
+      killChild();
+      return true;
+    }
     child.stdout.on('data', (chunk: string) => {
-      stdoutBuf += chunk;
-      let nl: number;
-      while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
-        const line = stdoutBuf.slice(0, nl);
-        stdoutBuf = stdoutBuf.slice(nl + 1);
-        if (applyEvent(streamState, line, tracePath)) {
+      if (overflowError || settled) return;
+      let start = 0;
+      for (let nl = chunk.indexOf('\n'); nl !== -1; nl = chunk.indexOf('\n', start)) {
+        if (exceedsLimit(nl - start)) return;
+        const segment = chunk.slice(start, nl);
+        start = nl + 1;
+        let line: string;
+        if (partialChunks.length > 0) {
+          partialChunks.push(segment);
+          line = partialChunks.join('');
+          partialChunks.length = 0;
+          partialLength = 0;
+        } else {
+          line = segment;
+        }
+        if (applyEvent(streamState, line, writeTrace)) {
           options.onProgress?.(streamState);
         }
+      }
+      if (start < chunk.length) {
+        if (exceedsLimit(chunk.length - start)) return;
+        partialChunks.push(chunk.slice(start));
+        partialLength += chunk.length - start;
+      }
+      // Bound queued writes to the high-water mark plus the current stdout chunk.
+      const stream = traceStream;
+      if (!stdoutPaused && stream?.writableNeedDrain && !traceDisabled) {
+        stdoutPaused = true;
+        child.stdout.pause();
+        const resume = () => {
+          stdoutPaused = false;
+          stream.off('drain', resume);
+          stream.off('error', resume);
+          stream.off('close', resume);
+          child.stdout.resume();
+        };
+        stream.once('drain', resume);
+        stream.once('error', resume);
+        stream.once('close', resume);
       }
     });
     child.stderr.setEncoding('utf8');
@@ -577,15 +670,19 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       stderrText = (stderrText + chunk).slice(-8192);
     });
     child.once('close', (code, signal) => {
-      if (stdoutBuf.trim()) {
-        if (applyEvent(streamState, stdoutBuf, tracePath)) {
+      let trailing = '';
+      if (partialChunks.length > 0) {
+        trailing = partialChunks.join('');
+        partialChunks.length = 0;
+        partialLength = 0;
+        if (trailing.trim() && applyEvent(streamState, trailing, writeTrace)) {
           options.onProgress?.(streamState);
+          trailing = '';
         }
-        stdoutBuf = '';
       }
       const reason = signal ? `${label} 被信号 ${signal} 终止`
         : code === 0 && !streamState.receivedResult ? `${label} 退出时未返回最终 ${target === 'claude' ? 'result' : 'turn.completed'} 事件` : undefined;
-      finish(code, aborted ? undefined : reason);
+      finish(code, aborted ? undefined : reason, trailing);
     });
   });
 }
@@ -611,7 +708,7 @@ export function createCodexStreamState(): ClaudeStreamState {
 export function applyCodexStreamEvent(
   state: ClaudeStreamState,
   rawLine: string,
-  tracePath?: string,
+  tracePath?: TraceSink,
 ): boolean {
   const trimmed = rawLine.trim();
   if (!trimmed.startsWith('{')) return false;
@@ -1036,14 +1133,20 @@ export class OrchestratorWidgetTracker {
     run.endedAt = now;
   }
 
-  widgetLines(): string[] {
-    const snapshot: AsyncStatusSnapshot = {
+  snapshot(): AsyncStatusSnapshot {
+    return {
       kind: 'pi-chat-orchestrator',
       version: 1,
       generatedAt: Date.now(),
-      runs: [...this.runs.values()].slice(-4),
+      runs: [...this.runs.values()].slice(-4).map(run => ({
+        ...run,
+        ...(run.children ? {children: run.children.map(child => ({...child, ...(child.activity ? {activity: {...child.activity}} : {})}))} : {}),
+      })),
     };
-    return [ASYNC_STATUS_WIDGET_PREFIX + JSON.stringify(snapshot)];
+  }
+
+  widgetLines(): string[] {
+    return [ASYNC_STATUS_WIDGET_PREFIX + JSON.stringify(this.snapshot())];
   }
 }
 

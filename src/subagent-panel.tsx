@@ -2,11 +2,11 @@ import {Box, Text} from 'ink';
 import {memo} from 'react';
 
 import {HitBox} from './pointer.js';
-import {Spinner, useSpinnerTick} from './spinner.js';
+import {Spinner, useElapsedDuration} from './spinner.js';
 import {
   formatAgentUsage, runCounts, type SubagentAgent, type SubagentPhase, type SubagentRun, type SubagentStatus,
 } from './subagents.js';
-import {clip, formatDuration, oneLine, shortTokens, widthOf} from './text.js';
+import {clip, oneLine, shortTokens, widthOf} from './text.js';
 import {color, SPINNER_FRAMES} from './theme.js';
 import {Action, Between, Cut, Row} from './views.js';
 
@@ -39,10 +39,9 @@ const Elapsed = memo(function Elapsed({
 }: {
   startedAt?: number; durationMs?: number; running: boolean; tone?: string;
 }) {
-  useSpinnerTick(running && startedAt !== undefined);
-  const ms = running && startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : durationMs;
-  if (ms === undefined || ms <= 0) return null;
-  return <Text color={tone}>{formatDuration(ms)}</Text>;
+  const label = useElapsedDuration(startedAt, durationMs, running);
+  if (!label) return null;
+  return <Text color={tone}>{label}</Text>;
 });
 
 function statusSymbol(status: SubagentStatus): {glyph: string; tone: string} {
@@ -55,13 +54,13 @@ function statusSymbol(status: SubagentStatus): {glyph: string; tone: string} {
   }
 }
 
-function StatusIcon({status}: {status: SubagentStatus}) {
+const StatusIcon = memo(function StatusIcon({status}: {status: SubagentStatus}) {
   if (status === 'running') {
     return <Spinner tone={color.codeKeyword}/>;
   }
   const {glyph, tone} = statusSymbol(status);
   return <Text color={tone}>{glyph}</Text>;
-}
+});
 
 export function subagentPanelLayout(run: SubagentRun, width: number, maxHeight: number) {
   const multiPhase = run.phases.length > 1;

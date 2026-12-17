@@ -9,9 +9,32 @@ import test from 'node:test';
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
 import {createEditorLayout, draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
 import {highlightCodeLine, renderDiffLines, renderHistoryMarkdown, renderMarkdown} from '../dist/markdown.js';
-import {matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from '../dist/references.js';
+import {hasTarget, matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from '../dist/references.js';
 import {MAX_OSC52_BYTES, osc52Sequence, TerminalInput} from '../dist/terminal.js';
 import * as textMod from '../dist/text.js';
+
+test('numeric prefixes do not expose a keyword or type suffix to highlighting', () => {
+  const code = 'const x = 123return + 123Foo + 0XFF;';
+  const styled = highlightCodeLine(code, 'ts');
+  assert.equal(textMod.cleanText(styled), code);
+  assert.ok(styled.endsWith(' x = 123return + 123Foo + 0XFF;'));
+  for (const token of ['const', 'Foo', '123']) assert.notEqual(highlightCodeLine(token, 'ts'), token);
+});
+
+test('clip emits styles only when they affect retained text', () => {
+  assert.equal(textMod.clip('abc\x1b[31mdef', 4), 'abc…');
+  assert.equal(textMod.clip('abc\x1b[31m中文', 5), 'abc…');
+  assert.equal(textMod.clip('a\x1b[31mbcdef', 4), 'a\x1b[31mbc\x1b[0m…');
+});
+
+test('plain and styled text use identical breaks for mixed-width paths and punctuation', () => {
+  const plain = '中文（路径） src/editor.ts …… café—测试。';
+  const styled = plain.replace('路径） src/editor.ts', '\x1b[31m路径） src/editor.ts\x1b[0m');
+  for (let width = 3; width < 40; width++) {
+    const rows = textMod.wrapRows(styled, width).map(row => ({...row, text: textMod.cleanText(row.text)}));
+    assert.deepEqual(rows, textMod.wrapRows(plain, width));
+  }
+});
 
 test('incremental typing, deletion, folds and resizing match fresh grapheme layout', () => {
   const layout = createEditorLayout();
@@ -602,4 +625,45 @@ test('typography: full lane width, heading hierarchy, kinsoku and ordered list a
   const listRows = plain(renderMarkdown(items, 40));
   assert.equal(listRows[0], ' 1. item');
   assert.equal(listRows.at(-1), '10. item');
+});
+
+test('fast BMP/SGR width/clip/wrap, hasTarget, highlightCodeLine tokenizer, and windowed editor motions preserve exact semantics', () => {
+  // hasTarget rejects plain prose with periods while accepting URLs and file paths.
+  assert.equal(hasTarget('1. This is a normal sentence. 中文句号。'), false);
+  assert.equal(hasTarget('See src/app.tsx:42 for details.'), true);
+  assert.equal(hasTarget('Open https://example.com/docs?q=1 now.'), true);
+
+  // Fast BMP+SGR widthOf / clip / hard-wrap match expected widths and preserve SGR across breaks.
+  const styled = '\x1b[38;2;138;184;216m中文标题\x1b[39m alpha_beta_gamma';
+  assert.equal(textMod.widthOf(styled), 25);
+  assert.equal(textMod.cleanText(textMod.clip(styled, 10)), '中文标题 …');
+  const hardWrapped = textMod.wrap('\x1b[31m中文测试abcdef\x1b[39m', 6, true);
+  assert.deepEqual(hardWrapped.map(textMod.cleanText), ['中文测', '试abcd', 'ef']);
+  assert.ok(hardWrapped[1].startsWith('\x1b[31m'));
+  assert.ok(hardWrapped[2].startsWith('\x1b[31m'));
+  // Astral emoji / combining marks fall back to grapheme-safe paths cleanly.
+  assert.equal(textMod.widthOf('👨‍👩‍👧‍👦'), 2);
+  assert.equal(textMod.widthOf('e\u0301'), 1);
+
+  // highlightCodeLine disambiguates division vs JS regex literals cleanly.
+  const div = highlightCodeLine('const ratio = total / count / 2;', 'ts');
+  assert.equal(textMod.cleanText(div), 'const ratio = total / count / 2;');
+  assert.ok(div.includes('\x1b[38;2;') && !div.includes('/ count /\x1b[39m'));
+  const reAfterReturn = highlightCodeLine('return /foo\\/bar/gi.test(x); // ok', 'ts');
+  assert.equal(textMod.cleanText(reAfterReturn), 'return /foo\\/bar/gi.test(x); // ok');
+  assert.ok(reAfterReturn.includes('/foo\\/bar/gi\x1b[39m'));
+  assert.ok(reAfterReturn.includes('// ok\x1b[39m'));
+
+  // Windowed wordBefore/wordAfter & cached navigation across multi-line drafts.
+  let d = draft('first line words\nsecond line 中文测试\nthird_word!');
+  d = edit(d, '', {meta: true, leftArrow: true}, 40);
+  assert.equal(d.cursor, 'first line words\nsecond line 中文测试\n'.length);
+  d = edit(d, '', {meta: true, leftArrow: true}, 40);
+  assert.equal(d.text.slice(d.cursor, d.cursor + 2), '测试');
+  d = edit(d, '', {meta: true, rightArrow: true}, 40);
+  assert.equal(d.text.slice(0, d.cursor), 'first line words\nsecond line 中文测试');
+  d = edit(d, '', {meta: true, rightArrow: true}, 40);
+  assert.equal(d.text.slice(0, d.cursor), 'first line words\nsecond line 中文测试\nthird_word');
+  d = edit(d, '', {meta: true, rightArrow: true}, 40);
+  assert.equal(d.cursor, d.text.length);
 });

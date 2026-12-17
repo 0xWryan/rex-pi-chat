@@ -13,7 +13,10 @@ import {
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
 import {renderMarkdown} from '../dist/markdown.js';
-import {CHANGELOG, DialogPanel, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
+import {CHANGELOG, DialogPanel, formatSplitPreview, measurePanel, SlashPopup, slashBounds, Welcome} from '../dist/panels.js';
+import {OrchestratorWidgetTracker} from '../dist/orchestrator.js';
+import {DEFAULT_UI_SETTINGS, readUiSettings, writeUiSettings, writeUiSettingsAsync} from '../dist/settings.js';
+import {indexSubagents, parseAsyncWidgetSnapshot} from '../dist/subagents.js';
 import pkg from '../package.json' with {type: 'json'};
 import {LAYER, Pointer} from '../dist/pointer.js';
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
@@ -132,6 +135,28 @@ test('Pointer prioritizes higher layer over smaller underlying hit target and su
   // Click outside popup with minLayer = LAYER.popup: misses (allowing outside click to dismiss popup)
   assert.equal(pointer.press({x: 2, y: 2}, 'main', LAYER.popup), false);
   assert.deepEqual(hits, ['popupItem', 'popupBox']);
+});
+
+test('soft wrap joiners preserve CJK and emoji cell coordinates across search paths', () => {
+  for (const prefix of ['中文', '中😀']) {
+    const rows = [
+      {text: prefix + '甲', anchor: 0, continued: false},
+      {text: '乙' + prefix + '尾', anchor: 0, continued: true, joiner: ' '},
+    ];
+    const [hit] = findMatches(rows, 40, '甲 乙' + prefix + '尾');
+    assert.deepEqual(hit, {start: {x: 4, y: 0}, end: {x: 6, y: 1}});
+    assert.equal(selectedText(rows, 40, hit), '甲 乙' + prefix + '尾');
+  }
+});
+
+test('dense matches retain cell coordinates across long wrapped paragraphs', () => {
+  const rows = Array.from({length: 2000}, (_, y) => ({text: '中a'.repeat(20), anchor: 0, continued: y > 0}));
+  const hits = findMatches(rows, 80, 'a');
+  assert.equal(hits.length, 40000);
+  assert.deepEqual(hits[0].start, {x: 2, y: 0});
+  assert.deepEqual(hits.at(-1).end, {x: 59, y: 1999});
+  const across = findMatches(rows, 80, 'a中');
+  assert.deepEqual(across[19], {start: {x: 59, y: 0}, end: {x: 0, y: 1}});
 });
 
 test('findMatches does not concatenate unrelated tool/thinking/table/notice lines and clips truncated headers', () => {
@@ -575,4 +600,100 @@ test('model and thinking switches render centered dividers immediately, collapse
     {provider: 'deepseek', id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', level: 'high'},
   ), true);
   assert.equal(transcript.snapshot().filter(item => item.kind === 'model').length, 1);
+});
+
+test('chatRows preserves 100% row references across exploration groups, turn changes, subagents, and model dividers', t => {
+  t.after(() => applyScheme('dark'));
+  const items = [
+    {kind: 'user', id: 'u1', text: '分析并修改代码'},
+    {kind: 'tool', id: 'r1', name: 'read', args: {path: 'src/a.ts'}, status: 'done', output: 'a'},
+    {kind: 'tool', id: 'r2', name: 'grep', args: {pattern: 'foo'}, status: 'done', output: 'b'},
+    {kind: 'tool', id: 'e1', name: 'edit', args: {path: 'src/a.ts', oldText: 'const a = 1;', newText: 'const a = 2;'}, status: 'done', output: 'ok'},
+    {
+      kind: 'tool', id: 's1', name: 'orchestrate_agents', status: 'done', output: 'done', duration: 2500,
+      args: {tasks: [{agent: 'claude', task: 'review'}, {agent: 'codex', task: 'test'}]},
+      details: {
+        mode: 'parallel',
+        results: [
+          {agent: 'claude', status: 'done', output: 'ok', durationMs: 1200},
+          {agent: 'codex', status: 'done', output: 'pass', durationMs: 1500},
+        ],
+      },
+    },
+    {kind: 'assistant', id: 'a1', text: '已完成修改。', reply: {model: 'sonnet', durationMs: 1800, turnIndex: 0}},
+    {kind: 'model', id: 'm1', from: {id: 'sonnet'}, to: {id: 'opus'}},
+    {kind: 'user', id: 'u2', text: '继续'},
+    {kind: 'assistant', id: 'a2', text: '好的。', reply: {model: 'opus', durationMs: 900, turnIndex: 1}},
+  ];
+  const expanded = new Set();
+  const first = chatRows(items, 90, expanded);
+  const second = chatRows(items, 90, expanded);
+  assert.equal(first.length, second.length);
+  for (let i = 0; i < first.length; i++) {
+    assert.equal(first[i], second[i], `row ${i} (${first[i].text}) should preserve object identity`);
+  }
+
+  // indexSubagents reuses the exact same result across streaming tail updates when tools are unchanged.
+  const idxBefore = indexSubagents(items);
+  const withStream = [...items, {kind: 'assistant', id: 'stream', text: '流式增量文本'}];
+  const idxDuringStream = indexSubagents(withStream);
+  assert.equal(idxDuringStream, idxBefore);
+
+  // Adding a new tool invalidates indexSubagents cleanly.
+  const withNewTool = [...items, {kind: 'tool', id: 'r3', name: 'read', args: {path: 'src/b.ts'}, status: 'done', output: 'ok'}];
+  const idxAfterTool = indexSubagents(withNewTool);
+  assert.notEqual(idxAfterTool, idxBefore);
+  assert.equal(idxAfterTool.runs.length, 1);
+
+  // Theme switch invalidates cached palette-dependent rows cleanly.
+  applyScheme('light');
+  const lightRows = chatRows(items, 90, expanded);
+  const darkChangesRow = first.find(r => r.turnFiles);
+  const lightChangesRow = lightRows.find(r => r.turnFiles);
+  assert.ok(darkChangesRow && lightChangesRow);
+  assert.notEqual(darkChangesRow, lightChangesRow);
+  assert.notEqual(darkChangesRow.tone, lightChangesRow.tone);
+});
+
+test('formatSplitPreview honors maxRows cap, OrchestratorWidgetTracker.snapshot matches widgetLines, and writeUiSettingsAsync persists in order', async () => {
+  const manyDiff = ['src/big.ts (+500 -500)', ...Array.from({length: 500}, (_, i) => (i % 2 ? '+' : '-') + 'line ' + i)];
+  const boundedDiff = formatSplitPreview(manyDiff, 40, true, 12);
+  assert.equal(boundedDiff.length, 12);
+  assert.equal(boundedDiff[0].bold, true);
+  assert.equal(boundedDiff[1].tone, 'error');
+  assert.equal(boundedDiff[2].tone, 'success');
+
+  const manyText = ['Title', 'Meta', ...Array.from({length: 200}, (_, i) => 'paragraph line ' + i)];
+  const boundedText = formatSplitPreview(manyText, 40, false, 8);
+  assert.equal(boundedText.length, 8);
+
+  const tracker = new OrchestratorWidgetTracker();
+  tracker.startRun('run-1', 'codex', [{id: 'run-1-0', agent: 'codex', kind: 'codex', model: 'gpt-5'}]);
+  tracker.updateChild('run-1', 'run-1-0', {progressText: 'Running tests', currentTool: 'Bash npm test', turnCount: 2, toolCount: 3});
+  const directSnap = tracker.snapshot();
+  const parsedSnap = parseAsyncWidgetSnapshot(tracker.widgetLines());
+  assert.deepEqual(directSnap.runs, parsedSnap.runs);
+  // Mutating tracker after snapshot must not mutate previously returned snapshot.
+  tracker.finishRun('run-1', false);
+  assert.equal(directSnap.runs[0].state, 'running');
+  assert.equal(tracker.snapshot().runs[0].state, 'completed');
+
+  const dir = await mkdtemp(join(tmpdir(), 'pi-chat-settings-async-'));
+  try {
+    const file = join(dir, 'settings.json');
+    const p1 = writeUiSettingsAsync({...DEFAULT_UI_SETTINGS, theme: 'grok'}, file);
+    const p2 = writeUiSettingsAsync({...DEFAULT_UI_SETTINGS, theme: 'tokyo', statusLine: 'detailed'}, file);
+    assert.equal(p1, p2);
+    await Promise.all([p1, p2]);
+    const loaded = readUiSettings(file);
+    assert.equal(loaded.theme, 'tokyo');
+    assert.equal(loaded.statusLine, 'detailed');
+    const stale = writeUiSettingsAsync({...DEFAULT_UI_SETTINGS, theme: 'tokyo'}, file);
+    await Promise.resolve();
+    writeUiSettings({...DEFAULT_UI_SETTINGS, theme: 'grok'}, file);
+    await stale;
+    assert.equal(readUiSettings(file).theme, 'grok');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
+  }
 });

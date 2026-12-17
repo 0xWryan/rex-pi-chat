@@ -430,6 +430,24 @@ test('Daily upgrades 4 & 6: Chat cloneSession, reload, cycleModel, recentModels,
   assert.notEqual(chat.snapshot().state.sessionId, initialSessionId);
 });
 
+test('gitDiffFiles prioritizes repository errors even when diff --cached fails first', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'diff-race-'));
+  const originalPath = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = originalPath;
+    await rm(dir, {recursive: true, force: true});
+  });
+  await writeFile(join(dir, 'git'), `#!/bin/sh
+case "$*" in
+  *--cached*) echo "error: unknown option 'cached'" >&2; exit 129 ;;
+  *ls-files*) sleep 0.1; echo 'fatal: not a git repository' >&2; exit 128 ;;
+  *) exit 0 ;;
+esac
+`, {mode: 0o700});
+  process.env.PATH = dir + ':' + originalPath;
+  await assert.rejects(gitDiffFiles(dir), {message: '当前目录不是 Git 仓库'});
+});
+
 test('Daily upgrade 8: gitDiffFiles parses staged/unstaged/untracked counts and renders 2-column diff modal', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-diff2-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
