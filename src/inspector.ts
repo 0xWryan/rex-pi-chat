@@ -73,6 +73,10 @@ export function rewindCheckpoints(items: readonly Item[]): RewindCheckpoint[] {
           changedFiles: current.files.size,
         });
       }
+      if (item.localOnly) {
+        current = undefined;
+        continue;
+      }
       turnIndex++;
       current = {turnIndex, text: item.text, timestamp: item.timestamp, toolCount: 0, files: new Set()};
     } else if (current && item.kind === 'tool' && !(item as ToolItem).parentId) {

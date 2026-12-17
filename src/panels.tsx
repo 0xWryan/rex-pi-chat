@@ -52,6 +52,10 @@ export function Welcome({width, height, onResume, onChangelog, onQuit}: {
 
 export const CHANGELOG = [
   {label: 'Pi Chat v' + pkg.version},
+  {label: '多 Agent 协作中心菜单'},
+  {label: '/claude /codex 秒启'},
+  {label: '双窗口 Peer 互通交接'},
+  {label: '行内 @ 补全伙伴与 CLI'},
   {label: '新增启动页与更新记录'},
   {label: '底栏显示分支和用量'},
   {label: '弹窗沿用终端底色'},

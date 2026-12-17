@@ -16,7 +16,13 @@ type Pending = {
   timer?: NodeJS.Timeout;
 };
 
-export type PiOptions = {executable: string; cwd: string; session?: string};
+export type PiOptions = {
+  executable: string;
+  cwd: string;
+  session?: string;
+  extensions?: string[];
+  env?: Record<string, string>;
+};
 
 export class PiProcess {
   private static readonly MAX_LINE_LENGTH = 64 * 1024 * 1024;
@@ -46,7 +52,11 @@ export class PiProcess {
   start(): void {
     const args = ['--mode', 'rpc'];
     if (this.options.session) args.push('--session', this.options.session);
-    const child = spawn(this.options.executable, args, {cwd: this.options.cwd, stdio: 'pipe'});
+    if (this.options.extensions?.length) {
+      for (const ext of this.options.extensions) args.push('--extension', ext);
+    }
+    const env = this.options.env ? {...process.env, ...this.options.env} : process.env;
+    const child = spawn(this.options.executable, args, {cwd: this.options.cwd, stdio: 'pipe', env});
     this.child = child;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.read(chunk));

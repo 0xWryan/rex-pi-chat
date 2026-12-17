@@ -1,12 +1,14 @@
 import {render} from 'ink';
 import {stat} from 'node:fs/promises';
-import {resolve, sep} from 'node:path';
+import {basename, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {useLayoutEffect, type ReactNode} from 'react';
 import pkg from '../package.json' with {type: 'json'};
 
 import {App} from './app.js';
 import {IconContext, IconLayer} from './icons.js';
+import {createChatPeerServer, makePeerId, peersDir} from './peer-bus.js';
 import {rexContext} from './workspace.js';
 import {Chat} from './chat.js';
 import {frameRate, mouseOff, mouseOn, schemeOff, TerminalInput} from './terminal.js';
@@ -39,6 +41,7 @@ async function main(): Promise<void> {
       cwd: {type: 'string', default: '.'},
       pi: {type: 'string', default: 'pi'},
       session: {type: 'string'},
+      name: {type: 'string', short: 'n'},
       help: {type: 'boolean', short: 'h'},
       version: {type: 'boolean', short: 'v'},
     },
@@ -50,13 +53,14 @@ async function main(): Promise<void> {
   }
   if (values.help) {
     process.stdout.write([
-      '用法  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID]',
+      '用法  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID] [--name ROLE]',
       '      pi-chat update    更新 npm 全局安装到 GitHub main',
       '      pi-chat pi        打开随附的 Pi，可输入 /login 登录',
       '',
       '  --cwd          Pi 的工作目录，默认为当前目录',
       '  --pi           Pi 可执行文件的名称或路径，默认使用随附版本',
       '  --session      启动时恢复的 Pi 会话文件或 ID',
+      '  -n, --name     当前窗口在 Peer 总线中的角色名（如 architect、coder）',
       '  -h, --help     查看帮助信息',
       '  -v, --version  查看 Pi Chat 版本',
       '',
@@ -68,7 +72,28 @@ async function main(): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请在 Rex 或其他交互式终端中启动。');
   const executable = values.pi.includes(sep) || values.pi.includes('/') ? resolve(values.pi) : values.pi;
   const terminal = new TerminalInput(process.stdin);
-  const chat = new Chat({cwd, executable, session: values.session});
+  const peerId = makePeerId();
+  const peerName = values.name?.trim() || basename(cwd) || peerId;
+  const orchestratorExt = fileURLToPath(new URL('./orchestrator-extension.js', import.meta.url));
+  const chat = new Chat({
+    cwd,
+    executable,
+    session: values.session,
+    extensions: [orchestratorExt],
+    env: {
+      PI_CHAT_PEER_ID: peerId,
+      PI_CHAT_PEER_NAME: peerName,
+      PI_CHAT_PEERS_DIR: peersDir(),
+    },
+  });
+  let onPeerNotice: ((note: string) => void) | undefined;
+  const peer = createChatPeerServer(chat, {
+    id: peerId,
+    name: peerName,
+    cwd,
+    onIncoming: note => onPeerNotice?.(note),
+  });
+  await peer.server.start().catch(() => undefined);
   // Ink probes the keyboard during render. Disable TTY echo before the reply
   // arrives so it cannot leave visible control codes on the transparent top row.
   const icons = rexContext() ? new IconLayer() : undefined;
@@ -108,7 +133,9 @@ async function main(): Promise<void> {
     let clearScreen = () => {};
     const app = render(
       <IconTeardown icons={icons} onUnmount={closeIcons}>
-        <App chat={chat} terminal={terminal} onRedraw={() => { clearScreen(); safeStdoutWrite('\x1b[H\x1b[2J'); }}/>
+        <App chat={chat} terminal={terminal} peerServer={peer.server}
+          onBindPeerNotice={fn => { onPeerNotice = fn; }}
+          onRedraw={() => { clearScreen(); safeStdoutWrite('\x1b[H\x1b[2J'); }}/>
       </IconTeardown>,
       {
         onRender: icons?.onRender,
@@ -168,6 +195,7 @@ async function main(): Promise<void> {
   } finally {
     restoreTerminal();
     process.off('exit', restoreTerminal);
+    await peer.dispose().catch(() => undefined);
     await chat.close();
     process.stdout.off('error', ignoreStdoutError);
   }

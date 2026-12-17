@@ -99,6 +99,9 @@ const SUBAGENT_TOOL_NAMES = new Set([
   'dispatch_agent',
   'spawn_agent',
   'invoke_subagent',
+  'orchestrate_agents',
+  'message_peer',
+  'handoff_to_peer',
 ]);
 
 const NON_EXECUTION_ACTIONS = new Set([
@@ -512,7 +515,8 @@ function buildAgentFromTool(
 ): SubagentAgent {
   const parsed = parseDetails(tool.details);
   const childActivities = childActivitiesFor(tool.id, childrenByParent);
-  const asyncRunId = parsed?.asyncId || parsed?.runId;
+  const liveChild = asyncById.get(tool.id)?.children?.[0];
+  const asyncRunId = parsed?.asyncId || parsed?.runId || liveChild?.id;
 
   let agent: SubagentAgent;
   if (parsed && parsed.results.length === 1) {
@@ -532,7 +536,7 @@ function buildAgentFromTool(
       asString(args?.agent) || asString(args?.role) || asString(args?.name) || asString(args?.subagent_type) || tool.name,
     );
     const label = oneLine(asString(args?.label));
-    const name = cleanDisplayName(rawAgent, label) || `agent-${index + 1}`;
+    const name = liveChild?.agent || cleanDisplayName(rawAgent, label) || `agent-${index + 1}`;
     const task = cleanText(
       asString(args?.task) || asString(args?.prompt) || asString(args?.description) || toolArguments(tool.args).summary,
     ).trim();
@@ -649,12 +653,14 @@ function buildRunFromSingleMultiTool(
     for (let i = 0; i < total; i++) {
       const raw = rawResults[i];
       const spec = argTasks[i];
+      const liveChild = asyncById.get(tool.id)?.children?.[i];
       let agent: SubagentAgent = raw
         ? buildAgentFromResult(tool, raw, i, spec?.agent, spec?.label, spec?.task)
         : {
           id: `${tool.id}:${i}`,
           toolId: tool.id,
-          name: cleanDisplayName(spec?.agent || '', spec?.label) || `agent-${i + 1}`,
+          runId: liveChild?.id,
+          name: liveChild?.agent || cleanDisplayName(spec?.agent || '', spec?.label) || `agent-${i + 1}`,
           task: cleanText(spec?.task || '').trim(),
           status: mapToolStatus(tool.status),
           startedAt: tool.status === 'running' ? tool.startedAt : undefined,
@@ -710,7 +716,7 @@ function buildRunFromSingleMultiTool(
   }
 
   // Single subagent tool with rich details, asyncId, or nested child tools
-  if (parsed?.results.length === 1 || parsed?.asyncId || (childrenByParent.get(tool.id)?.length ?? 0) > 0) {
+  if (parsed?.results.length === 1 || parsed?.asyncId || asyncById.get(tool.id)?.children?.length === 1 || (childrenByParent.get(tool.id)?.length ?? 0) > 0) {
     const agent = buildAgentFromTool(tool, childrenByParent, asyncById, 0);
     return {
       id: 'subagents:' + tool.id,
@@ -867,7 +873,10 @@ export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStat
   const registerRun = (run: SubagentRun) => {
     runs.push(run);
     if (run.toolIds[0]) byFirstToolId.set(run.toolIds[0], run);
-    for (const id of run.toolIds) consumedToolIds.add(id);
+    for (const id of run.toolIds) {
+      consumedToolIds.add(id);
+      if (!asyncById.get(id)?.children?.length) matchedAsyncIds.add(id);
+    }
     for (const agent of run.agents) {
       if (agent.runId) matchedAsyncIds.add(agent.runId);
     }
@@ -948,7 +957,10 @@ export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStat
 
   // Surface any live async widget runs not already paired with a ToolItem.
   if (asyncSnapshot?.runs?.length) {
-    const orphans = asyncSnapshot.runs.filter(node => !matchedAsyncIds.has(node.id));
+    const orphans = asyncSnapshot.runs.filter(node =>
+      !matchedAsyncIds.has(node.id)
+      && !(node.children?.length && node.children.every(child => matchedAsyncIds.has(child.id))),
+    );
     const orphanRun = buildRunFromOrphanAsyncNodes(orphans, Math.max(0, items.length - 1));
     if (orphanRun) runs.push(orphanRun);
   }
@@ -958,6 +970,10 @@ export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStat
 
 export function isMultiAgentRun(run: SubagentRun): boolean {
   return run.agents.length >= 2 || run.phases.length >= 2;
+}
+
+export function isOrchestratedPanelRun(run: SubagentRun): boolean {
+  return isMultiAgentRun(run) || run.agents.some(a => /^(?:claude|codex|peer)(?:\s|$|·)/i.test(a.name));
 }
 
 export function runCounts(run: SubagentRun): {total: number; done: number; running: number; pending: number; failed: number; stopped: number} {

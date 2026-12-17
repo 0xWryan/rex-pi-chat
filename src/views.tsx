@@ -1101,8 +1101,8 @@ function chatRowsAt(
     }
     switch (item.kind) {
       case 'user':
-        turn++;
-        pushCached(userRows(item, width, anchor, turn));
+        if (!item.localOnly) turn++;
+        pushCached(userRows(item, width, anchor, item.localOnly ? -1 : turn));
         break;
       case 'thinking':
         pushCached(thinkingRows(item, width, expanded.has(item.id), spinner, anchor));

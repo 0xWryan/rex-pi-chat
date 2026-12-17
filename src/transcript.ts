@@ -5,7 +5,7 @@ import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js'
 export type ReplyDetails = {model?: string; provider?: string; durationMs?: number; input?: number; output?: number; cost?: number; turnIndex?: number};
 export type ModelState = {provider?: string; id: string; name?: string; level?: string};
 export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
-type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; reply?: ReplyDetails};
+type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; localOnly?: boolean; reply?: ReplyDetails};
 export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean};
 export type SupervisorRequestItem = {
   kind: 'supervisor';
@@ -216,6 +216,17 @@ export class Transcript {
     return item;
   }
 
+  confirmDirectUser(toolId: string): boolean {
+    const index = (this.tools.get(toolId) ?? 0) - 1;
+    const user = this.entries[index];
+    if (user?.kind !== 'user') return false;
+    if (!user.localOnly) return true;
+    this.entries[index] = {...user, localOnly: false};
+    this.userTurns++;
+    this.lastUser = index;
+    return true;
+  }
+
   addThinking(value: string): ThinkingItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
@@ -350,6 +361,10 @@ export class Transcript {
         if (message.customType === 'subagent_supervisor_request') {
           if (this.addSupervisorRequest(message)) break;
         }
+        if (message.customType === 'pi-chat-direct-worker') {
+          this.applyDirectWorkerRecord(message);
+          break;
+        }
         if (message.display) this.add('notice', contentText(message.content));
         break;
       }
@@ -434,6 +449,67 @@ export class Transcript {
       message: cleanBody,
     });
     return true;
+  }
+
+  private applyDirectWorkerRecord(message: Extract<PiMessage, {role: 'custom'}>): void {
+    const details = 'details' in message && message.details && typeof message.details === 'object'
+      ? message.details as {
+        toolId?: unknown;
+        userEntryId?: unknown;
+        command?: unknown;
+        target?: unknown;
+        task?: unknown;
+        agent?: unknown;
+        status?: unknown;
+        output?: unknown;
+        error?: unknown;
+        durationMs?: unknown;
+        model?: unknown;
+        orchestration?: unknown;
+      }
+      : undefined;
+    if (!details) return;
+    const toolId = typeof details.toolId === 'string' && details.toolId ? details.toolId : '';
+    if (toolId && this.tools.has(toolId)) {
+      if (details.userEntryId) this.confirmDirectUser(toolId);
+      return;
+    }
+    const cmdText = typeof details.command === 'string' && details.command.trim()
+      ? details.command.trim()
+      : (typeof details.target === 'string' && typeof details.task === 'string' ? `/${details.target} ${details.task}` : '');
+    // Older custom-only records have no Pi user entry to fork from.
+    if (cmdText && !details.userEntryId) {
+      const user = this.add('user', cmdText);
+      if (user) {
+        user.timestamp = message.timestamp;
+        user.localOnly = true;
+      }
+    }
+    const status = details.status === 'done' || details.status === 'failed' || details.status === 'stopped'
+      ? details.status
+      : 'done';
+    const output = typeof details.output === 'string' ? details.output : '';
+    const errText = typeof details.error === 'string' ? details.error : '';
+    this.tool(toolId || ('direct-worker-' + (++this.sequence)), {
+      name: 'orchestrate_agents',
+      args: {target: details.target, task: details.task, name: details.agent},
+      status,
+      output: output || errText,
+      duration: typeof details.durationMs === 'number' ? details.durationMs : undefined,
+      details: details.orchestration,
+    });
+    if (status === 'done' && output.trim()) {
+      const item = this.add('assistant', output);
+      if (item) {
+        item.timestamp = message.timestamp;
+        item.reply = {
+          model: typeof details.model === 'string' && details.model ? details.model : (typeof details.agent === 'string' ? details.agent : undefined),
+          durationMs: typeof details.durationMs === 'number' ? details.durationMs : undefined,
+        };
+      }
+    } else if (status !== 'done') {
+      this.add('error', errText || (status === 'stopped' ? '任务已停止' : '任务执行失败'));
+    }
   }
 
   private applySubagentNotify(message: Extract<PiMessage, {role: 'custom'}>): void {

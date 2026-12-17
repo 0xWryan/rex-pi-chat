@@ -4,6 +4,10 @@ import type {
 
 import {attachmentPayload, recoverPrompt, type Attachment} from './attachments.js';
 import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus} from './git.js';
+import {
+  buildOrchestrationDetails, OrchestratorWidgetTracker, runClaudeCli, runCodexCli,
+  type DirectWorkerArgs, type OrchestratedTaskResult,
+} from './orchestrator.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
 import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, type ForkOrigin, type Session} from './sessions.js';
 import {cleanText, contentText, errorText, modelName, oneLine, userText} from './text.js';
@@ -13,7 +17,7 @@ import {
 import {sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
-type ActiveWork = 'prompt' | 'bash' | 'compact';
+type ActiveWork = 'prompt' | 'bash' | 'compact' | 'worker';
 export type Dialog = Extract<RpcExtensionUIRequest, {method: 'select' | 'confirm' | 'input' | 'editor'}>;
 type DraftUpdate = {sequence: number; text: string; mode: 'replace' | 'prepend'; sessionId?: string; files?: Attachment[]};
 
@@ -60,6 +64,8 @@ export class Chat {
   private activeWork?: ActiveWork;
   private activeBashToolId?: string;
   private activeBashOutput = '';
+  private activeWorkerAbort?: AbortController;
+  private readonly directTracker = new OrchestratorWidgetTracker();
   private runStarted = false;
   private promptPreflight = false;
   private preflightStopRequested = false;
@@ -103,13 +109,15 @@ export class Chat {
 
   async close(): Promise<void> {
     this.disposed = true;
+    this.activeWorkerAbort?.abort();
+    this.activeWorkerAbort = undefined;
     clearTimeout(this.legacyTimer);
     this.cancelFlush();
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     await this.rpc.close();
   }
 
-  async prompt(text: string, files: Attachment[] = []): Promise<boolean> {
+  async prompt(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local'): Promise<boolean> {
     if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return false;
     const runEpoch = ++this.workEpoch;
     const sessionEpoch = this.version;
@@ -163,7 +171,7 @@ export class Chat {
       this.promptPreflight = false;
       this.preflightStopRequested = false;
       if (this.workEpoch === runEpoch) this.activeWork = undefined;
-      this.setDraft(text, 'prepend', files);
+      if (source === 'local') this.setDraft(text, 'prepend', files);
       if (this.snapshot().phase !== 'offline' && this.workEpoch === runEpoch) {
         this.set({
           phase: 'ready',
@@ -173,17 +181,20 @@ export class Chat {
           notice: {text: oneLine(errorText(error)), error: true},
         });
       }
+      if (source === 'peer') throw error;
       return true;
     }
   }
 
-  async steer(text: string, files: Attachment[] = []): Promise<boolean> {
+  async steer(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local'): Promise<boolean> {
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
         this.activeWork === 'bash'
           ? 'Shell 命令执行期间无法发送引导，请等待完成或按 Esc 停止'
-          : '上下文压缩期间无法发送引导，请等待完成或按 Esc 停止',
+          : this.activeWork === 'worker'
+            ? '直连 CLI 任务运行期间无法发送引导，请等待完成或按 Esc 停止'
+            : '上下文压缩期间无法发送引导，请等待完成或按 Esc 停止',
         true,
       );
       return false;
@@ -196,6 +207,7 @@ export class Chat {
       }
       return true;
     } catch (error) {
+      if (source === 'peer') throw error;
       this.setDraft(text, 'prepend', files);
       this.notice('引导发送失败 · ' + errorText(error), true);
       return false;
@@ -208,7 +220,9 @@ export class Chat {
       this.notice(
         this.activeWork === 'bash'
           ? 'Shell 命令执行期间无法排队跟进，请等待完成或按 Esc 停止'
-          : '上下文压缩期间无法排队跟进，请等待完成或按 Esc 停止',
+          : this.activeWork === 'worker'
+            ? '直连 CLI 任务运行期间无法排队跟进，请等待完成或按 Esc 停止'
+            : '上下文压缩期间无法排队跟进，请等待完成或按 Esc 停止',
         true,
       );
       return false;
@@ -291,9 +305,232 @@ export class Chat {
     }
   }
 
+  // Launch local Claude Code CLI or Codex CLI directly (0 main-LLM latency/cost), stream live into SubagentPanel,
+  // and silently sync a structured summary into Pi's session context so follow-up turns stay aware of the result.
+  async runDirectWorker(
+    target: 'claude' | 'codex',
+    options: DirectWorkerArgs & {rawCommand?: string; executable?: string},
+  ): Promise<OrchestratedTaskResult | undefined> {
+    if (this.value.phase !== 'ready' || !options.task.trim()) return undefined;
+    const runEpoch = ++this.workEpoch;
+    const sessionEpoch = this.version;
+    const toolId = `direct-${target}-${Date.now().toString(36)}-${runEpoch}`;
+    const childId = `${toolId}-0`;
+    const agentLabel = options.name ? `${target} · ${oneLine(options.name)}` : target;
+    const displayCommand = options.rawCommand?.trim() || `/${target} ${options.task}`;
+    const ac = new AbortController();
+    this.activeWork = 'worker';
+    this.activeWorkerAbort = ac;
+
+    const userItem = this.transcript.add('user', displayCommand);
+    if (userItem) {
+      userItem.timestamp = Date.now();
+      userItem.localOnly = true;
+    }
+    this.transcript.tool(toolId, {
+      name: 'orchestrate_agents',
+      args: {
+        target,
+        task: options.task,
+        ...(options.name ? {name: options.name} : {}),
+        ...(options.model ? {model: options.model} : {}),
+        ...(options.worktree ? {worktree: options.worktree} : {}),
+        ...(options.resumeId ? {resumeId: options.resumeId} : {}),
+        ...(options.sandbox ? {sandbox: options.sandbox} : {}),
+        ...(options.permissionMode ? {permissionMode: options.permissionMode} : {}),
+      },
+      status: 'running',
+      output: '',
+      startedAt: Date.now(),
+    });
+    this.directTracker.startRun(toolId, agentLabel, [{
+      id: childId,
+      kind: target,
+      agent: agentLabel,
+      model: options.model,
+    }]);
+    const syncDirectWidget = (activity?: string) => {
+      const parsed = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
+      if (parsed) this.asyncWidgets.set('pi-chat-direct-worker', parsed);
+      this.set({
+        items: this.transcript.snapshot(),
+        asyncSubagents: this.mergedAsyncSubagents(),
+        ...(activity ? {activity} : {}),
+      });
+    };
+    const parsedInitial = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
+    if (parsedInitial) this.asyncWidgets.set('pi-chat-direct-worker', parsedInitial);
+    this.set({
+      phase: 'working',
+      activity: target === 'claude' ? 'Claude Code 执行中…' : 'Codex 执行中…',
+      notice: undefined,
+      items: this.transcript.snapshot(),
+      asyncSubagents: this.mergedAsyncSubagents(),
+      turnStartedAt: Date.now(),
+    });
+
+    const onProgress = (st: {
+      model?: string;
+      progressText: string;
+      currentTool?: string;
+      turnCount: number;
+      toolCount: number;
+    }) => {
+      if (this.disposed || this.version !== sessionEpoch || this.workEpoch !== runEpoch) return;
+      this.directTracker.updateChild(toolId, childId, {
+        state: 'running',
+        model: st.model,
+        progressText: st.progressText,
+        currentTool: st.currentTool,
+        turnCount: st.turnCount,
+        toolCount: st.toolCount,
+      });
+      syncDirectWidget(`${agentLabel} · ${oneLine(st.progressText).slice(0, 60)}`);
+    };
+
+    let res: OrchestratedTaskResult;
+    try {
+      const run = target === 'claude' ? runClaudeCli : runCodexCli;
+      res = await run({
+        ...options, cwd: this.options.cwd, runId: childId, signal: ac.signal, onProgress,
+      });
+    } catch (error) {
+      res = {
+        runId: childId, target, agent: agentLabel, task: options.task, status: 'failed',
+        exitCode: 1, durationMs: Date.now() - (userItem?.timestamp ?? Date.now()),
+        error: errorText(error), output: '',
+      };
+    }
+
+    if (this.activeWorkerAbort === ac) this.activeWorkerAbort = undefined;
+    if (this.disposed || this.version !== sessionEpoch) return res;
+
+    const orchestration = buildOrchestrationDetails([res]);
+    this.directTracker.updateChild(toolId, childId, {
+      state: res.status === 'done' ? 'completed' : res.status,
+      model: res.model,
+      progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+      endedAt: Date.now(),
+    });
+    this.directTracker.finishRun(toolId, res.status === 'failed');
+    const parsedDone = parseAsyncWidgetSnapshot(this.directTracker.widgetLines());
+    if (parsedDone) this.asyncWidgets.set('pi-chat-direct-worker', parsedDone);
+
+    this.transcript.tool(toolId, {
+      name: 'orchestrate_agents',
+      status: res.status,
+      output: res.status === 'done' ? (res.output || '(无文本输出)') : (res.error || '执行失败'),
+      duration: res.durationMs,
+      details: orchestration,
+    });
+    const sessionTag = res.claudeSessionId
+      ? `resumeId: \`${res.claudeSessionId}\``
+      : res.codexSessionId
+        ? `resumeId: \`${res.codexSessionId}\``
+        : '';
+    const worktreeTag = res.worktreePath ? `worktree: \`${res.worktreePath}\`` : '';
+    const metaFooter = [sessionTag, worktreeTag].filter(Boolean).join(' · ');
+
+    if (res.status === 'done') {
+      const body = [res.output.trim() || '(已完成，无文本输出)', metaFooter ? `\n\n> ${metaFooter}` : ''].join('');
+      const replyItem = this.transcript.add('assistant', body);
+      if (replyItem) {
+        replyItem.timestamp = Date.now();
+        replyItem.reply = {
+          model: res.model ? `${agentLabel} (${res.model})` : agentLabel,
+          durationMs: res.durationMs,
+          input: res.usage?.input,
+          output: res.usage?.output,
+          cost: res.usage?.cost || undefined,
+        };
+      }
+    } else {
+      const errMsg = res.status === 'stopped'
+        ? `${agentLabel} 已停止${res.error ? ` · ${res.error}` : ''}`
+        : `${agentLabel} 执行失败 · ${res.error || '未知错误'}`;
+      this.transcript.add('error', errMsg);
+    }
+
+    if (this.workEpoch !== runEpoch) return res;
+    this.set({
+      activity: '正在保存直连任务…',
+      items: this.transcript.snapshot(),
+      asyncSubagents: this.mergedAsyncSubagents(),
+    });
+    try {
+      // Unknown slash commands are ordinary model prompts in Pi. Verify before sending.
+      const {commands} = await this.rpc.call({type: 'get_commands'}, 5_000);
+      if (!commands.some(cmd => cmd.source === 'extension' && cmd.name === '__orch_record')) {
+        throw new Error('未加载直连记录扩展');
+      }
+      const excerpt = (res.output || res.error || '').trim().slice(0, 6000);
+      const recordPayload = {
+        toolId,
+        command: displayCommand,
+        target,
+        task: options.task,
+        agent: agentLabel,
+        status: res.status,
+        model: res.model,
+        durationMs: res.durationMs,
+        output: res.output.slice(0, 8000),
+        error: res.error,
+        resumeId: res.claudeSessionId ?? res.codexSessionId,
+        worktreePath: res.worktreePath,
+        orchestration,
+        summary: [
+          `[直连 ${agentLabel} 执行结果 · ${res.status}]`,
+          `任务: ${options.task}`,
+          res.worktreePath ? `Worktree: ${res.worktreePath}` : '',
+          (res.claudeSessionId ?? res.codexSessionId) ? `Resume ID: ${res.claudeSessionId ?? res.codexSessionId}` : '',
+          excerpt ? `输出:\n${excerpt}` : '',
+        ].filter(Boolean).join('\n'),
+      };
+      const result = await this.rpc.call({
+        type: 'prompt', message: '/__orch_record ' + JSON.stringify(recordPayload),
+      }, 5_000);
+      if (result?.disposition !== 'handled') throw new Error('Pi 未处理直连记录命令');
+      // message_end normally confirms the record before the RPC response. Older
+      // runtimes may only expose the saved entry through get_entries.
+      const pending = this.transcript.snapshot().some(item =>
+        item.kind === 'user' && item.id === userItem?.id && item.localOnly);
+      if (pending) {
+        const entries = activeEntries(await this.rpc.call({type: 'get_entries'}, 5_000));
+        const record = entries.findLast(entry => entry.type === 'custom_message'
+          && entry.customType === 'pi-chat-direct-worker' && entry.details
+          && typeof entry.details === 'object' && 'toolId' in entry.details && entry.details.toolId === toolId);
+        const user = entries.find(entry => entry.id === record?.parentId);
+        if (user?.type !== 'message' || user.message.role !== 'user' || !this.transcript.confirmDirectUser(toolId)) {
+          throw new Error('未找到对应的 Pi 会话记录');
+        }
+      }
+    } catch (error) {
+      if (!this.disposed && this.version === sessionEpoch && this.workEpoch === runEpoch) {
+        this.notice('直连结果未确认保存到 Pi 会话 · ' + errorText(error), true);
+      }
+    } finally {
+      if (!this.disposed && this.version === sessionEpoch && this.workEpoch === runEpoch) {
+        this.activeWork = undefined;
+        this.set({
+          phase: 'ready', activity: this.statusLine(), items: this.transcript.snapshot(),
+          turnStartedAt: undefined,
+        });
+        void this.refreshGit();
+        void this.refreshSessions();
+      }
+    }
+    return res;
+  }
+
   async stop(): Promise<void> {
     if (this.value.phase !== 'working') return;
     const work = this.activeWork;
+    if (work === 'worker') {
+      if (!this.activeWorkerAbort) return;
+      this.set({phase: 'stopping', activity: '正在停止外部 CLI…'});
+      this.activeWorkerAbort?.abort();
+      return;
+    }
     if (this.promptPreflight && !this.runStarted) this.preflightStopRequested = true;
     this.set({phase: 'stopping', activity: '正在停止…'});
     try {
@@ -521,6 +758,8 @@ export class Chat {
     this.legacyTimer = undefined;
     this.cancelFlush();
     this.activeWork = undefined;
+    this.activeWorkerAbort?.abort();
+    this.activeWorkerAbort = undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
     this.runStarted = false;
@@ -530,6 +769,7 @@ export class Chat {
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
     this.statuses.clear();
+    this.directTracker.clear();
     this.asyncWidgets.clear();
     this.customWidgets.clear();
     this.runningTools.clear();
@@ -694,6 +934,10 @@ export class Chat {
     this.set({items: this.transcript.snapshot()});
   }
 
+  prefillDraft(text: string, mode: DraftUpdate['mode'] = 'replace'): void {
+    this.setDraft(text, mode);
+  }
+
   reply(result: Omit<Extract<RpcExtensionUIResponse, {value: string}>, 'type' | 'id'>
     | {confirmed: boolean} | {cancelled: true}): void {
     const dialog = this.dialogs[0];
@@ -772,9 +1016,12 @@ export class Chat {
     this.workEpoch++;
     this.stateRefreshEpoch++;
     this.activeWork = state.isStreaming ? 'prompt' : undefined;
+    this.activeWorkerAbort?.abort();
+    this.activeWorkerAbort = undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
     this.runningTools.clear();
+    this.directTracker.clear();
     this.asyncWidgets.clear();
     this.customWidgets.clear();
     if ('entries' in history) {
@@ -1124,9 +1371,12 @@ export class Chat {
     this.cancelFlush();
     this.workEpoch++;
     this.activeWork = undefined;
+    this.activeWorkerAbort?.abort();
+    this.activeWorkerAbort = undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
     this.runningTools.clear();
+    this.directTracker.clear();
     this.asyncWidgets.clear();
     this.customWidgets.clear();
     this.promptPreflight = false;

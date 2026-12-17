@@ -1,0 +1,654 @@
+import {randomBytes} from 'node:crypto';
+import {chmodSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {lstat, readdir, readFile, rm} from 'node:fs/promises';
+import {createConnection, createServer, type Server, type Socket} from 'node:net';
+import {tmpdir} from 'node:os';
+import {basename, join} from 'node:path';
+
+import type {Chat, Snapshot} from './chat.js';
+import {extractTurnTodos, latestTurnAssistantText} from './inspector.js';
+import {agentDir} from './settings.js';
+import {errorText, modelName, oneLine} from './text.js';
+import type {Item} from './transcript.js';
+
+export type PeerInfo = {
+  id: string;
+  name: string;
+  pid: number;
+  cwd: string;
+  socketPath: string;
+  branch?: string;
+  title?: string;
+  phase: Snapshot['phase'];
+  model?: string;
+  sessionId?: string;
+  startedAt: number;
+  updatedAt: number;
+};
+
+export type PeerRequest =
+  | {type: 'ping'}
+  | {type: 'status'}
+  | {type: 'prompt'; message: string; from?: string; wait?: boolean; steerIfBusy?: boolean; timeoutMs?: number}
+  | {type: 'steer'; message: string; from?: string}
+  | {type: 'handoff'; summary: string; goal?: string; from?: string; newSession?: boolean; autoSend?: boolean};
+
+export type PeerResponse = {
+  ok: boolean;
+  error?: string;
+  peer?: PeerInfo;
+  accepted?: boolean;
+  reply?: string;
+  lastReply?: string;
+  itemsCount?: number;
+  durationMs?: number;
+};
+
+export type PeerHandlers = {
+  getInfo: () => PeerInfo;
+  getLastReply: () => string | undefined;
+  getItemsCount: () => number;
+  onPrompt: (req: Extract<PeerRequest, {type: 'prompt'}>, signal?: AbortSignal) => Promise<PeerResponse>;
+  onSteer: (req: Extract<PeerRequest, {type: 'steer'}>) => Promise<PeerResponse>;
+  onHandoff: (req: Extract<PeerRequest, {type: 'handoff'}>) => Promise<PeerResponse>;
+};
+
+function makeAbortError(): Error {
+  const err = new Error('Peer 请求已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+const MAX_SOCKET_MSG_BYTES = 4 * 1024 * 1024;
+const UNIX_SOCK_MAX_BYTES = 96;
+
+export function peersDir(override?: string): string {
+  const raw = override?.trim() || process.env.PI_CHAT_PEERS_DIR?.trim();
+  if (raw) return raw;
+  return join(agentDir(), 'pi-chat', 'peers');
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+export function makePeerId(): string {
+  return `p${process.pid}-${randomBytes(2).toString('hex')}`;
+}
+
+function chooseSocketPath(dir: string, id: string): string {
+  const inDir = join(dir, `${id}.sock`);
+  if (Buffer.byteLength(inDir, 'utf8') < UNIX_SOCK_MAX_BYTES) return inDir;
+  return join(tmpdir(), `pichat-${id}.sock`);
+}
+
+export class PeerServer {
+  readonly id: string;
+  readonly dir: string;
+  readonly socketPath: string;
+  readonly metaPath: string;
+  private info: PeerInfo;
+  private server?: Server;
+  private closed = false;
+  private readonly connections = new Set<Socket>();
+  isComposerBusy?: () => boolean;
+
+  constructor(
+    options: {id?: string; name?: string; cwd: string; peersDir?: string},
+    private readonly handlers: PeerHandlers,
+  ) {
+    this.id = options.id ?? makePeerId();
+    if (!/^[\w-]+$/.test(this.id)) throw new Error('无效的 Peer ID');
+    this.dir = peersDir(options.peersDir);
+    this.socketPath = chooseSocketPath(this.dir, this.id);
+    this.metaPath = join(this.dir, `${this.id}.json`);
+    const now = Date.now();
+    this.info = {
+      id: this.id,
+      name: oneLine(options.name || basename(options.cwd) || this.id),
+      pid: process.pid,
+      cwd: options.cwd,
+      socketPath: this.socketPath,
+      phase: 'connecting',
+      startedAt: now,
+      updatedAt: now,
+    };
+  }
+
+  getInfo(): PeerInfo {
+    return this.info;
+  }
+
+  isListening(): boolean {
+    return Boolean(this.server?.listening && !this.closed);
+  }
+
+  setName(name: string): PeerInfo {
+    const clean = oneLine(name).replace(/^@+/, '').trim();
+    if (clean) this.update({name: clean});
+    return this.info;
+  }
+
+  update(patch: Partial<Omit<PeerInfo, 'id' | 'pid' | 'socketPath' | 'startedAt'>>): void {
+    this.info = {...this.info, ...patch, updatedAt: Date.now()};
+    this.writeMeta();
+  }
+
+  private writeMeta(): void {
+    if (this.closed) return;
+    try {
+      mkdirSync(this.dir, {recursive: true, mode: 0o700});
+      writeFileSync(this.metaPath, JSON.stringify(this.info, null, 2) + '\n', {mode: 0o600});
+    } catch {
+      // Best-effort peer discovery metadata.
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.closed || this.server) return;
+    mkdirSync(this.dir, {recursive: true, mode: 0o700});
+    // A fresh peer ID must never replace another listener or a regular file.
+
+    const server = createServer(socket => this.handleConnection(socket));
+    this.server = server;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(this.socketPath, () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+    } catch (error) {
+      this.server = undefined;
+      throw error;
+    }
+    try { chmodSync(this.socketPath, 0o600); } catch { /* ignore */ }
+    this.writeMeta();
+  }
+
+  private handleConnection(socket: Socket): void {
+    this.connections.add(socket);
+    socket.setTimeout(15_000, () => socket.destroy());
+    socket.setEncoding('utf8');
+    let buf = '';
+    let handled = false;
+    let responded = false;
+    const ac = new AbortController();
+    const reply = (res: PeerResponse) => {
+      responded = true;
+      if (socket.destroyed) return;
+      try {
+        socket.end(JSON.stringify(res) + '\n');
+      } catch {
+        // Ignore broken peer pipe.
+      }
+    };
+    socket.on('error', () => { /* ignore client reset */ });
+    socket.once('close', () => {
+      this.connections.delete(socket);
+      if (!responded) ac.abort();
+    });
+    socket.on('data', chunk => {
+      if (handled) return;
+      buf += chunk;
+      if (Buffer.byteLength(buf, 'utf8') > MAX_SOCKET_MSG_BYTES) {
+        handled = true;
+        reply({ok: false, error: '消息超过 4 MiB 上限'});
+        return;
+      }
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      handled = true;
+      socket.setTimeout(0);
+      const line = buf.slice(0, nl).trim();
+      let req: PeerRequest;
+      try {
+        req = JSON.parse(line) as PeerRequest;
+      } catch {
+        reply({ok: false, error: '无效的 Peer JSON 请求'});
+        return;
+      }
+      void this.dispatch(req, ac.signal).then(reply, error => reply({ok: false, error: errorText(error)}));
+    });
+  }
+
+  private async dispatch(req: PeerRequest, signal?: AbortSignal): Promise<PeerResponse> {
+    if (!req || typeof req !== 'object' || typeof req.type !== 'string') {
+      return {ok: false, error: '无效的 Peer 请求类型'};
+    }
+    switch (req.type) {
+      case 'ping':
+        return {ok: true, peer: this.handlers.getInfo()};
+      case 'status':
+        return {
+          ok: true,
+          peer: this.handlers.getInfo(),
+          lastReply: this.handlers.getLastReply(),
+          itemsCount: this.handlers.getItemsCount(),
+        };
+      case 'prompt':
+        if (typeof req.message !== 'string' || !req.message.trim()) {
+          return {ok: false, error: 'prompt 消息不能为空'};
+        }
+        return this.handlers.onPrompt(req, signal);
+      case 'steer':
+        if (typeof req.message !== 'string' || !req.message.trim()) {
+          return {ok: false, error: 'steer 消息不能为空'};
+        }
+        return this.handlers.onSteer(req);
+      case 'handoff':
+        if (typeof req.summary !== 'string' || !req.summary.trim()) {
+          return {ok: false, error: 'handoff 摘要不能为空'};
+        }
+        return this.handlers.onHandoff(req);
+      default:
+        return {ok: false, error: '不支持的 Peer 指令'};
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const server = this.server;
+    this.server = undefined;
+    if (server) {
+      await new Promise<void>(resolve => {
+        try { server.close(() => resolve()); } catch { resolve(); }
+        for (const socket of this.connections) socket.destroy();
+      });
+    }
+    try { rmSync(this.metaPath, {force: true}); } catch { /* ignore */ }
+    // Node unlinks the Unix socket it owns when the server closes.
+  }
+}
+
+export function callPeer(
+  socketPath: string,
+  request: PeerRequest,
+  timeoutMs = 15_000,
+  signal?: AbortSignal,
+): Promise<PeerResponse> {
+  if (signal?.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(socketPath);
+    socket.setEncoding('utf8');
+    let buf = '';
+    let settled = false;
+    const onAbort = () => {
+      socket.destroy();
+      finish(() => reject(makeAbortError()));
+    };
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const timer = timeoutMs > 0 ? setTimeout(() => {
+      socket.destroy();
+      finish(() => reject(new Error(`Peer 响应超时 (${Math.round(timeoutMs / 1000)}s)`)));
+    }, timeoutMs) : undefined;
+    timer?.unref?.();
+    signal?.addEventListener('abort', onAbort, {once: true});
+
+    socket.once('connect', () => {
+      if (settled) return;
+      socket.write(JSON.stringify(request) + '\n');
+    });
+    socket.on('data', chunk => {
+      buf += chunk;
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const line = buf.slice(0, nl).trim();
+      socket.destroy();
+      finish(() => {
+        try {
+          resolve(JSON.parse(line) as PeerResponse);
+        } catch {
+          reject(new Error('Peer 返回了无效 JSON'));
+        }
+      });
+    });
+    socket.once('error', error => {
+      finish(() => reject(error));
+    });
+    socket.once('end', () => {
+      if (settled) return;
+      const line = buf.trim();
+      finish(() => {
+        if (!line) reject(new Error('Peer 连接已提前关闭'));
+        else {
+          try { resolve(JSON.parse(line) as PeerResponse); }
+          catch { reject(new Error('Peer 返回了无效 JSON')); }
+        }
+      });
+    });
+  });
+}
+
+export async function listPeers(options?: {peersDir?: string; excludeId?: string; verifySocket?: boolean}): Promise<PeerInfo[]> {
+  const dir = peersDir(options?.peersDir);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const peers: PeerInfo[] = [];
+  for (const file of names) {
+    if (!file.endsWith('.json')) continue;
+    const metaPath = join(dir, file);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(metaPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const info = parsed as Partial<PeerInfo>;
+    if (typeof info.id !== 'string' || typeof info.pid !== 'number' || typeof info.socketPath !== 'string') continue;
+    if (!/^[\w-]+$/.test(info.id) || file !== info.id + '.json') continue;
+    const expectedPath = chooseSocketPath(dir, info.id);
+    const prune = async () => {
+      await rm(metaPath, {force: true}).catch(() => undefined);
+      if (info.socketPath !== expectedPath) return;
+      const stat = await lstat(expectedPath).catch(() => undefined);
+      if (stat?.isSocket()) await rm(expectedPath, {force: true}).catch(() => undefined);
+    };
+    if (!isProcessAlive(info.pid)) {
+      await prune();
+      continue;
+    }
+    if (info.socketPath !== expectedPath || (options?.excludeId && info.id === options.excludeId)) continue;
+    if (options?.verifySocket) {
+      const pong = await callPeer(info.socketPath, {type: 'ping'}, 1500).catch(() => undefined);
+      if (!pong?.ok) {
+        if (!isProcessAlive(info.pid)) {
+          await prune();
+        }
+        continue;
+      }
+      if (pong.peer?.id !== info.id || pong.peer.socketPath !== expectedPath) continue;
+      peers.push(pong.peer);
+      continue;
+    }
+    peers.push(info as PeerInfo);
+  }
+  return peers.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function findPeer(ref: string, options?: {peersDir?: string; excludeId?: string}): Promise<PeerInfo | undefined> {
+  const clean = ref.trim().replace(/^@+/, '').toLowerCase();
+  if (!clean) return undefined;
+  const peers = await listPeers({...options, verifySocket: true});
+  const idMatch = peers.find(p => p.id.toLowerCase() === clean);
+  if (idMatch) return idMatch;
+  const exact = peers.filter(p => p.name.toLowerCase() === clean);
+  const matches = exact.length ? exact : peers.filter(p =>
+    p.name.toLowerCase().includes(clean) || p.id.toLowerCase().startsWith(clean) || basename(p.cwd).toLowerCase().includes(clean));
+  if (matches.length > 1) {
+    throw new Error('伙伴名称不唯一，请指定 ID：' + matches.map(p => `@${p.name} (${p.id})`).join(', '));
+  }
+  return matches[0];
+}
+
+export function buildHandoffPacket(
+  items: readonly Item[],
+  state: Snapshot,
+  cwd: string,
+  goal?: string,
+  fromName?: string,
+): string {
+  const changedFiles = new Set<string>();
+  for (const item of items) {
+    if (item.kind === 'tool' && (item.name === 'edit' || item.name === 'write') && item.status === 'done' && item.args && typeof item.args === 'object') {
+      const args = item.args as {path?: unknown; file_path?: unknown};
+      const p = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+      if (p) changedFiles.add(p);
+    }
+  }
+  const todos = extractTurnTodos(items);
+  const lastReply = latestTurnAssistantText(items);
+  const recentUsers: string[] = [];
+  for (const item of items) {
+    if (item.kind === 'user') {
+      const line = oneLine(item.text);
+      if (line) recentUsers.push(line);
+    }
+  }
+  const latestUsers = recentUsers.slice(-3);
+  const branch = state.branch?.name ? `${state.branch.name}${state.git?.dirty ? '*' : ''}` : '无';
+  const model = modelName(state.state?.model);
+  const lines: string[] = [
+    `[任务交接 Handoff${fromName ? ` · 来自 @${fromName}` : ''}]`,
+    `- 工作目录：${cwd}`,
+    `- 当前分支：${branch} · 原模型：${model}`,
+  ];
+  if (goal?.trim()) {
+    lines.push('', '## 下一步目标', goal.trim());
+  }
+  if (changedFiles.size > 0) {
+    lines.push('', '## 本会话已修改文件', ...[...changedFiles].slice(0, 20).map(f => `- ${f}`));
+  }
+  if (todos && todos.items.length > 0) {
+    lines.push(
+      '',
+      `## 当前任务清单 (${todos.done}/${todos.total})`,
+      ...todos.items.slice(0, 12).map(t => `- [${t.status === 'completed' ? 'x' : ' '}] ${t.text}`),
+    );
+  }
+  if (latestUsers.length > 0) {
+    lines.push('', '## 最近上下文提问', ...latestUsers.map((u, i) => `${i + 1}. ${u.slice(0, 180)}`));
+  }
+  if (lastReply) {
+    const trimmed = lastReply.trim();
+    const excerpt = trimmed.length > 1800 ? trimmed.slice(0, 1800) + '\n…(已截断)' : trimmed;
+    lines.push('', '## 上一阶段最新结论', excerpt);
+  }
+  lines.push('', '请基于以上交接上下文继续推进，先快速核对当前工作区状态再执行。');
+  return lines.join('\n');
+}
+
+function waitForTurnCompletion(
+  chat: Chat,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): {promise: Promise<{ok: boolean; reply?: string; error?: string}>; cancel: () => void} {
+  let cancel = () => {};
+  const promise = new Promise<{ok: boolean; reply?: string; error?: string}>(resolve => {
+    const initial = chat.snapshot();
+    const initialPhase = initial.phase;
+    const previousIds = new Set(initial.items.map(item => item.id));
+    let timer: NodeJS.Timeout | undefined;
+    let sawWorking = initialPhase === 'working' || initialPhase === 'stopping';
+    let sawStopping = initialPhase === 'stopping';
+    let settled = false;
+    let unsubscribe = () => {};
+    const onAbort = () => {
+      finish({ok: false, error: '已取消等待伙伴完成'});
+    };
+    const finish = (res: {ok: boolean; reply?: string; error?: string}) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener('abort', onAbort);
+      resolve(res);
+    };
+    cancel = () => finish({ok: false, error: '已取消等待伙伴完成'});
+    if (signal?.aborted) {
+      finish({ok: false, error: '已取消等待伙伴完成'});
+      return;
+    }
+    timer = timeoutMs > 0 ? setTimeout(() => {
+      finish({ok: false, error: `等待伙伴完成超时 (${Math.round(timeoutMs / 1000)}s)`});
+    }, timeoutMs) : undefined;
+    timer?.unref?.();
+    signal?.addEventListener('abort', onAbort, {once: true});
+
+    const check = () => {
+      const snap = chat.snapshot();
+      if (snap.phase === 'working') {
+        sawWorking = true;
+        return;
+      }
+      if (snap.phase === 'stopping') {
+        sawWorking = true;
+        sawStopping = true;
+        return;
+      }
+      if (snap.phase === 'offline') {
+        finish({ok: false, error: '伙伴 Pi 进程已断开'});
+        return;
+      }
+      if (sawWorking && snap.phase === 'ready') {
+        if (sawStopping) {
+          finish({ok: false, error: '伙伴任务已被用户中断'});
+        } else {
+          const items = snap.items.filter(item => !previousIds.has(item.id));
+          const last = items.findLast(item => item.kind === 'error' || item.kind === 'assistant');
+          if (last?.kind === 'error') finish({ok: false, error: last.text});
+          else finish({ok: true, reply: latestTurnAssistantText(items) ?? ''});
+        }
+      }
+    };
+    unsubscribe = chat.subscribe(check);
+    check();
+  });
+  return {promise, cancel};
+}
+
+// Create a PeerServer bound directly to a live Chat instance so sibling pi-chat windows and Pi extensions can orchestrate it.
+export function createChatPeerServer(
+  chat: Chat,
+  options: {id?: string; name?: string; cwd: string; peersDir?: string; onIncoming?: (note: string) => void},
+): {server: PeerServer; dispose: () => Promise<void>} {
+  let server!: PeerServer;
+  const syncFromSnapshot = () => {
+    const snap = chat.snapshot();
+    const nextPhase = snap.phase;
+    const nextBranch = snap.branch?.name;
+    const nextTitle = snap.title;
+    const nextModel = snap.state?.model ? modelName(snap.state.model) : undefined;
+    const nextSessionId = snap.state?.sessionId;
+    const cur = server.getInfo();
+    if (
+      cur.phase === nextPhase &&
+      cur.branch === nextBranch &&
+      cur.title === nextTitle &&
+      cur.model === nextModel &&
+      cur.sessionId === nextSessionId
+    ) {
+      return;
+    }
+    server.update({
+      phase: nextPhase,
+      branch: nextBranch,
+      title: nextTitle,
+      model: nextModel,
+      sessionId: nextSessionId,
+    });
+  };
+  server = new PeerServer(options, {
+    getInfo: () => server.getInfo(),
+    getLastReply: () => latestTurnAssistantText(chat.snapshot().items),
+    getItemsCount: () => chat.snapshot().items.length,
+    onPrompt: async (req, signal) => {
+      const startedAt = Date.now();
+      const snap = chat.snapshot();
+      const prefix = req.from ? `[来自 Pi Chat 伙伴 @${oneLine(req.from)}]\n` : '';
+      const payload = prefix + req.message;
+      const steering = snap.phase === 'working';
+      if (steering && !req.steerIfBusy) {
+        return {ok: false, error: `伙伴 @${server.getInfo().name} 正在运行任务，请稍候或设置 steerIfBusy=true`};
+      }
+      if (!steering && snap.phase !== 'ready') {
+        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前不可用 (${snap.phase})`};
+      }
+      options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的${steering ? '实时引导' : '编排任务'}`);
+      const waiter = req.wait !== false
+        ? waitForTurnCompletion(chat, req.timeoutMs ?? 15 * 60_000, signal)
+        : undefined;
+      let started = false;
+      try {
+        started = steering ? await chat.steer(payload, [], 'peer') : await chat.prompt(payload, [], 'peer');
+      } catch (error) {
+        waiter?.cancel();
+        throw error;
+      }
+      if (!started) {
+        waiter?.cancel();
+        return {ok: false, error: '伙伴未能接收任务'};
+      }
+      if (!waiter) return {ok: true, accepted: true, peer: server.getInfo()};
+      const waited = await waiter.promise;
+      return {...waited, peer: server.getInfo(), durationMs: Date.now() - startedAt};
+    },
+    onSteer: async req => {
+      const snap = chat.snapshot();
+      if (snap.phase !== 'working') {
+        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前未在运行 (${snap.phase})`};
+      }
+      const prefix = req.from ? `[来自 @${oneLine(req.from)} 的引导] ` : '';
+      const ok = await chat.steer(prefix + req.message, [], 'peer');
+      if (ok) options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的实时引导`);
+      return ok ? {ok: true, accepted: true, peer: server.getInfo()} : {ok: false, error: '引导发送失败'};
+    },
+    onHandoff: async req => {
+      const snap = chat.snapshot();
+      if (snap.phase !== 'ready') {
+        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前忙碌或未就绪 (${snap.phase})`};
+      }
+      if (req.newSession && server.isComposerBusy?.()) {
+        return {ok: false, error: '伙伴有未发送的草稿或附件，请稍后再交接'};
+      }
+      if (req.newSession) {
+        const switched = await chat.switchSession();
+        if (!switched) return {ok: false, error: '伙伴未能创建新会话'};
+      }
+      const summary = req.summary.trim();
+      const parts: string[] = [];
+      if (!summary.startsWith('[任务交接')) {
+        parts.push(req.from ? `[任务交接 · 来自 @${oneLine(req.from)}]` : '[任务交接]');
+      }
+      parts.push(summary);
+      if (req.goal?.trim() && !summary.includes('## 下一步目标')) {
+        parts.push(`## 下一步目标\n${req.goal.trim()}`);
+      }
+      const fullPrompt = parts.join('\n\n');
+      if (req.autoSend === false && server.isComposerBusy?.()) {
+        return {ok: false, error: '伙伴有未发送的草稿或附件，请稍后再交接'};
+      }
+      options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的任务交接`);
+      if (req.autoSend === false) {
+        chat.prefillDraft(fullPrompt, 'prepend');
+        return {ok: true, accepted: true, peer: server.getInfo()};
+      }
+      const ok = await chat.prompt(fullPrompt, [], 'peer');
+      return ok
+        ? {ok: true, accepted: true, peer: server.getInfo()}
+        : {ok: false, error: '伙伴未能启动交接任务'};
+    },
+  });
+
+  const unsubscribe = chat.subscribe(syncFromSnapshot);
+  return {
+    server,
+    dispose: async () => {
+      unsubscribe();
+      await server.close();
+    },
+  };
+}
