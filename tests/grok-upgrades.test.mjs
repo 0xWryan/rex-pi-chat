@@ -9,7 +9,7 @@ import test from 'node:test';
 import {Box, renderToString} from 'ink';
 import {createElement} from 'react';
 
-import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, HELP_CHOICES} from '../dist/app-helpers.js';
+import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, helpChoices} from '../dist/app-helpers.js';
 import {Chat} from '../dist/chat.js';
 import {draft, editorView, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
 import {addWorktree, gitDiffFiles, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
@@ -295,12 +295,13 @@ test('Item 7: listWorktrees and addWorktree manage isolated Git worktrees safely
 });
 
 test('Items 8 & 9: grouped HELP_CHOICES, Ctrl+X/F2 shortcuts, command parsing, and external editor guard', () => {
-  const groups = new Set(HELP_CHOICES.map(c => c.group));
+  const choices = helpChoices();
+  const groups = new Set(choices.map(c => c.group));
   assert.deepEqual([...groups], ['编辑与发送', '导航与查找', '子代理与工具', '会话与 Git']);
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Esc Esc')));
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+X')));
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+A/E')));
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('F2')));
+  assert.ok(choices.some(c => c.detail?.includes('Esc Esc')));
+  assert.ok(choices.some(c => c.detail?.includes('Ctrl+X')));
+  assert.ok(choices.some(c => c.detail?.includes('Ctrl+A/E')));
+  assert.ok(choices.some(c => c.detail?.includes('F2')));
   assert.ok(BUILTIN_COMMANDS.has('/edit') && BUSY_SAFE_COMMANDS.has('/edit'));
   assert.ok(BUILTIN_COMMANDS.has('/quit') && BUSY_SAFE_COMMANDS.has('/quit'));
   assert.ok(BUILTIN_COMMANDS.has('/exit') && BUSY_SAFE_COMMANDS.has('/exit'));

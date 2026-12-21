@@ -57,33 +57,38 @@ export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
   collab: tr('搜索直连 CLI、Peer 伙伴或编排示例…', 'Find CLI, peers or examples…'),
 };
 
-export const HELP_CHOICES: Choice[] = [
-  {group: tr('编辑与发送', 'Compose'), label: tr('发送 / 运行中引导', 'Send / steer'), detail: 'Enter'},
-  {group: tr('编辑与发送', 'Compose'), label: tr('换行 / 运行中排队跟进', 'New line / queue'), detail: 'Shift+Enter / Alt+Enter'},
-  {group: tr('编辑与发送', 'Compose'), label: tr('双击清空草稿 / 空草稿打开 Rewind', 'Clear draft / rewind when empty'), detail: 'Esc Esc'},
-  {group: tr('编辑与发送', 'Compose'), label: tr('删除至行首 / 删除前词 / 行首行尾', 'Delete to start / word / home / end'), detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E'},
-  {group: tr('编辑与发送', 'Compose'), label: tr('外置 $EDITOR 编辑长草稿', 'Edit draft in $EDITOR'), detail: 'Ctrl+X / /edit'},
-  {group: tr('编辑与发送', 'Compose'), label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'), detail: '!cmd / !!cmd'},
-  {group: tr('编辑与发送', 'Compose'), label: attachmentTools.disk ? tr('添加或管理附件', 'Manage attachments') : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'), detail: 'Ctrl+G'},
-  ...(attachmentTools.clipboard ? [{group: tr('编辑与发送', 'Compose'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V'}] : []),
-  {group: tr('导航与查找', 'Navigate'), label: tr('命令面板 / 行内 @ 伙伴与文件模糊补全', 'Commands / inline completion'), detail: 'Ctrl+K / @peer · @file'},
-  {group: tr('导航与查找', 'Navigate'), label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'), detail: 'Ctrl+F · /outline · Ctrl+↑↓'},
-  {group: tr('导航与查找', 'Navigate'), label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'), detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y')},
-  {group: tr('导航与查找', 'Navigate'), label: tr('滚动 / 跟随最新', 'Scroll / latest'), detail: 'PgUp · PgDn / Ctrl+End'},
-  {group: tr('子代理与工具', 'Agents and tools'), label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'), detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents')},
-  {group: tr('子代理与工具', 'Agents and tools'), label: tr('直连 Claude / Codex CLI · 查看伙伴 · 交接', 'Claude / Codex / peers / handoff'), detail: '/claude · /codex · /peers · /peer-to-peer'},
-  {group: tr('子代理与工具', 'Agents and tools'), label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'), detail: 's / c / o / Enter'},
-  {group: tr('子代理与工具', 'Agents and tools'), label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'), detail: 'Ctrl+O'},
-  {group: tr('子代理与工具', 'Agents and tools'), label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'), detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('多会话总览 / 分支树 / 检查点回退', 'Dashboard / tree / rewind'), detail: '/dashboard · /tree · /rewind'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('本轮变更中查看差异 / 打开文件', 'Inspect change / open file'), detail: 'Enter / O'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('克隆会话 / 重载配置 / 双栏 Diff', 'Clone / reload / diff'), detail: '/clone · /reload · /diff'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('Plan 规划模式 / 主题色板 / 任务清单', 'Plan / theme / tasks'), detail: '/plan · /theme · /todos'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('设置面板 / 环境诊断 / Worktree', 'Settings / diagnostics / worktree'), detail: 'F2 · /settings · /inspect · /worktree'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('展开侧栏 / 新建 / 搜索会话', 'Sidebar / new / resume'), detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('压缩上下文 / Rex 分屏', 'Compact / Rex split'), detail: '/compact / /split'},
-  {group: tr('会话与 Git', 'Sessions and Git'), label: tr('停止生成 / 安全退出', 'Stop / quit'), detail: 'Esc · Ctrl+C / Ctrl+Q'},
-];
+let cachedHelpChoices: Choice[] | undefined;
+
+export function helpChoices(): Choice[] {
+  cachedHelpChoices ??= [
+    {group: tr('编辑与发送', 'Compose'), label: tr('发送 / 运行中引导', 'Send / steer'), detail: 'Enter'},
+    {group: tr('编辑与发送', 'Compose'), label: tr('换行 / 运行中排队跟进', 'New line / queue'), detail: 'Shift+Enter / Alt+Enter'},
+    {group: tr('编辑与发送', 'Compose'), label: tr('双击清空草稿 / 空草稿打开 Rewind', 'Clear draft / rewind when empty'), detail: 'Esc Esc'},
+    {group: tr('编辑与发送', 'Compose'), label: tr('删除至行首 / 删除前词 / 行首行尾', 'Delete to start / word / home / end'), detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E'},
+    {group: tr('编辑与发送', 'Compose'), label: tr('外置 $EDITOR 编辑长草稿', 'Edit draft in $EDITOR'), detail: 'Ctrl+X / /edit'},
+    {group: tr('编辑与发送', 'Compose'), label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'), detail: '!cmd / !!cmd'},
+    {group: tr('编辑与发送', 'Compose'), label: attachmentTools.disk ? tr('添加或管理附件', 'Manage attachments') : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'), detail: 'Ctrl+G'},
+    ...(attachmentTools.clipboard ? [{group: tr('编辑与发送', 'Compose'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V'}] : []),
+    {group: tr('导航与查找', 'Navigate'), label: tr('命令面板 / 行内 @ 伙伴与文件模糊补全', 'Commands / inline completion'), detail: 'Ctrl+K / @peer · @file'},
+    {group: tr('导航与查找', 'Navigate'), label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'), detail: 'Ctrl+F · /outline · Ctrl+↑↓'},
+    {group: tr('导航与查找', 'Navigate'), label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'), detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y')},
+    {group: tr('导航与查找', 'Navigate'), label: tr('滚动 / 跟随最新', 'Scroll / latest'), detail: 'PgUp · PgDn / Ctrl+End'},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'), detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents')},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('直连 Claude / Codex CLI · 查看伙伴 · 交接', 'Claude / Codex / peers / handoff'), detail: '/claude · /codex · /peers · /peer-to-peer'},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'), detail: 's / c / o / Enter'},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'), detail: 'Ctrl+O'},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'), detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('多会话总览 / 分支树 / 检查点回退', 'Dashboard / tree / rewind'), detail: '/dashboard · /tree · /rewind'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('本轮变更中查看差异 / 打开文件', 'Inspect change / open file'), detail: 'Enter / O'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('克隆会话 / 重载配置 / 双栏 Diff', 'Clone / reload / diff'), detail: '/clone · /reload · /diff'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('Plan 规划模式 / 主题色板 / 任务清单', 'Plan / theme / tasks'), detail: '/plan · /theme · /todos'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('设置面板 / 环境诊断 / Worktree', 'Settings / diagnostics / worktree'), detail: 'F2 · /settings · /inspect · /worktree'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('展开侧栏 / 新建 / 搜索会话', 'Sidebar / new / resume'), detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('压缩上下文 / Rex 分屏', 'Compact / Rex split'), detail: '/compact / /split'},
+    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('停止生成 / 安全退出', 'Stop / quit'), detail: 'Esc · Ctrl+C / Ctrl+Q'},
+  ];
+  return cachedHelpChoices;
+}
 
 export const SOURCE_BADGES: Record<string, string> = {
   skill: tr('技能', 'Skill'),

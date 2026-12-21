@@ -8,7 +8,7 @@ import {Box, renderToString} from 'ink';
 import {createElement} from 'react';
 
 import {
-  BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, clampDragPoint, HELP_CHOICES, isBuiltinOrBash,
+  BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, clampDragPoint, helpChoices, isBuiltinOrBash,
   mergeAttachments, normalizeOffset, pushBoundedHistory, reflowOffset, setBounded, setBoundedMap,
 } from '../dist/app-helpers.js';
 import {draft} from '../dist/editor.js';
@@ -232,10 +232,11 @@ test('center pickers in the chat pane with or without a sidebar, including short
 
 test('measurePanel removes scroll dead zone for readonly /help modal and clamps out-of-bounds selection', () => {
   const layout = layoutFor(90, 30, 1);
+  const choices = helpChoices();
   const helpPanel = {
     title: '快捷键与用量',
     readonly: true,
-    options: HELP_CHOICES,
+    options: choices,
   };
   const m0 = measurePanel(layout, helpPanel, 0);
   const m1 = measurePanel(layout, helpPanel, 1);
@@ -244,8 +245,8 @@ test('measurePanel removes scroll dead zone for readonly /help modal and clamps 
   assert.equal(m0.first, 0);
   // Single Down press scrolls immediately (no 4-press dead zone!)
   assert.equal(m1.first, 1);
-  assert.equal(mMax.first, HELP_CHOICES.length - m0.count);
-  assert.equal(mMax.maxSelect, HELP_CHOICES.length - m0.count);
+  assert.equal(mMax.first, choices.length - m0.count);
+  assert.equal(mMax.maxSelect, choices.length - m0.count);
 
   // Interactive picker clamps out-of-bounds selection (e.g. type-ahead while async list shrinks)
   const shrunkPanel = {
@@ -374,8 +375,9 @@ test('app-helpers: builtin/bash detection, busy-safe commands, drag clamping, of
   assert.deepEqual(mergeAttachments([f1], [f2], 'append', 10), {files: [f1], overflow: true});
 
   // Help choices include Ctrl+L and Ctrl+C
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+L')));
-  assert.ok(HELP_CHOICES.some(c => c.detail?.includes('Ctrl+C')));
+  const choices = helpChoices();
+  assert.ok(choices.some(c => c.detail?.includes('Ctrl+L')));
+  assert.ok(choices.some(c => c.detail?.includes('Ctrl+C')));
 });
 
 test('writeLocalAsync persists, serializes, and clears drafts without blocking', async t => {

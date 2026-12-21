@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import {attachmentTools} from '../dist/attachments.js';
 import {diagnose, executable, formatDiagnosis} from '../dist/doctor.js';
-import {HELP_CHOICES} from '../dist/app-helpers.js';
+import {helpChoices} from '../dist/app-helpers.js';
 
 test('doctor respects executable overrides and excludes private values', t => {
   const dir = mkdtempSync(join(tmpdir(), 'private project '));
@@ -47,10 +47,11 @@ test('doctor works without a TTY and optional tools, and fails for missing Pi', 
 });
 
 test('help advertises clipboard image actions only with clipboard support', async () => {
-  const shortcut = HELP_CHOICES.find(choice => choice.detail?.includes('Ctrl+G'));
+  const choices = helpChoices();
+  const shortcut = choices.find(choice => choice.detail?.includes('Ctrl+G'));
   assert.ok(shortcut);
   const {tools} = await import('../dist/attachments.js');
-  assert.equal(HELP_CHOICES.some(entry => entry.detail === 'Ctrl+V'), Boolean(tools.clipboard));
+  assert.equal(choices.some(entry => entry.detail === 'Ctrl+V'), Boolean(tools.clipboard));
 });
 
 test('empty PATH segments never discover project tools, explicit paths still work', t => {

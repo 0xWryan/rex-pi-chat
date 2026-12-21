@@ -26,9 +26,25 @@ export function attachmentTools(platform = process.platform, env = process.env) 
   }
   return {disk: undefined, clipboard: undefined, preview: undefined};
 }
-export const tools = attachmentTools();
+let cachedTools: ReturnType<typeof attachmentTools> | undefined;
+function resolvedTools() {
+  cachedTools ??= attachmentTools();
+  return cachedTools;
+}
+export const tools = {
+  get disk() { return resolvedTools().disk; },
+  get clipboard() { return resolvedTools().clipboard; },
+  get preview() { return resolvedTools().preview; },
+};
 // Match detection when an empty PATH entry precedes a real desktop utility.
-const desktopEnv = {...process.env, PATH: (process.env.PATH ?? '').split(delimiter).filter(Boolean).join(delimiter)};
+let cachedDesktopEnv: NodeJS.ProcessEnv | undefined;
+function desktopEnv() {
+  cachedDesktopEnv ??= {
+    ...process.env,
+    PATH: (process.env.PATH ?? '').split(delimiter).filter(Boolean).join(delimiter),
+  };
+  return cachedDesktopEnv;
+}
 const maxText = 128 * 1024;
 
 function imageType(bytes: Buffer): string | undefined {
@@ -146,7 +162,7 @@ export async function previewImage(file: Attachment): Promise<void> {
   try {
     await writeFile(path, Buffer.from(file.image.data, 'base64'), {mode: 0o600});
     if (tools.preview === 'open') await execute('/usr/bin/open', ['-a', 'Preview', path]);
-    else await execute('xdg-open', [path], {env: desktopEnv, timeout: 15000});
+    else await execute('xdg-open', [path], {env: desktopEnv(), timeout: 15000});
     opened = true;
   } finally {
     if (!opened) {
@@ -197,7 +213,7 @@ export async function pickNativeAttachments(source: 'disk' | 'clipboard'): Promi
   if (!tool) throw new Error(tr('当前环境缺少附件工具', 'No attachment tool'));
   if (tool === 'zenity' || tool === 'kdialog') {
     try {
-      const {stdout} = await execute(tool, [tool === 'zenity' ? '--file-selection' : '--getopenfilename'], {env: desktopEnv});
+      const {stdout} = await execute(tool, [tool === 'zenity' ? '--file-selection' : '--getopenfilename'], {env: desktopEnv()});
       const path = stdout.replace(/\r?\n$/, '');
       return path ? readAttachments([path]) : [];
     } catch (error) {
@@ -207,7 +223,7 @@ export async function pickNativeAttachments(source: 'disk' | 'clipboard'): Promi
   }
   if (tool === 'wl-paste' || tool === 'xclip') {
     const args = tool === 'wl-paste' ? ['--no-newline', '--type', 'image/png'] : ['-selection', 'clipboard', '-t', 'image/png', '-o'];
-    const {stdout} = await execute(tool, args, {env: desktopEnv, encoding: 'buffer', maxBuffer: maxBytes, timeout: 5000})
+    const {stdout} = await execute(tool, args, {env: desktopEnv(), encoding: 'buffer', maxBuffer: maxBytes, timeout: 5000})
       .catch(error => {
         if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error(tr('附件不能超过 16 MiB', 'Attachments exceed 16 MiB'));
         throw new Error(tr('无法获取剪贴板 PNG 图片', 'Cannot read PNG clipboard'));

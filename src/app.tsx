@@ -8,7 +8,7 @@ import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef
 
 import {
   buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, clamp,
-  clampDragPoint, extensionChoices, flattenSessionTree, HELP_CHOICES, isBuiltinOrBash, isPeerOnlyMentionContext,
+  clampDragPoint, extensionChoices, flattenSessionTree, helpChoices, isBuiltinOrBash, isPeerOnlyMentionContext,
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
@@ -1203,7 +1203,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     const id = ++serial.current;
-    setMenu({id, kind, options: kind === 'help' ? HELP_CHOICES : undefined});
+    setMenu({id, kind, options: kind === 'help' ? helpChoices() : undefined});
     setQuery(draft());
     setSelection(Math.max(0, kind === 'sessions' ? sessions.filter(s => !s.archived).findIndex(session => session.id === sessionId) : 0));
     if (kind === 'sessions' || kind === 'archive' || kind === 'dashboard') void chat.refreshSessions();

@@ -6,7 +6,19 @@ root=$(dirname "$(dirname "$script")")
 # A non-interactive Rex shell may miss the user's mise activation.
 supported_node() {
   command -v "$1" >/dev/null 2>&1 || return 1
-  "$1" -e 'const [major,minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 19 ? 0 : 1)' 2>/dev/null
+  version=$("$1" -v 2>/dev/null) || return 1
+  case "$version" in
+    v*.*) version=${version#v} ;;
+    *) return 1 ;;
+  esac
+  major=${version%%.*}
+  rest=${version#*.}
+  minor=${rest%%.*}
+  minor=${minor%%-*}
+  case "$major:$minor" in
+    ''|*:|:*|*[!0-9:]*) return 1 ;;
+  esac
+  [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 19 ]; }
 }
 if ! supported_node node; then
   runtime=$(cd "$root" && mise which node 2>/dev/null) || runtime=
