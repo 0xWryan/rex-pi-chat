@@ -1,3 +1,4 @@
+import {functionKey} from './shortcuts.js';
 import {tr} from './locale.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -13,6 +14,7 @@ export type TerminalEvent =
   | {kind: 'click'; x: number; y: number}
   | {kind: 'drag' | 'release'; x: number; y: number}
   | {kind: 'wheel'; x: number; y: number; delta: number}
+  | {kind: 'functionKey'; number: number}
   | {kind: 'help'}
   | {kind: 'settings'};
 
@@ -28,10 +30,12 @@ const help = /^(?:\x1bOP|\x1b\[P|\x1b\[11~|\x1b\[57364(?:;1(?::[12])?)?u)/;
 const helpRelease = /^\x1b\[57364;1:3u/;
 const settingsKey = /^(?:\x1bOQ|\x1b\[Q|\x1b\[12~|\x1b\[57365(?:;1(?::[12])?)?u)/;
 const settingsRelease = /^\x1b\[57365;1:3u/;
+const functionShortcut = /^\x1b(?:O[RS]|\[[RS]|\[(?:1[345789]|2[01])~|\[573(?:6[6789]|7[0-3])(?:;1(?::[123])?)?u)/;
+const partialFunction = /^\x1b\[(?:1[345789]|2[01]|573(?:[67](?:\d(?:;(?:1(?::[123]?)?)?)?)?)?)$/;
 const partial = /^\x1b(?:O|\[(?:<[\d;]*|1[12]?|2(?:0[0]?)?|5(?:7(?:3(?:6(?:[45](?:;(?:1(?::[123]?)?)?)?)?)?)?)?)?)?$/;
 
 // Ink owns the keyboard, IME and paste handling. Route SGR mouse reports and
-// F1 before those reports reach its keyboard decoder.
+// F1–F10 before those reports reach its keyboard decoder.
 export class TerminalInput extends PassThrough {
   readonly isTTY = true;
   private decoder = new StringDecoder('utf8');
@@ -230,7 +234,15 @@ export class TerminalInput extends PassThrough {
         this.listener?.({kind: 'settings'});
         continue;
       }
-      if (partial.test(this.waiting) || partialScheme.test(this.waiting)) {
+      const fn = functionShortcut.exec(this.waiting);
+      if (fn) {
+        flushKeyboard();
+        this.flushWheel();
+        this.waiting = this.waiting.slice(fn[0].length);
+        if (!fn[0].endsWith(':3u')) this.listener?.({kind: 'functionKey', number: functionKey(fn[0].slice(1))});
+        continue;
+      }
+      if (partialFunction.test(this.waiting) || partial.test(this.waiting) || partialScheme.test(this.waiting)) {
         const delay = this.waiting === '\x1b' ? 25 : 150;
         const snapshot = this.waiting;
         this.timer = setTimeout(() => {

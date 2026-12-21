@@ -336,13 +336,13 @@ test('leave the composer at the bottom and render only available reply statistic
 });
 
 test('align prompt bands and composer frames across wrapped Chinese and emoji', () => {
-  function assertFrame(screen, expectedWidth) {
+  function assertFrame(screen, expectedWidth, view) {
     const [top, ...body] = cleanText(screen).trimEnd().split('\n');
     const left = top.indexOf('╭');
     assert.ok(left >= 0);
     const padding = ' '.repeat(left);
-    const rule = '─'.repeat(expectedWidth - 2);
-    assert.equal(top, padding + '╭' + rule + '╮');
+    const marker = '╭─ ' + (view.activeLine + 1) + '/' + view.lineCount + ' ';
+    assert.equal(top, padding + marker + '─'.repeat(expectedWidth - widthOf(marker) - 1) + '╮');
     const bottom = body.findIndex(line => line.startsWith(padding + '╰'));
     assert.match(body[bottom], /─ 预览模型 · 中 ──╯$/);
     assert.equal(widthOf(body[bottom]), left + expectedWidth);
@@ -381,7 +381,7 @@ test('align prompt bands and composer frames across wrapped Chinese and emoji', 
       layout, value: value.text, view: editorView(value, layout.lane - 6, layout.inputRows),
       model: '预览模型', thinking: '中', busy: false, ready: true,
     });
-    assertFrame(renderToString(composer, {columns}), layout.lane);
+    assertFrame(renderToString(composer, {columns}), layout.lane, composer.props.view);
   }
 });
 

@@ -11,7 +11,7 @@ import {oneLine, userText} from './text.js';
 import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
-  | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
+  | 'keys' | 'history' | 'tools' | 'updates' | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
   | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'outline' | 'peers' | 'peerMessage' | 'handoff' | 'collab'
   | 'help' | 'archive' | 'actions' | 'rename'
   | 'language' | 'peerPolicy' | 'peerName' | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd' | 'plan'
@@ -19,6 +19,8 @@ export type MenuKind =
 
 export type Menu = {
   id: number;
+  tab?: number;
+  step?: (delta:number)=>void;
   folder?: string;
   kind: MenuKind;
   options?: Choice[];
@@ -28,6 +30,7 @@ export type Menu = {
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
+  keys: tr('快捷键','Function keys'), history: tr('输入历史','Prompt history'), tools: tr('工具记录','Tool log'), updates: tr('本次更新','What’s new'),
   changelog: tr('更新日志', 'Release notes'),
   diff: tr('工作区 Diff', 'Workspace diff'), queue: tr('等待发送', 'Queue'), related: tr('关联会话', 'Related sessions'), message: tr('消息操作', 'Message actions'), retry: tr('重新发送提问', 'Retry prompt'), attachments: tr('管理附件', 'Attachments'),
   actions: tr('更多操作', 'More actions'), archive: tr('已归档', 'Archived'), rename: tr('重命名会话', 'Rename session'), context: 'Context',
@@ -35,12 +38,13 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   peerPolicy: tr('本机窗口协作', 'Local peer collaboration'), peerName: tr('本窗口名称', 'Window name'),
   settings: tr('设置', 'Settings'), inspect: tr('环境诊断', 'Diagnostics'), worktree: 'Git Worktrees', worktreeAdd: tr('新建 Worktree', 'New worktree'), plan: tr('审阅计划', 'Review plan'),
   files: tr('引用项目路径', 'Reference path'), commands: tr('命令面板', 'Commands'), code: tr('代码', 'Code'), subagent: tr('子代理', 'Agents'), supervisor: tr('子代理决策', 'Agent decision'),
-  models: tr('选择模型', 'Choose model'), levels: tr('推理级别', 'Reasoning'), branches: tr('切换分支', 'Switch branch'), sessions: tr('会话历史', 'Sessions'), dashboard: 'Dashboard',
+  models: tr('选择模型', 'Choose model'), levels: tr('推理级别', 'Reasoning'), branches: tr('切换分支', 'Switch branch'), sessions: tr('会话中心', 'Session hub'), dashboard: tr('会话中心', 'Session hub'),
   fork: tr('分叉会话', 'Fork session'), rewind: tr('Rewind 检查点', 'Rewind'), tree: tr('会话分支树', 'Session tree'), outline: tr('对话大纲', 'Outline'),
   peers: tr('在线 Pi Chat 伙伴', 'Online peers'), peerMessage: tr('向伙伴发送任务', 'Send task'), handoff: tr('任务交接 Handoff', 'Handoff'), collab: tr('多 Agent 协作中心', 'Collaboration'), help: tr('快捷键与用量', 'Shortcuts and usage'),
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
+  settings: tr('搜索设置…','Search settings…'), tools: tr('搜索工具或参数…','Search tools or arguments…'), history: tr('搜索本次输入…','Search recent prompts…'),
   diff: tr('搜索改动文件…', 'Find changes…'),
   archive: tr('搜索已归档会话…', 'Find archived sessions…'),
   files: tr('搜索项目文件，可附加行号（再按 @ 输入字符）…', 'Find files or specify lines (@ for literal @)…'),
@@ -552,7 +556,7 @@ export function buildCollabChoices(params: {
         tr('在 Rex 右侧新建分屏终端', 'Open a Rex split on the right'),
         '',
         tr('• 在新分屏执行 pi-chat --name coder', '• Run pi-chat --name coder in the new pane'),
-        tr('• 启动后自动接入本机 Peer 总线，立刻可被 @ 和 /peers 发现', '• Find the new peer with @ or /peers'),
+        tr('• 启用监听后可被 @ 和 /peers 发现', '• Enable listening to appear in @ and /peers'),
         '',
         tr('回车：立即打开 Rex 右分屏', 'Enter to split'),
       ],

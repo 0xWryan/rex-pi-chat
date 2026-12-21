@@ -317,6 +317,9 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
   if (key.return) return key.shift || key.meta ? insert(value, '\n') : value;
   const lower = input.toLowerCase();
 
+  // Jump to either end of a multiline draft without crossing a folded block halfway.
+  if (key.meta && (key.home || key.end)) return {...value, cursor: key.home ? 0 : text.length};
+
   // Word navigation: Alt+Left/Right or Ctrl+Left/Right
   if ((key.meta || key.ctrl) && key.leftArrow) {
     if (fold && cursor === fold.end) return {...value, cursor: fold.start};

@@ -20,6 +20,10 @@ Pi Chat 是基于 [Pi RPC](https://docs.pi.dev/latest/rpc) 的终端编程工作
 | 请另一个 Agent 审查代码 | 用 `/claude` 或 `/codex` 分配任务，`/agents` 查看进度。需另行配置对应 CLI |
 | 换个窗口继续任务 | 用 `/peers` 找到目标窗口，按[交接教程](docs/collaboration.md)预填摘要 |
 
+## 常用入口
+
+用 **F3** 搜索、预览和整理会话，**F4** 查看 Agent 任务和在线窗口，**F5** 排查工具失败，**F6** 找回历史输入，**F7** 逐个审阅 Git 变更。终端占用功能键时，在 **F2 → 自定义快捷键** 调整，或使用[对应命令](docs/usage.md)。
+
 ## 快速开始
 
 支持 macOS 和 Linux。Linux 图形桌面可按需启用[文件选择、剪贴板图片和预览](docs/usage.md)。需要 **Node.js 22.19+**（推荐 Node.js 24）、npm、Git、curl 和 realpath。最低 Node.js 版本由随附的 Pi 及其依赖 undici 决定。npm 全局安装目录需要可写，且对应的 `bin` 目录需要在 `PATH` 中。

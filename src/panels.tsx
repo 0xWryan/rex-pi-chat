@@ -21,8 +21,8 @@ const IS_REX = Boolean(rexContext());
 // Four logical pixels across, with half blocks to compensate for tall terminal cells.
 const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
 
-export const Welcome = memo(function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree, setupHint, listenStatus}: {
-  width: number; height: number; onResume: () => void; onChangelog: () => void; onQuit: () => void;
+export const Welcome = memo(function Welcome({width, height, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree, setupHint, listenStatus}: {
+  width: number; height: number; onResume: () => void; onCollab?: () => void; onTools?: () => void; onChangelog: () => void; onQuit: () => void;
   project?: string; recent?: Session[]; onSelect?: (session: Session) => void; onWorktree?: () => void;
   setupHint?: boolean; listenStatus?: 'online' | 'auto' | 'disabled' | 'failed';
   theme?: typeof color;
@@ -38,7 +38,8 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
   if (listenStatus === 'online' && width >= 56) hints.push(tr('接收任务前确认 · --no-listen 关闭监听', 'Ask before running tasks · --no-listen to disable'));
   if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
   const visibleHints = width >= 24 && height >= 12 ? hints.slice(0, height - 11) : [];
-  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, Math.min(3, height - 13 - visibleHints.length)) : undefined;
+  const showLinks = width >= 52 && height >= 18 + visibleHints.length && onCollab && onTools;
+  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, Math.min(3, height - (showLinks ? 15 : 13) - visibleHints.length)) : undefined;
   const frame = height >= 8;
   const logo = height >= 10 && width >= 52;
   const gap = height >= 9;
@@ -47,6 +48,9 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
     [tr('更新日志', 'Release notes'), '', onChangelog],
     [tr('退出', 'Quit'), 'Ctrl+Q', onQuit],
   ];
+  if (showLinks) actions.splice(1,0,
+    [tr('协作中心','Agent hub'),'/collab',onCollab],
+    [tr('工具记录','Tool log'),'/tools',onTools]);
   if (onWorktree && height >= 10) actions.splice(1, 0, [tr('新建工作树', 'New worktree'), '', onWorktree]);
   return <Box width={width} height={height} flexDirection="column" justifyContent="center" alignItems="center">
     {height >= 4 && <Box width={Math.min(68, width)} alignItems="center"
@@ -56,7 +60,7 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
       <Box flexDirection="column" flexGrow={1}>
         <Box marginBottom={gap && !(logo && project) ? 1 : 0}>
           <Text color={color.text} bold>Pi Chat</Text>
-          <Text color={color.muted}>{'  v' + pkg.version}</Text>
+          <Text color={color.muted}>{'  ' + (width >= 68 ? buildLabel : 'v' + pkg.version)}</Text>
         </Box>
         {logo && project && <Cut text={project} width={card - 27} tone={color.muted}/>}
         {actions.map(([label, shortcut, onPress]) =>
@@ -82,8 +86,16 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
   </Box>;
 });
 
+export const buildLabel = 'v' + pkg.version + ('gitHead' in pkg && typeof pkg.gitHead === 'string' ? ' · ' + pkg.gitHead.slice(0, 8) : '');
+
 export const CHANGELOG = [
   {label: 'Pi Chat v' + pkg.version},
+  {label: tr('会话筛选和预览', 'Session filters')},
+  {label: tr('协作任务中心','Live agent tasks')},
+  {label: tr('工具耗时与错误', 'Tool log')},
+  {label: tr('输入历史检索','Prompt history')},
+  {label: tr('分类审阅变更','Git review')},
+  {label: tr('F2 自定义快捷键','F2 Function keys')},
   {label: tr('工具分组与本轮变更', 'Tools and changes')},
   {label: tr('分屏提示与状态栏预设', 'Split and status bar')},
   {label: tr('多 Agent 协作中心菜单', 'Agent collaboration')},
@@ -98,6 +110,9 @@ export const CHANGELOG = [
 ];
 
 export type Choice = {
+  session?: Session;
+  toolItem?: import('./transcript.js').ToolItem;
+  diffFile?: import('./git.js').GitDiffFile;
   openFile?: () => void;
   label: string; group?: string; tone?: keyof typeof color; bg?: keyof typeof color; detail?: string; search?: string;
   active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
@@ -111,6 +126,7 @@ export type ChoicePanel = {
   options?: Choice[];
   field?: Draft;
   fieldRows?: number;
+  emptyLabel?: string;
   placeholder?: string;
   readonly?: boolean;
   gauge?: ContextGauge;
@@ -258,9 +274,12 @@ export const Composer = memo(function Composer({
   const leftLabel = widthOf(combined) + 6 <= modelOffset ? combined : badge ?? '';
   const leftTone = badge && modeBadge ? modeBadge.tone : color.muted;
   const showLeftBadge = Boolean(leftLabel);
+  const position = view.lineCount > 1 && inner >= 22 ? (view.activeLine+1)+'/'+view.lineCount : '';
 
   return <Box width={width} height={layout.formHeight} flexDirection="column">
-    <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
+    {position
+      ? <Text color={rule}>{'╭─ '}<Text color={color.secondary}>{position}</Text>{' ' + '─'.repeat(Math.max(0, inner - 3 - position.length)) + '╮'}</Text>
+      : <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>}
     <Box height={layout.inputRows}>
       <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
       <HitBox width={inner} height={layout.inputRows} flexDirection="column" onPress={onEdit}
@@ -668,7 +687,9 @@ export const DialogPanel = memo(function DialogPanel({
     ? Math.min(Math.floor((listWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
     : Math.max(4, listWidth - checkReserve);
   const blank = <Row width={bodyWidth}/>;
-  const hints = panel.codeOffset !== undefined ? [['←→',tr('横移', 'Pan')],['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
+  const hints = panel.options?.[safeSelected]?.session && !panel.options[safeSelected]?.session?.archived && bodyWidth>=52
+    ? [['Ctrl+P',tr('置顶','Pin')],['Ctrl+D',tr('归档','Archive')],['Enter',tr('切换','Switch')]]
+    : panel.codeOffset !== undefined ? [['←→',tr('横移', 'Pan')],['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
     : planView ? [['a',tr('批准', 'Approve')],['s',tr('修改', 'Edit')],['v',tr('全文', 'Full')],['c',tr('复制', 'Copy')],['Esc',tr('关闭', 'Close')]]
     : diffView && panel.options?.some(o => o.openFile) ? [['Enter',tr('查看', 'View')],['O',tr('打开文件', 'Open file')],['Esc',tr('关闭', 'Close')]]
     : diffView ? [['↑↓',tr('文件', 'File')],['Enter',tr('展开 Diff', 'Expand diff')],['Esc',tr('关闭', 'Close')]]
@@ -744,10 +765,10 @@ export const DialogPanel = memo(function DialogPanel({
             listNodes.push(<GroupRule key={'head:' + index} label={headings[index]!} width={listWidth}/>);
           }
           listNodes.push(<HitBox key={'opt:' + (first + index)} scope="dialog" layer={LAYER.dialog}
-            onPress={option.action ? () => onChoose(first + index) : undefined}
+            onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={listWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
-            aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
-            <Between left={<Cut text={option.label} width={labelWidth} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
+            aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            <Between left={<Cut text={option.label} width={labelWidth} tone={option.tone ? color[option.tone] : hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
               right={<Box>
                 {detail && (diffView ? <DiffStatDetail detail={detail}/> : <Text color={color.muted}>{detail}</Text>)}
                 {option.active && <Text color={color.text}> ✓</Text>}
@@ -782,14 +803,14 @@ export const DialogPanel = memo(function DialogPanel({
             {index > 0 && metrics.groupGap && blank}
             <GroupRule label={headings[index]!} width={bodyWidth}/>
           </>}
-          <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action ? () => onChoose(first + index) : undefined}
+          <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={bodyWidth} height={1} backgroundColor={rowBg}
-            aria-role={option.action ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
               {panel.codeOffset !== undefined
                 ? <Text color={color[option.tone ?? 'text']}>{cellWindow(option.label, panel.codeOffset, bodyWidth)}</Text>
                 : <Box width={hasDetailCol ? labelCol : undefined}>
-                  <Cut text={option.label} width={Math.max(1,labelWidth)} tone={hovered || option.active ? color.text : color.secondary} bold={hovered}/>
+                  <Cut text={option.label} width={Math.max(1,labelWidth)} tone={option.tone ? color[option.tone] : hovered || option.active ? color.text : color.secondary} bold={hovered}/>
                 </Box>}
               {hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
             </Box>} right={<Box>
@@ -800,7 +821,7 @@ export const DialogPanel = memo(function DialogPanel({
         </Box>;
       })}
       {!field && !options.length && <Row width={bodyWidth}>
-        <Cut text={panel.options ? tr('没有匹配项', 'No matches') : tr('正在读取…', 'Loading…')} width={bodyWidth} tone={color.muted}/>
+        <Cut text={panel.options ? panel.emptyLabel ?? tr('没有匹配项', 'No matches') : tr('正在读取…', 'Loading…')} width={bodyWidth} tone={color.muted}/>
       </Row>}
       {hasFooter && <>
         {blank}

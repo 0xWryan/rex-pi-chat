@@ -1036,9 +1036,9 @@ test('Codex CLI runner streams JSONL events, writes trace, parses direct flags, 
   assert.deepEqual(rewindCheckpoints(tr.snapshot()).map(c => [c.turnIndex, c.text]), [[0, 'native']]);
 });
 
-test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, previews, and actions without adding extra slash commands', () => {
+test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, previews, and actions via /collab', () => {
   assert.equal(MENU_NAMES.collab, '多 Agent 协作中心');
-  assert.equal(BUILTIN_COMMANDS.has('/collab'), false);
+  assert.equal(BUILTIN_COMMANDS.has('/collab'), true);
   assert.equal(BUILTIN_COMMANDS.has('/orch'), false);
 
   const triggered = [];

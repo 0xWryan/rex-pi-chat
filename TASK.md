@@ -17,9 +17,20 @@ git diff v0.2.0 -- src scripts package.json tests .github README.md
 
 若审查环境中没有本地标签，可使用基线提交号代替 `v0.2.0`。已检出本次提交的工作区无需额外应用审查补丁。
 
-## 当前审查增量 · 上手体验和工程拆分
+## 当前审查增量 · P0 与 P1 工作台体验
 
-本轮基线为 `3b40b28`。先运行 `git status --short --untracked-files=all`，`git diff 3b40b28` 不包含未跟踪文件。可在干净副本应用 `pi-chat-ux-3b40b28.patch` 后检查。版本、发布配置中的发布开关和 Peer 授权策略均未更改。
+基于 `28981a7f`。在干净副本应用 `pi-chat-workbench-28981a7f.patch`，或直接在当前工作区审查。请包含新增的 [工作台列表](src/workbench.ts)、[快捷键](src/shortcuts.ts) 和 [专项测试](tests/workbench.test.mjs)。版本仍为 0.2.0。以下复核项供独立审查使用。
+
+- [ ] 会话中心。F3、Ctrl+R、/dashboard、/archive 的初始页正确，Tab 切换保留查询，置顶和归档不丢草稿，归档默认取消。
+- [ ] F4 协作中心。任务和窗口可查看详情，列表关闭后停止刷新。未主动选取伙伴操作时不读取回复、不发任务。验证审批窗口优先于 F 键。
+- [ ] F5 工具记录。检查四个分类、失败输出脱敏、运行时间和详情返回。F6 只插入输入历史，核对多行、折叠粘贴和附件容量提示。
+- [ ] F7 工作区变更。按 Tab 切换分类，进入文件后连续审阅，Esc 恢复筛选和位置。验证空结果和宽窄布局。
+- [ ] F2 搜索并更改 F3–F10，验证重启、恢复默认、关闭键位和 Ctrl 组合。检查首次启动、已有偏好和有草稿时的更新摘要。更新记录始终可从 /changelog 打开。
+- [ ] 执行 `npm run check` 和 `npm run benchmark`。真实终端用例 workbench 使用隔离 HOME 和临时 Git 仓库，不需要登录。另请在真实授权环境检查 Claude Code、Codex、Rex 和不同终端键位传递。
+
+## 历史审查 · 上手体验和工程拆分
+
+当时基线为 `3b40b28`。先运行 `git status --short --untracked-files=all`，`git diff 3b40b28` 不包含未跟踪文件。可在干净副本应用 `pi-chat-ux-3b40b28.patch` 后检查。版本、发布配置中的发布开关和 Peer 授权策略均未更改。
 
 - [ ] 用 [语言和命令测试](tests/onboarding.test.mjs) 核对启动参数、环境变量、F2 保存值、系统语言的优先级。检查中英文互发交接时标题和目标只出现一次，保留用户原文。
 - [ ] 对照[命令注册](src/commands.ts)、[面板](src/command-palette.ts)、[分发](src/command-executor.ts)、[快捷键](src/keyboard.ts)和[协作菜单](src/peer-menu.ts)，复核别名、动态扩展、忙碌限制、草稿保留和输入框 Ctrl+A。

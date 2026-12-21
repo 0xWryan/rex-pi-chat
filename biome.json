@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "formatter": {
-    "includes": ["src/agent-dir.ts", "src/command-executor.ts", "src/command-palette.ts", "src/interactive.tsx", "src/keyboard.ts", "src/locale.ts", "src/main.tsx", "src/peer-menu.ts", "tests/onboarding.test.mjs", "tests/startup.test.mjs"],
+    "includes": ["tests/workbench.test.mjs", "src/workbench.ts", "src/shortcuts.ts", "src/agent-dir.ts", "src/command-executor.ts", "src/command-palette.ts", "src/interactive.tsx", "src/keyboard.ts", "src/locale.ts", "src/main.tsx", "src/peer-menu.ts", "tests/onboarding.test.mjs", "tests/startup.test.mjs"],
     "indentStyle": "space", "indentWidth": 2, "lineWidth": 110},
   "javascript": {"formatter": {"quoteStyle": "single", "bracketSpacing": false}},
   "linter": {

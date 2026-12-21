@@ -401,6 +401,13 @@ function toolRows(
     }
   }
   if (open) {
+    if (item.duration !== undefined || failed) {
+      const timing = item.duration === undefined ? '' : formatDuration(item.duration);
+      const state = toolStatus(item, spinner).text;
+      const summary = [state, state.includes(timing) ? '' : timing, tr('/tools 查看记录', '/tools for log')];
+      rows.push({text: summary.filter(Boolean).join(' · '), tone: failed ? color.error : color.muted,
+        surface: color.tool, marker:'│', markerTone:color.border, continued:false, anchor});
+    }
     if (childTools?.length) {
       rows.push({text: tr(`子步骤 (${childTools.length})`, `Steps (${childTools.length})`), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const child of childTools.slice(-MAX_TOOL_OUTPUT_LINES)) {
@@ -464,7 +471,7 @@ function toolRows(
     const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
     const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
     if (outputText) {
-      rows.push({text: tr('输出', 'Output'), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      rows.push({text: failed ? tr('错误详情', 'Error details') : tr('输出', 'Output'), tone: failed ? color.error : color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       if (hasUnifiedDiff) {
         pushDiffSection(rows, outputText, width, tr('行输出', 'output lines'), anchor);
       } else {

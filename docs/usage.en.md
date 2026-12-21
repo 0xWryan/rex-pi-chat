@@ -6,7 +6,24 @@
 
 Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
 
-Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Custom bindings are currently unavailable.
+Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl shortcuts stay active.
+
+## Default function keys
+
+| Key | Alternative | Action |
+| --- | --- | --- |
+| F3 | Ctrl+R, `/resume`, `/dashboard` | Tab or Shift+Tab switches recent, pinned, forked and archived sessions without losing the query. Ctrl+P toggles pinning. Ctrl+D requests confirmation before archiving. Enter restores on the archive tab. `/archive` opens it directly |
+| F4 | `/collab` | Inspect session tasks and traces. The peer list refreshes roughly every three seconds while open. Select a peer to review actions. Its incoming policy still applies |
+| F5 | `/tools` | Filter all, active, failed or completed calls with Tab. Search names and argument summaries. Enter shows captured output and timing when available. Esc returns to the list |
+| F6 | `/history` | Search deduplicated prompts and commands from this process. Enter inserts at the cursor without sending or replacing the draft |
+| F7 | `/diff` | Tab filters unstaged, staged and untracked changes. Open a file with Enter. Tab and Shift+Tab review the next or previous filtered entry. Esc returns to the same query and position |
+| F8 | Ctrl+K | Browse commands. Exact slash completions rank first |
+| F9 | Ctrl+L | Choose a model |
+| F10 | Ctrl+G | Manage attachments or reference paths. Check file sizes and remove multiple attachments together after confirmation |
+
+The multiline composer shows the current visual line and total. Alt+Home and Alt+End jump to the start and end when supported. Wide menus show side previews. Narrow layouts prioritize the list.
+
+Existing users with a saved peer preference see an update summary once per release milestone. Enter or Esc dismisses it. First launch, invalid preferences and pending drafts skip the notice. Use `/changelog` anytime.
 
 ## Write and send
 
@@ -42,6 +59,6 @@ Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB a
 
 ## Review changes
 
-Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and untracked names. Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
+Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and previews of up to 50 untracked files (first 32 KiB and up to 160 lines each). Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
 
 In Rex, use Cmd+K for workspaces or `/split` for a terminal alongside the chat. Other terminals use text icons. Pi RPC supports selection, confirmation, input and multiline editing. Extensions that require native Pi terminal components have [RPC limitations](https://docs.pi.dev/latest/rpc-extension-ui).

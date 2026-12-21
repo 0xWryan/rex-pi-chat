@@ -2,6 +2,10 @@
 
 ## 未发布 · Unreleased
 
+- 会话中心整合最近、置顶、分叉、归档和全文搜索，保留旧命令。新增 `/collab`、`/tools` 和 `/history`。
+- 支持 F3–F10 自定义、跨文件 Diff 审阅、多行光标位置、附件容量和批量移除。欢迎页增加常用入口，更新后可查看一次性摘要。
+- The session hub, live collaboration, tool log, prompt history and Git review are available from F3–F7. Customize F3–F10 in settings.
+
 - 界面默认跟随系统语言，可在 F2 保存偏好，重启生效。交接摘要和编排工具反馈支持英文。
 - Ctrl+K 命令面板按组展示，支持中英文描述、快捷键和别名搜索。修复终端缩小后恢复时的 Hook 调用顺序问题。
 - 补齐英文操作、协作和发布文档，安装包保留文字手册，图片通过仓库链接查看。

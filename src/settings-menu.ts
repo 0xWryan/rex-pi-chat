@@ -6,6 +6,7 @@ import type {UiSettings} from './settings.js';
 import {THEME_PRESETS, type ThemePreset} from './theme.js';
 
 type SettingsActions = {
+  openKeys: () => void;
   openLanguage: () => void;
   peerLabel: string;
   openPeerSettings: () => void;
@@ -33,6 +34,12 @@ export function settingsMenu(chat: Chat, uiSettings: UiSettings, actions: Settin
       label: tr('界面语言', 'Interface language'),
       detail: languageNames[readLanguage()],
       action: actions.openLanguage,
+    },
+    {
+      group: tr('界面与语言', 'Interface'),
+      label: tr('自定义快捷键', 'Function keys'),
+      detail: 'F3–F10',
+      action: actions.openKeys,
     },
     {
       group: tr('Pi 运行设置', 'Pi settings'),

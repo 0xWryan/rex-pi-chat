@@ -405,6 +405,16 @@ test('TerminalInput handles fragmented Kitty F1, rejects F1 release and mouse ba
     return {raw, input, log};
   };
 
+  // Function keys in SS3, xterm and Kitty formats, fragmented at every byte.
+  {
+    const {raw, input, log} = makeTerm();
+    for (const char of '\x1bOR\x1bOS\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[57366;1:1u\x1b[57366;1:3u\x1b[57373u') {
+      raw.emit('data', Buffer.from(char));
+    }
+    input.setRawMode(false);
+    assert.deepEqual(log, [3,4,5,6,7,8,9,10,3,10].map(number => ({kind:'functionKey', number})));
+  }
+
   // Split Kitty F1 across arbitrary digit boundaries
   {
     const {raw, input, log} = makeTerm();

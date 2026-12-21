@@ -5,7 +5,7 @@ import test from 'node:test';
 // Drive the real launcher and bundled Pi. Keep the model offline, with a fresh
 // HOME and no provider variables. The only accepted request prefills a draft.
 const exercise = String.raw`
-import os, sys, tempfile, subprocess, fcntl, termios, struct, time, select, socket, json, pathlib, signal
+import os, sys, tempfile, subprocess, fcntl, termios, struct, time, select, socket, json, pathlib, signal, hashlib
 root = os.getcwd()
 with tempfile.TemporaryDirectory(dir='/tmp') as home:
     master, slave = os.openpty()
@@ -15,12 +15,25 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     env = dict(PATH=os.environ['PATH'], HOME=home, TERM='xterm-256color', LANG='en_US.UTF-8', PI_OFFLINE='1',
                PI_CHAT_PEERS_DIR=home+'/peers')
     args = ['sh', root+'/scripts/start.sh', '--name', '@@reviewer', '--lang', 'en']
-    if sys.argv[1] == 'off': args.append('--no-listen')
+    if sys.argv[1] in ('off','workbench','draft'): args.append('--no-listen')
+    if sys.argv[1] in ('workbench','draft'):
+        profile=pathlib.Path(home+'/.pi/agent/pi-chat')
+        profile.mkdir(parents=True)
+        (profile/'peer.json').write_text('{"policy":"off"}')
     if sys.argv[1] == 'failed':
         pathlib.Path(home+'/blocked').touch()
         env['PI_CHAT_PEERS_DIR'] = home+'/blocked/peers'
     project = home + '/' + 'workspace-' * 14
     os.mkdir(project)
+    if sys.argv[1]=='draft':
+        local_dir=pathlib.Path(home+'/.pi/agent/pi-chat/local')
+        local_dir.mkdir(parents=True,exist_ok=True)
+        key=hashlib.sha256(('draft:'+os.path.realpath(project)+':new').encode()).hexdigest()
+        (local_dir/key).write_text('saved-draft-before-update')
+    if sys.argv[1]=='workbench':
+        subprocess.run(['git','init','-q'],cwd=project,check=True,env=env)
+        for name in ('delta-a.txt','delta-b.txt'):
+            pathlib.Path(project,name).write_text(name)
     proc = subprocess.Popen(args, cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
     def expect(text, timeout=10):
@@ -42,14 +55,69 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         s.sendall(json.dumps(payload).encode()+b'\n')
         return s
     try:
-        if sys.argv[1]!='off':
+        if sys.argv[1] not in ('off','workbench','draft'):
             expect('Enable and ask each time',20)
             assert not list(pathlib.Path(home+'/peers').glob('*'))
             if sys.argv[1]=='preferences':
                 send(b'\x1b[B')
                 expect('Stay off')
             send(b'\x1b' if sys.argv[1]=='skip' else b'\r')
-        if sys.argv[1]=='failed':
+        if sys.argv[1]=='workbench':
+            expect('What’s new',20)
+            send(b'\r')
+            expect('pi-chat pi')
+            for key,label in [(b'\x1bOR','Session hub'),(b'\x1bOS','Collaboration'),(b'\x1b[15~','Tool log'),(b'\x1b[17~','Prompt history')]:
+                send(key)
+                expect(label)
+                if key==b'\x1bOR':
+                    send(b'\t')
+                    expect('[Pinned]')
+                    send(b'\x1b[Z')
+                    expect('[Recent]')
+                send(b'\x1b')
+                expect('pi-chat pi')
+            send(b'\x1b[18~')
+            expect('delta-a.txt')
+            send(b'\t')
+            expect('No changes here')
+            send(b'\x1b[Z')
+            expect('delta-a.txt')
+            send(b'delta')
+            expect('delta')
+            send(b'\r')
+            expect('Tab Next')
+            send(b'\t')
+            expect('2/2')
+            send(b'\x1b')
+            expect('delta-b.txt')
+            send(b'\x1b')
+            expect('pi-chat pi')
+            send(b'\x1bOQ')
+            expect('Function keys')
+            send(b'function')
+            expect('function')
+            send(b'\r')
+            expect('F10')
+            send(b'\r')
+            expect('Sessions')
+            send(b'\x1b')
+            expect('F10')
+            send(b'\r')
+            expect('Sessions')
+            send(b'\x1b[B')
+            expect('Collaboration')
+            send(b'\r')
+            expect('F3')
+            send(b'\x1b')
+            expect('pi-chat pi')
+            send(b'\x1bOR')
+            expect('Collaboration')
+            send(b'\x1b')
+            expect('pi-chat pi')
+        elif sys.argv[1]=='draft':
+            expect('saved-draft-before-update',20)
+            assert not list(pathlib.Path(home+'/.pi/agent/pi-chat').glob('seen-*'))
+        elif sys.argv[1]=='failed':
             # The welcome hint also says "Listener failed". Match the warning itself.
             expect('Listener failed. Check',5)
         else:
@@ -70,8 +138,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             send(b'\r')
             expect('Ask every time')
             send(b'\r')
-            saved('confirm')
+            # Drain the PTY while Ink redraws. Polling files first can block a
+            # synchronous terminal write before the listener finishes starting.
             expect('Saved')
+            saved('confirm')
             send(b'\x1bOQ')
             expect('Peer collaboration')
             send(b'\r')
@@ -102,6 +172,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         elif sys.argv[1]=='failed':
             assert json.loads(pref.read_text())['policy']=='confirm'
             assert not pathlib.Path(env['PI_CHAT_PEERS_DIR']).exists()
+        elif sys.argv[1] in ('workbench','draft'):
+            assert not files
         elif sys.argv[1] in ('off','skip'):
             assert not files and not pref.exists()
             send(b'\x0b')
@@ -150,7 +222,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
                 expect('only-draft')
                 assert json.loads(s.recv(65536))['ok'] is True
         send(b'\x11')
-        if sys.argv[1]=='confirm':
+        if sys.argv[1] in ('confirm','draft'):
             expect('Ctrl+Q')
             send(b'\x11')
         expect('\x1b[?1049l')
@@ -164,7 +236,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

@@ -71,7 +71,7 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
 export const ChatViewport = memo(function ChatViewport({
   width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
   focusedTool, ready, theme, showWelcome, setupHint, listenStatus, hasModal, overlayRect,
-  onAction, onModel, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree,
+  onAction, onModel, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree,
 }: {
   width: number; chatY: number; chatRows: number; laneLeft: number;
   content: ChatRow[]; top: number; items: Item[];
@@ -92,12 +92,14 @@ export const ChatViewport = memo(function ChatViewport({
   onSelect: (session: Session) => void;
   onWorktree?: () => void;
   onResume: () => void;
+  onCollab: () => void;
+  onTools: () => void;
   onChangelog: () => void;
   onQuit: () => void;
 }) {
   if (showWelcome) {
     return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows}
-      setupHint={setupHint} listenStatus={listenStatus} theme={theme} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
+      setupHint={setupHint} listenStatus={listenStatus} theme={theme} onResume={onResume} onCollab={onCollab} onTools={onTools} onChangelog={onChangelog} onQuit={onQuit}/>;
   }
   const rows: ReactNode[] = [];
   for (let slot = 0; slot < visibleRows; slot++) {
@@ -152,7 +154,7 @@ export const ChatViewport = memo(function ChatViewport({
       && prev.recent === next.recent
       && prev.onSelect === next.onSelect
       && prev.onWorktree === next.onWorktree
-      && prev.onResume === next.onResume
+      && prev.onResume === next.onResume && prev.onTools === next.onTools && prev.onCollab === next.onCollab
       && prev.onChangelog === next.onChangelog
       && prev.onQuit === next.onQuit;
   }
