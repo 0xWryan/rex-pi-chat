@@ -108,6 +108,23 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             expect('Search commands')
             send(b'\x1b')
             expect('pi-chat pi')
+            if sys.argv[1]=='off':
+                send(b'\x1bOQ')
+                expect('Interface language')
+                send(b'\x1b[B')
+                expect('Interface language')
+                send(b'\r')
+                expect('System default')
+                send(b'\x1b[B')
+                expect('简体中文')
+                send(b'\r')
+                expect('Restart to apply')
+                assert pref.with_name('language').read_text().strip() == 'zh-CN'
+                help_text = subprocess.check_output(['sh', root+'/scripts/start.sh', '--help'], cwd=project, env=env, timeout=8)
+                assert '用法'.encode() in help_text
+            resize(8,28)
+            os.kill(proc.pid, signal.SIGWINCH)
+            expect('Enlarge pane')
             resize(20,72)
             os.kill(proc.pid, signal.SIGWINCH)
             expect('Ctrl+P')

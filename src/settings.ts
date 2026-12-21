@@ -1,8 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
+import {agentDir} from './agent-dir.js';
+import {dirname, join} from 'node:path';
 
 import {THEME_PRESETS, type ThemePreset} from './theme.js';
 
@@ -66,15 +66,7 @@ export function findModelMatch<T extends {provider: string; id: string; name?: s
   return best?.model;
 }
 
-export function agentDir(): string {
-  const raw = process.env.PI_CODING_AGENT_DIR?.trim();
-  if (!raw) return join(homedir(), '.pi', 'agent');
-  if (raw === '~') return homedir();
-  if (raw.startsWith('~/') || (process.platform === 'win32' && raw.startsWith('~\\'))) {
-    return join(homedir(), raw.slice(2));
-  }
-  return resolve(raw);
-}
+export {agentDir};
 
 export function uiSettingsPath(): string {
   return join(agentDir(), 'pi-chat', 'settings.json');

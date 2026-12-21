@@ -1,4 +1,4 @@
-import {tr} from './locale.js';
+import {language, tr} from './locale.js';
 import {render} from 'ink';
 import {stat} from 'node:fs/promises';
 import {basename, resolve, sep} from 'node:path';
@@ -118,6 +118,7 @@ async function main(): Promise<void> {
     session: values.session,
     extensions: [orchestratorExt],
     env: {
+      PI_CHAT_LANG: language,
       PI_CHAT_PEER_ID: peerId,
       PI_CHAT_PEER_NAME: peerName,
       PI_CHAT_PEERS_DIR: peersDir(),

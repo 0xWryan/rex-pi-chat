@@ -299,7 +299,7 @@ function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overf
   const classify = createDiffClassifier();
   for (const rawLine of shown) {
     const rendered = renderDiffLines(rawLine, width, undefined, classify);
-    rendered.forEach((line, idx) => rows.push({...line, continued: idx > 0, anchor}));
+    rendered.forEach((line, idx) => { rows.push({...line, continued: idx > 0, anchor}); });
   }
   if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
     rows.push({

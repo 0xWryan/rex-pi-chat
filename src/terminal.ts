@@ -175,15 +175,15 @@ export class TerminalInput extends PassThrough {
         this.pasteScanOffset = 0;
         continue;
       }
-      const escape = this.waiting.indexOf('\x1b');
-      if (escape < 0) {
+      const escapeIndex = this.waiting.indexOf('\x1b');
+      if (escapeIndex < 0) {
         keyboard.push(this.waiting);
         this.waiting = '';
         break;
       }
-      if (escape > 0) {
-        keyboard.push(this.waiting.slice(0, escape));
-        this.waiting = this.waiting.slice(escape);
+      if (escapeIndex > 0) {
+        keyboard.push(this.waiting.slice(0, escapeIndex));
+        this.waiting = this.waiting.slice(escapeIndex);
       }
       if (this.waiting.startsWith(pasteStart)) continue;
       const report = schemeReport.exec(this.waiting);

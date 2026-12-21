@@ -4,11 +4,13 @@
 
 Pi Chat 是基于 [Pi RPC](https://docs.pi.dev/latest/rpc) 的终端编程工作台。你可以在对话中查看代码变更、从历史消息分叉，也可以把任务交给 Claude Code、Codex 或另一个 Pi Chat 窗口。
 
-**普通交互式终端即可使用，无需安装 Rex。** 在 Rex 中还可以切换工作区、打开分屏和显示图形图标。默认使用中文，可运行 `pi-chat --lang en` 切换英文，或设置 `PI_CHAT_LANG=en`。
+**在 macOS 和 Linux 的普通交互式终端中运行。** Rex 可选，提供工作区切换、分屏和图形图标。暂不支持原生 Windows，WSL 未验证。
 
-![Pi Chat 的首次启动提示、命令面板和跨窗口命令补全](docs/assets/terminal.gif)
+界面默认跟随系统语言，中文环境使用简体中文，其他环境使用英文。运行 `pi-chat --lang zh-CN` 可临时指定中文。按 `F2` →「界面语言」保存偏好，重启生效。按 `Ctrl+K` 可用中英文搜索内置命令。
 
-[查看静态截图](docs/assets/commands.png) · [了解多窗口任务交接](docs/collaboration.md)
+![Pi Chat 的欢迎页、命令面板和跨窗口命令补全](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/terminal.gif)
+
+[查看静态截图](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/commands.png) · [了解多窗口任务交接](docs/collaboration.md)
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
@@ -20,7 +22,7 @@ Pi Chat 是基于 [Pi RPC](https://docs.pi.dev/latest/rpc) 的终端编程工作
 
 ## 快速开始
 
-支持 macOS 和 Linux。Linux 图形桌面可按需启用[文件选择、剪贴板图片和预览](docs/usage.md)。需要 **Node.js 22.19+**（推荐 Node.js 24）、npm、Git、curl 和 realpath。npm 全局安装目录需要可写，且对应的 `bin` 目录需要在 `PATH` 中。
+支持 macOS 和 Linux。Linux 图形桌面可按需启用[文件选择、剪贴板图片和预览](docs/usage.md)。需要 **Node.js 22.19+**（推荐 Node.js 24）、npm、Git、curl 和 realpath。最低 Node.js 版本由随附的 Pi 及其依赖 undici 决定。npm 全局安装目录需要可写，且对应的 `bin` 目录需要在 `PATH` 中。
 
 ### 安装
 

@@ -1,18 +1,22 @@
 # Pi Chat
 
-[简体中文](README.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[简体中文](README.md) · [User guide](docs/usage.en.md) · [Collaboration](docs/collaboration.en.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 Pi Chat is a terminal workspace for coding with [Pi](https://docs.pi.dev/latest/rpc). Search and fork conversations, inspect Git changes, and hand a task to another terminal window. You can also run Claude Code or Codex directly.
 
-Run `pi-chat --lang en` or set `PI_CHAT_LANG=en` for English. The default is Simplified Chinese. Any interactive terminal on macOS or Linux can run the core client. Rex adds workspace switching, split panes and graphical icons. On Linux desktops, install Zenity or KDialog for file selection, wl-clipboard or xclip for PNG pasting and xdg-utils for previews. Without a desktop, Ctrl+G still inserts project paths.
+**Use an interactive terminal on macOS or Linux.** Rex optionally adds workspace switching, split panes and graphical icons. Native Windows is unsupported and WSL is untested.
 
-![Pi Chat startup, command palette and peer command completion](docs/assets/terminal-en.gif)
+The interface follows your system locale and defaults to English outside Chinese locales. Use `pi-chat --lang en` for one launch or **F2 → Interface language** to save a preference for the next launch. Press **Ctrl+K** to search built-in commands in English or Chinese.
 
-[Static screenshot of the command palette](docs/assets/commands-en.png)
+On Linux desktops, install Zenity or KDialog for file selection, wl-clipboard or xclip for PNG pasting and xdg-utils for previews. Without a desktop, Ctrl+G still inserts project paths.
+
+![Pi Chat startup, command palette and peer command completion](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/terminal-en.gif)
+
+[Static screenshot of the command palette](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/commands-en.png)
 
 ## Install and sign in
 
-Use Node.js 22.19 or newer (24 recommended), npm, Git, curl and realpath. Your global npm prefix must be writable and its bin directory on your PATH. The [installer](scripts/install.sh) builds GitHub's main branch and installs the client globally with a matching Pi runtime.
+Use Node.js 22.19 or newer (24 recommended), npm, Git, curl and realpath. The bundled Pi runtime and its undici dependency set the Node.js minimum. Your global npm prefix must be writable and its bin directory on your PATH. For a local build without a global installation, see [development instructions](CONTRIBUTING.md). Review the [installer](scripts/install.sh) before running it. It builds GitHub's main branch and installs the client globally with a matching Pi runtime.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/scripts/install.sh | sh
@@ -41,7 +45,7 @@ On first launch, no listener or discovery record is created until you opt in. Ch
 
 Open **F2 → Peer collaboration** to change the policy for this window and future launches. Existing windows keep their own policy. Compare the current and saved policies and use **Apply saved default** to adopt changes from another window. Enable auto-accept for this window only or save it for all projects. Both require an extra confirmation. Click **Peer:auto** (**P:auto** in narrow windows) in the footer to review the policy. Launch with `pi-chat --no-listen` to prevent discovery from startup, or `pi-chat --peer-policy confirm` to temporarily require approval. CLI overrides last for the current window only and take priority over saved preferences. You can still send tasks to other windows and use external tools.
 
-Start a second window with `pi-chat --name reviewer`. In the first window, check `/peers`, then enter `/peer-to-peer @reviewer` and approve the request in the second window to prefill the other window's empty composer. Review the summary there before sending it. Adding a goal after the name starts the task upon approval. Summaries can include paths, recent prompts and reply excerpts. See the [collaboration guide in Chinese](docs/collaboration.md).
+Start a second window with `pi-chat --name reviewer`. In the first window, check `/peers`, then enter `/peer-to-peer @reviewer` and approve the request in the second window to prefill the other window's empty composer. Review the summary there before sending it. Adding a goal after the name starts the task upon approval. Summaries can include paths, recent prompts and reply excerpts. See the [collaboration guide](docs/collaboration.en.md).
 
 ## Update or remove
 
@@ -49,6 +53,6 @@ Run `pi-chat doctor` to check executable availability and terminal context, or `
 
 Exit Pi Chat before running `pi-chat update`. Script installs follow GitHub's main branch. Stable release packages follow npm's latest tag. To remove the global client, run `npm uninstall -g rex-pi-chat`. Pi credentials, sessions and drafts remain on disk. Unsent text drafts are stored in plain text under `pi-chat/local` in the Pi configuration directory.
 
-For a source checkout, see [development instructions](CONTRIBUTING.md).
+Maintainers can follow the [release and recovery guide](docs/releasing.en.md).
 
 [Changelog](CHANGELOG.md) · [Report a security concern privately](SECURITY.md)

@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -134,7 +135,7 @@ function formatResultsText(results: readonly OrchestratedTaskResult[]): string {
       r.worktreePath ? `worktree=${r.worktreePath}` : '',
     ].filter(Boolean).join(' · ');
     const body = r.status === 'done' || r.status === 'delivered'
-      ? (r.output || '(无文本输出)') : `错误: ${r.error || '执行失败'}`;
+      ? (r.output || tr('(无文本输出)', '(no text)')) : tr('错误: ', 'Error: ') + (r.error || tr('执行失败', 'Failed'));
     return `${header}\n${body}`;
   }).join('\n\n---\n\n');
 }
@@ -150,13 +151,13 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         const parsed = JSON.parse(args) as {command?: unknown; summary?: unknown; toolId?: unknown};
         if (typeof parsed.command !== 'string' || typeof parsed.summary !== 'string'
           || typeof parsed.toolId !== 'string' || !parsed.toolId.startsWith('direct-')) {
-          throw new Error('直连任务记录格式不正确');
+          throw new Error(tr('直连任务记录格式不正确', 'Invalid direct task record'));
         }
         // Pi 1.10 exposes the concrete manager through a read-only context type.
         // A native user entry creates the session file and anchors fork/rewind.
         const manager = ctx.sessionManager;
         if (!('appendMessage' in manager) || typeof manager.appendMessage !== 'function') {
-          throw new Error('当前 Pi 不支持直连任务记录');
+          throw new Error(tr('当前 Pi 不支持直连任务记录', 'This Pi version cannot record direct tasks'));
         }
         const userEntryId = manager.appendMessage({
           role: 'user', content: [{type: 'text', text: parsed.command}], timestamp: Date.now(),
@@ -181,7 +182,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       const peers = await listPeers({excludeId: selfPeerId(), verifySocket: true});
       const text = peers.length
         ? peers.map(p => `- @${p.name} (id=${p.id}, phase=${p.phase}, branch=${p.branch ?? '-'}, cwd=${p.cwd}, model=${p.model ?? '-'})`).join('\n')
-        : '当前没有其他在线的 pi-chat 窗口（仍可直接用 orchestrate_agents target="claude" 或 target="codex" 委派给本地 CLI）。';
+        : tr('当前没有其他在线的 pi-chat 窗口（仍可直接用 orchestrate_agents target="claude" 或 target="codex" 委派给本地 CLI）。', 'No other Pi Chat windows are online. Use orchestrate_agents with target="claude" or target="codex" to delegate to a local CLI.');
       return {
         content: [{type: 'text', text}],
         details: {peers, selfId: selfPeerId(), selfName: await selfPeerName()},
@@ -217,7 +218,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
 
       if (!specs.length) {
         return {
-          content: [{type: 'text', text: '请提供 `target` + `task`，或提供非空的 `tasks` 数组。'}],
+          content: [{type: 'text', text: tr('请提供 `target` + `task`，或提供非空的 `tasks` 数组。', 'Provide target and task, or a nonempty tasks array.')}],
           details: buildOrchestrationDetails([]),
         };
       }
@@ -315,7 +316,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           tracker.updateChild(batchId, childId, {
             state: res.status === 'done' ? 'completed' : res.status,
             model: res.model,
-            progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+            progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
             endedAt: Date.now(),
           });
           emitWidgetNow();
@@ -337,7 +338,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             tracker.updateChild(batchId, childId, {
               state: 'running',
               model: peer.model,
-              progressText: `正在 @${peer.name} 窗口执行…`,
+              progressText: tr(`正在 @${peer.name} 窗口执行…`, `Running in @${peer.name}…`),
               currentTool: `peer:${peer.name}`,
             });
             emitWidgetNow();
@@ -348,7 +349,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           state: res.status === 'done' ? 'completed' : res.status,
           model: res.model,
           progressText: res.status === 'done' || res.status === 'delivered'
-            ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+            ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
           endedAt: Date.now(),
         });
         emitWidgetNow();
@@ -386,18 +387,18 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       if (params.mode === 'steer') {
         try {
           const peer = await findPeer(params.peer, {excludeId: selfPeerId()});
-          if (!peer) throw new Error(`找不到在线伙伴 "${params.peer}"`);
+          if (!peer) throw new Error(tr(`找不到在线伙伴 "${params.peer}"`, `No online peer "${params.peer}"`));
           const res = await callPeer(peer.socketPath, {
             type: 'steer',
             message: params.message,
             from: await selfPeerName(),
           }, 30_000, signal);
           return {
-            content: [{type: 'text', text: res.ok ? `已向 @${peer.name} 发送实时引导` : `引导失败: ${res.error}`}],
+            content: [{type: 'text', text: res.ok ? tr(`已向 @${peer.name} 发送实时引导`, `Sent steering to @${peer.name}`) : tr(`引导失败: ${res.error}`, `Steering failed: ${res.error}`)}],
             details: res,
           };
         } catch (error) {
-          return {content: [{type: 'text', text: '发送引导失败: ' + errorText(error)}], details: {ok: false}};
+          return {content: [{type: 'text', text: tr('发送引导失败: ', 'Could not send steering: ') + errorText(error)}], details: {ok: false}};
         }
       }
 
@@ -422,7 +423,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           tracker.updateChild(batchId, childId, {
             state: 'running',
             model: peer.model,
-            progressText: `正在 @${peer.name} 窗口执行…`,
+            progressText: tr(`正在 @${peer.name} 窗口执行…`, `Running in @${peer.name}…`),
             currentTool: `peer:${peer.name}`,
           });
           emitWidget();
@@ -432,7 +433,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         state: res.status === 'done' ? 'completed' : res.status,
         model: res.model,
         progressText: res.status === 'done' || res.status === 'delivered'
-          ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+          ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
         endedAt: Date.now(),
       });
       tracker.finishRun(batchId, res.status === 'failed');
@@ -455,7 +456,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       const params = rawParams as HandoffPeerParams;
       try {
         const peer = await findPeer(params.peer, {excludeId: selfPeerId()});
-        if (!peer) throw new Error(`找不到在线伙伴 "${params.peer}"`);
+        if (!peer) throw new Error(tr(`找不到在线伙伴 "${params.peer}"`, `No online peer "${params.peer}"`));
         const res = await callPeer(peer.socketPath, {
           type: 'handoff',
           summary: params.summary,
@@ -465,11 +466,11 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           autoSend: params.autoSend ?? true,
         }, 30_000, signal);
         return {
-          content: [{type: 'text', text: res.ok ? `已成功将任务交接给 @${peer.name}` : `交接失败: ${res.error}`}],
+          content: [{type: 'text', text: res.ok ? tr(`已成功将任务交接给 @${peer.name}`, `Handed off to @${peer.name}`) : tr(`交接失败: ${res.error}`, `Handoff failed: ${res.error}`)}],
           details: res,
         };
       } catch (error) {
-        return {content: [{type: 'text', text: '交接失败: ' + errorText(error)}], details: {ok: false}};
+        return {content: [{type: 'text', text: tr('交接失败: ', 'Handoff failed: ') + errorText(error)}], details: {ok: false}};
       }
     },
   });

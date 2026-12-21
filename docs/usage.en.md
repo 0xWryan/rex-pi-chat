@@ -1,0 +1,47 @@
+# Pi Chat user guide
+
+[Home](../README.en.md) · [简体中文](usage.md) · [Collaboration and privacy](collaboration.en.md)
+
+## Language and commands
+
+Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
+
+Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Custom bindings are currently unavailable.
+
+## Write and send
+
+| Action | Keys or command |
+| --- | --- |
+| Send or insert a line | Enter sends. Shift+Enter or Alt+Enter adds a line while idle |
+| Change a running task | Enter steers it. Alt+Enter queues a follow-up. Click the queue to cancel or recover text and text attachments. Reattach images manually |
+| Stop or quit | Esc or Ctrl+C stops generation. Ctrl+C while idle or Ctrl+Q quits. F1 opens help |
+| Run a shell command | `!command` adds output to context. `!!command` runs locally only |
+| Complete a command | Type `/` at the start, after whitespace or directly after Chinese text. Tab completes, Enter selects and Esc dismisses |
+| Switch model or thinking | Ctrl+L or `/model` opens model selection. Ctrl+P switches quickly. Shift+Tab cycles thinking levels. Ctrl+T or `/thinking` opens the list |
+| Edit a draft | Up and Down recall prompts. Ctrl+X opens your external editor |
+
+Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi skill or template moves to the beginning of the draft for review. Pastes over 12 lines or 1,200 characters fold until expanded. Backspace immediately after a folded block removes it. Sending preserves the full text.
+
+## Sessions and navigation
+
+- **Ctrl+B** or **»** toggles the sidebar. It starts closed. Below 90 columns it collapses and **»** opens search. **Ctrl+N** creates a session. **Ctrl+R** searches titles, questions and replies.
+- Click **···** to rename, pin or archive a session and navigate related forks. Archiving hides a session from ordinary searches and keeps its draft and pin. Use `/archive` to restore it. Pi Chat keeps local markers under `pi-chat/archive` and `pi-chat/pins`.
+- Click the arrow below a reply to fork from there. Use `/fork` to edit an earlier question. Editing or retrying creates a fork and preserves the original. Retry uses the current model and may repeat tool calls. Forking leaves files on disk unchanged.
+- **Ctrl+F** searches the current chat. Use Up, Down or Enter to jump and Esc to return. Ctrl+Up and Ctrl+Down navigate questions. Page Up, Page Down and the wheel scroll. Ctrl+End follows the latest message.
+- Drag to copy, then click the quote action to insert the selection. Ctrl+Y switches terminal selection. Use the copy icon below a reply or `/copy` for the latest reply. Code blocks over 14 lines fold. Open the viewer to scroll or copy a complete block.
+- **Ctrl+O** toggles reasoning and tool details. Tab focuses controls, then arrows and Enter navigate. Output token counts marked with ≈ and derived rates are estimates.
+- `/context` shows context, tokens, cache reads and cost. `/compact` compacts history. `/export` writes HTML. Choose a default, detailed or minimal footer in `/settings`. Detailed mode shows cost and tracked Git changes when space allows.
+
+## Files and privacy
+
+Type `@` at the start or after whitespace to browse project paths. Type a second `@` in the empty picker for a literal character. Search for `app:120-180` to insert a path and line range. Pi reads referenced files on demand. Search skips hidden entries, symlinks and node_modules, with limits of 3,000 directories and 15,000 files.
+
+Use **Ctrl+G** to manage attachments or choose a path. On macOS, select multiple files from disk, paste text with Cmd+V and images with Ctrl+V. Linux uses Zenity or KDialog for one file at a time, wl-paste or xclip for PNGs and xdg-open for previews. Over SSH, these tools use the desktop of the machine running Pi Chat. Path selection works without a GUI.
+
+Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB and attachments together up to 16 MiB per message. Sending shares content with Pi and the model and stores it in session history. Use an image-capable model for images. Unsent attachments and scroll positions last for this run. Text drafts persist in plain text under `pi-chat/local` with mode `0600`. Blank sessions share a draft per project. Clearing the composer removes the saved draft.
+
+## Review changes
+
+Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and untracked names. Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
+
+In Rex, use Cmd+K for workspaces or `/split` for a terminal alongside the chat. Other terminals use text icons. Pi RPC supports selection, confirmation, input and multiline editing. Extensions that require native Pi terminal components have [RPC limitations](https://docs.pi.dev/latest/rpc-extension-ui).

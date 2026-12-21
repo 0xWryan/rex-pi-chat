@@ -1,15 +1,16 @@
+import {commandChoices, slashItems} from './command-palette.js';
 import type {PeerListener, PeerPolicy, PeerScope} from './peer-listener.js';
-import {settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
+import {languageChoices, settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
 import {tr} from './locale.js';
 import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Key} from 'ink';
 import {basename, dirname} from 'node:path';
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 
 import {
-  buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp,
+  buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, clamp,
   clampDragPoint, extensionChoices, flattenSessionTree, HELP_CHOICES, isBuiltinOrBash, isPeerOnlyMentionContext,
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
-  pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, SOURCE_BADGES, splitCommand, type Menu, type MenuKind,
+  pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment} from './attachments.js';
 import type {Chat} from './chat.js';
@@ -21,8 +22,10 @@ import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
   TodoDock, todoDockHeight, slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
-import {parseDirectWorkerArgs} from './orchestrator.js';
-import {buildHandoffPacket, callPeer, findPeer, listPeers, type PeerInfo} from './peer-bus.js';
+import {dispatchControl} from './keyboard.js';
+import {canExecute, executeBuiltin} from './command-executor.js';
+import {handoffCommand, peerChoices} from './peer-menu.js';
+import {callPeer, listPeers, type PeerInfo} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
 import {findMatches, range, selectedText, type Range} from './selection.js';
@@ -201,7 +204,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     let map: Map<string, Extract<Item, {kind: 'supervisor'}>> | undefined;
     for (const item of items) {
       if (item.kind === 'supervisor' && !item.resolved && item.runId) {
-        (map ??= new Map()).set(item.runId, item);
+        map ??= new Map();
+        map.set(item.runId, item);
       }
     }
     return map ?? EMPTY_SUPERVISOR_MAP;
@@ -495,25 +499,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }, [latestUnresolvedSupervisor?.requestId, uiSettings.notifications]);
 
   // Built-in + Pi dynamic slash commands for autocomplete
-  const allSlashItems = useMemo<SlashItem[]>(() => {
-    const builtins = builtinSlashItems(Boolean(workspace));
-    const seen = new Set(builtins.map(item => item.command));
-    const dynamic: SlashItem[] = [];
-    for (const cmd of state.commands) {
-      if (cmd.name === '__orch_record') continue;
-      if (cmd.name.startsWith('__')) continue;
-      const name = '/' + cmd.name;
-      if (seen.has(name)) continue;
-      seen.add(name);
-      dynamic.push({
-        command: name,
-        fromPi: true,
-        description: oneLine(cmd.description || tr('Pi 命令', 'Pi command')),
-        badge: SOURCE_BADGES[cmd.source] ?? cmd.source,
-      });
-    }
-    return [...builtins, ...dynamic];
-  }, [state.commands, workspace]);
+  const allSlashItems = useMemo(() => slashItems(state.commands, Boolean(workspace)), [state.commands, workspace]);
 
   const slash = useMemo(() => slashAtCursor(value), [value]);
   const slashDismissed = slash !== undefined && dismissedSlashStart === slash.start;
@@ -681,7 +667,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   const peerLabel = listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : policyLabels[policy];
   const settingsChoices = useMemo(() => menu?.kind === 'settings'
-    ? settingsMenu(chat, uiSettings, {peerLabel, openPeerSettings: () => openPeerSettings(false), guardReady, updateUiSettings, selectThemePreset, showFeedback})
+    ? settingsMenu(chat, uiSettings, {openLanguage: () => showOptions('language', languageChoices(showFeedback), tr('重启后生效', 'Applies on restart')), peerLabel, openPeerSettings: () => openPeerSettings(false), guardReady, updateUiSettings, selectThemePreset, showFeedback})
     : [], [menu?.kind, chat, state.state, uiSettings, updateUiSettings, peerLabel, peerServer, temporary]);
 
   const searchLabel = menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
@@ -1204,20 +1190,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return showOptions(kind, options, tr('选择后将从该轮分叉并恢复提问到输入框，原会话保持不变', 'Fork and restore the prompt without changing the original'));
     }
     if (kind === 'commands') {
-      const settingsCmds = new Set(['/settings', '/inspect', '/context', '/notify', '/help', '/changelog']);
-      const collabCmds = new Set(['/claude', '/codex', '/peers', '/peer', '/peer-to-peer', '/agents']);
-      return showOptions(kind, allSlashItems.map(item => ({
-        group: item.fromPi
-          ? tr('Pi 扩展与技能', 'Extensions and skills')
-          : collabCmds.has(item.command)
-            ? tr('多 Agent 编排', 'Agents')
-            : settingsCmds.has(item.command)
-              ? tr('设置与诊断', 'Settings and diagnostics')
-              : tr('会话与工作流', 'Sessions and workflows'),
-        label: item.command,
-        detail: item.description,
-        action: () => runWithDraft(item, value),
-      })));
+      return showOptions(kind, commandChoices(allSlashItems, item => runWithDraft(item, value)));
     }
     if (kind === 'context') {
       return showOptions(kind, [{label: tr('压缩上下文', 'Compact'), action: () => {
@@ -1244,129 +1217,22 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       void listPeers({excludeId: peerServer?.id, verifySocket: true}).then(peers => {
         if (serial.current !== id) return;
         const selfName = peerName();
-        const options: Choice[] = [
-          ...peers.map<Choice>(peer => {
-            const phaseLabel = peer.phase === 'working' ? tr('运行中', 'Running') : peer.phase === 'ready' ? tr('空闲', 'Idle') : peer.phase;
-            const preview = [
-              `@${peer.name} (${peer.id})`,
-              `${phaseLabel} · ${peer.branch ?? tr('无分支', 'No branch')} · ${peer.model ?? tr('默认模型', 'Default model')}`,
-              '',
-              tr('工作目录', 'Directory'),
-              peer.cwd,
-              ...(peer.title ? ['', tr('当前会话', 'Current session'), peer.title] : []),
-              '',
-              tr('按 Enter 选择协作操作（发任务 / Handoff / 查看回复 / AI 编排）', 'Enter for peer actions'),
-            ];
-            return {
-              group: tr('在线伙伴', 'Online peers'),
-              label: `@${peer.name}`,
-              detail: `${phaseLabel}${peer.branch ? ' · ' + peer.branch : ''}`,
-              search: `${peer.name} ${peer.id} ${peer.cwd} ${peer.branch ?? ''} ${peer.title ?? ''}`,
-              preview,
-              action: () => {
-                showOptions('actions', [
-                  {
-                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                    label: tr('直接发送任务指令', 'Send task'),
-                    detail: 'Socket',
-                    action: () => {
-                      peerTargetRef.current = peer;
-                      openMenu('peerMessage');
-                    },
-                  },
-                  {
-                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                    label: tr('交接当前上下文并请求执行', 'Hand off and request execution'),
-                    detail: tr('请求运行', 'Request run'),
-                    action: () => {
-                      const packet = buildHandoffPacket(items, state, chat.options.cwd, undefined, selfName);
-                      void callPeer(peer.socketPath, {
-                        type: 'handoff', summary: packet, from: selfName, autoSend: true,
-                      }, 30_000).then(res => {
-                        if (res.ok) showFeedback(tr(`已将上下文交接给 @${peer.name} 并开始执行`, `Handed off to @${peer.name}`), 'success');
-                        else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
-                      }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
-                    },
-                  },
-                  {
-                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                    label: tr('交接当前上下文（预填到对方输入框）', 'Prefill peer draft'),
-                    detail: tr('待对方确认', 'Pending approval'),
-                    action: () => {
-                      const packet = buildHandoffPacket(items, state, chat.options.cwd, undefined, selfName);
-                      void callPeer(peer.socketPath, {
-                        type: 'handoff', summary: packet, from: selfName, autoSend: false,
-                      }, 30_000).then(res => {
-                        if (res.ok) showFeedback(tr(`已将交接摘要预填到 @${peer.name} 输入框`, `Draft sent to @${peer.name}`), 'success');
-                        else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
-                      }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
-                    },
-                  },
-                  {
-                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                    label: tr('让本窗口 Pi 编排它执行任务', 'Delegate via Pi'),
-                    detail: 'orchestrate_agents',
-                    action: () => {
-                      setValue(draft(tr(`请用 orchestrate_agents 委派给 @${peer.name}：`, `Use orchestrate_agents to delegate to @${peer.name}: `)));
-                      setFocus('draft');
-                    },
-                  },
-                  {
-                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                    label: tr('查看 @', 'Read @') + peer.name + tr(' 最近一条回复', ' latest reply'),
-                    action: () => {
-                      void callPeer(peer.socketPath, {type: 'status'}, 30000).then(res => {
-                        if (!res.ok) {
-                          showFeedback(tr('读取状态失败 · ', 'Status failed · ') + (res.error ?? ''), 'warning');
-                          return;
-                        }
-                        const reply = res.lastReply?.trim() || tr('(该伙伴暂无回复内容)', '(no reply yet)');
-                        setCodeOffset(0);
-                        setSelection(0);
-                        setMenu({
-                          id: ++serial.current,
-                          kind: 'code',
-                          description: tr(`@${peer.name} 最近回复 · Esc 返回伙伴列表`, `@${peer.name} latest reply · Esc Back`),
-                          back: () => openMenu('peers'),
-                          options: reply.split('\n').map<Choice>(line => ({label: cleanText(line)})),
-                        });
-                      }).catch(err => showFeedback(tr('读取失败 · ', 'Read failed · ') + errorText(err), 'warning'));
-                    },
-                  },
-                ], `@${peer.name} · ${peer.cwd}`);
-              },
-            };
-          }),
-          ...(workspace ? [{
-            group: tr('操作', 'Actions'),
-            label: tr('+ 在 Rex 右分屏打开新伙伴窗口', '+ Open peer in Rex split'),
-            detail: '/split',
-            preview: [tr('在 Rex 右侧新建终端分屏', 'New terminal on the right'), tr('可在新窗口运行 pi-chat --name coder，自动接入本地 Peer 总线', 'Run pi-chat --name coder in the new pane')],
-            action: openRexSplit,
-          }] : []),
-          {
-            group: tr('本窗口身份', 'This window'),
-            label: tr(`当前窗口：@${selfName}`, `This window: @${selfName}`),
-            detail: peerServer?.isListening() ? tr('在线', 'Online') : listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : tr('已关闭监听', 'Listener disabled'),
-            active: true,
-            preview: [
-              tr(`本窗口角色名：@${selfName}`, `Window name: @${selfName}`),
-              peerServer
-                ? (peerServer.isListening() ? `Peer ID: ${peerServer.id}` : tr(`Peer Bus 未监听 (${peerServer.id})`, `Not listening (${peerServer.id})`))
-                : noListener,
-              '',
-              tr('用法提示', 'Tips'),
-              ...(peerServer ? [tr('• /peer coder  修改本窗口角色名', '• /peer coder  Rename')] : []),
-              tr('• /peer-to-peer @伙伴 下一步目标  直接交接', '• /peer-to-peer @peer goal  Request handoff'),
-              tr('• /claude <任务> 或 /codex <任务>  直连 CLI 秒启', '• /claude or /codex  Direct CLI'),
-            ],
-            action: () => {
-              if (!peerServer) return showFeedback(noListener);
-              setValue(draft('/peer '));
-              setFocus('draft');
-            },
+        const options = peerChoices(peers, {
+          chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback,
+          openSplit: workspace ? openRexSplit : undefined,
+          message: peer => { peerTargetRef.current = peer; openMenu('peerMessage'); },
+          prefill: text => { setValue(draft(text)); setFocus('draft'); },
+          reply: (peer, reply) => {
+            setCodeOffset(0);
+            setSelection(0);
+            setMenu({
+              id: ++serial.current, kind: 'code',
+              description: tr(`@${peer.name} 最近回复 · Esc 返回伙伴列表`, `@${peer.name} latest reply · Esc Back`),
+              back: () => openMenu('peers'),
+              options: reply.split('\n').map<Choice>(line => ({label: cleanText(line)})),
+            });
           },
-        ];
+        });
         setMenu({
           id,
           kind,
@@ -1862,27 +1728,23 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
-    const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
-    if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady(tr('执行命令', 'Run command'))) {
-      if (preserveDraft) setValue(preserveDraft);
-      return;
-    }
     if (preserveDraft) setValue(preserveDraft);
+    if (!canExecute(cmd, chat, guardReady)) return;
+    dispatchBuiltin(cmd, arg, preserveDraft);
+  }
+
+  function dispatchBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
+    executeBuiltin(cmd, arg, {
+      chat, openMenu, showFeedback,
+      prefill: text => { setValue(draft(text)); setFocus('draft'); },
+      showExport: path => { if (workspace) void openInRex(workspace, path).catch(() => undefined); },
+      runViewAction: action => runViewAction(action, arg, preserveDraft),
+    });
+  }
+
+  function runViewAction(cmd: string, arg: string, preserveDraft?: Draft) {
     switch (cmd) {
-      case '/new':
-      case '/clear': newSession(); return;
-      case '/clone':
-        void chat.cloneSession().then(ok => { if (ok) showFeedback(tr('已克隆当前会话', 'Session cloned'), 'success'); });
-        return;
-      case '/reload':
-        showFeedback(tr('正在重载 Pi 配置与扩展…', 'Reloading Pi…'));
-        void chat.reload().then(ok => { if (ok) showFeedback(tr('已重载 Pi 配置与扩展', 'Pi reloaded'), 'success'); });
-        return;
-      case '/archive': openMenu('archive'); return;
-      case '/context': openMenu('context'); return;
-      case '/dashboard': openMenu('dashboard'); return;
-      case '/resume': openMenu('sessions'); return;
-      case '/rewind': openMenu('rewind'); return;
+      case '/new': newSession(); return;
       case '/model':
         if (arg) {
           const reqSerial = serial.current;
@@ -1901,12 +1763,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           openMenu('models');
         }
         return;
-      case '/thinking': openMenu('levels'); return;
-      case '/branch': openMenu('branches'); return;
-      case '/worktree': openMenu('worktree'); return;
-      case '/fork': openMenu('fork'); return;
-      case '/tree': openMenu('tree'); return;
-      case '/outline': openMenu('outline'); return;
       case '/plan':
         if (arg.toLowerCase() === 'review') {
           const latestPlan = [...items].reverse().find(i => i.kind === 'assistant' && i.text.trim());
@@ -1951,19 +1807,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         }
         setTodoExpanded(open => !open);
         return;
-      case '/settings': openMenu('settings'); return;
-      case '/inspect': openMenu('inspect'); return;
-      case '/help': openMenu('help'); return;
-      case '/changelog': openMenu('changelog'); return;
       case '/quit':
-      case '/exit':
         exit();
         return;
       case '/copy': copyLastAssistant(); return;
       case '/expand': toggleAllExpand(); return;
       case '/edit': openExternalEditor(preserveDraft?.text ?? value.text); return;
       case '/agents': toggleSubagentPanel(); return;
-      case '/peers': openMenu('peers'); return;
       case '/peer': {
         if (!peerServer) {
           showFeedback(noListener);
@@ -1977,103 +1827,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         renamePeer(nextName);
         return;
       }
-      case '/claude':
-      case '/codex': {
-        const target = cmd === '/codex' ? 'codex' : 'claude';
-        const label = target === 'codex' ? 'Codex' : 'Claude Code';
-        if (!arg) {
-          setValue(draft(`${cmd} `));
-          setFocus('draft');
-          showFeedback(
-            target === 'codex'
-              ? tr('用法: /codex [--model 模型] [--sandbox 模式] [--worktree 分支] [--resume ID] <任务>', 'Usage: /codex [--model MODEL] [--sandbox MODE] [--worktree BRANCH] [--resume ID] TASK')
-              : tr('用法: /claude [--model 模型] [--worktree 分支] [--resume ID] <任务>', 'Usage: /claude [--model MODEL] [--worktree BRANCH] [--resume ID] TASK'),
-          );
-          return;
-        }
-        const parsed = parseDirectWorkerArgs(arg);
-        if (!parsed.task) {
-          setValue(draft(`${cmd} ${arg} `));
-          setFocus('draft');
-          showFeedback(tr(`请补充要交给 ${label} 执行的任务内容`, `Enter a task for ${label}`), 'warning');
-          return;
-        }
-        if (!guardReady(tr(`直连执行 ${label} 任务`, `Run ${label}`))) return;
-        void chat.runDirectWorker(target, {...parsed, rawCommand: `${cmd} ${arg}`});
-        return;
-      }
-      case '/peer-to-peer': {
-        const selfName = peerName();
-        const targetMatch = /^@(\S+)(?:\s+([\s\S]*))?$/.exec(arg);
-        if (targetMatch) {
-          const peerRef = targetMatch[1]!;
-          const goal = (targetMatch[2] ?? '').trim() || undefined;
-          const packet = buildHandoffPacket(items, state, chat.options.cwd, goal, selfName);
-          showFeedback(tr(`正在交接上下文到 @${peerRef}…`, `Handing off to @${peerRef}…`));
-          void findPeer(peerRef, {excludeId: peerServer?.id}).then(peer => {
-            if (!peer) {
-              showFeedback(tr(`找不到在线伙伴 @${peerRef} · 用 /peers 查看在线窗口`, `No peer @${peerRef} · Check /peers`), 'warning');
-              return;
-            }
-            return callPeer(peer.socketPath, {
-              type: 'handoff',
-              summary: packet,
-              goal,
-              from: selfName,
-              autoSend: Boolean(goal),
-            }, 30_000).then(res => {
-              if (res.ok) {
-                showFeedback(
-                  goal ? tr(`已交接给 @${peer.name} 并开始执行`, `Started task on @${peer.name}`) : tr(`已将交接摘要预填到 @${peer.name} 输入框`, `Draft sent to @${peer.name}`),
-                  'success',
-                );
-              } else {
-                showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
-              }
-            });
-          }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
-          return;
-        }
-        const goal = arg || undefined;
-        const packet = buildHandoffPacket(items, state, chat.options.cwd, goal, selfName);
-        const startLocalHandoff = () => {
-          if (!guardReady(tr('新建交接会话', 'New handoff'))) return;
-          void chat.switchSession().then(ok => {
-            if (ok) {
-              chat.prefillDraft(packet);
-              showFeedback(tr('已新建干净会话并预填交接摘要（按 Enter 发送）', 'Summary ready in new session. Enter to send'), 'success');
-            }
-          });
-        };
-        void listPeers({excludeId: peerServer?.id, verifySocket: true}).then(peers => {
-          if (!peers.length) {
-            startLocalHandoff();
-            return;
-          }
-          showOptions('handoff', [
-            ...peers.map<Choice>(peer => ({
-              group: tr('交接到在线伙伴', 'Online peer'),
-              label: tr(`交接到 @${peer.name}（请求执行）`, `Request handoff to @${peer.name}`),
-              detail: peer.phase === 'working' ? tr('运行中', 'Running') : tr('空闲', 'Idle'),
-              action: () => {
-                void callPeer(peer.socketPath, {
-                  type: 'handoff', summary: packet, goal, from: selfName, autoSend: true,
-                }, 30_000).then(res => {
-                  if (res.ok) showFeedback(tr(`已交接给 @${peer.name} 并开始执行`, `Started task on @${peer.name}`), 'success');
-                  else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
-                }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
-              },
-            })),
-            {
-              group: tr('当前窗口交接', 'Current window'),
-              label: tr('在本窗口开新会话并预填交接摘要', 'Prefill a new session'),
-              detail: tr('释放上下文', 'Free context'),
-              action: startLocalHandoff,
-            },
-          ], tr('选择交接目标（上下文将精炼打包后传递）', 'Choose target for summary'));
-        }).catch(() => startLocalHandoff());
-        return;
-      }
+      case '/peer-to-peer':
+        return handoffCommand(arg, {chat, selfName: peerName(), peerId: peerServer?.id, guardReady, showFeedback, showOptions});
       case '/notify': {
         const next = !uiSettings.notifications;
         updateUiSettings({notifications: next});
@@ -2137,24 +1892,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       case '/files': pickReference(); return;
       case '/status': showGitStatus(); return;
       case '/split': openRexSplit(); return;
-      case '/compact':
-        void chat.compact(arg || undefined);
-        return;
-      case '/name':
-        if (!arg) {
-          showFeedback(tr('用法: /name 新会话名称', 'Usage: /name TITLE'));
-          return;
-        }
-        void chat.renameSession(arg).then(ok => { if (ok) showFeedback(tr('已重命名为 ', 'Renamed to ') + arg); });
-        return;
-      case '/export':
-        showFeedback(tr('正在导出 HTML…', 'Exporting HTML…'));
-        void chat.exportHtml().then(path => {
-          if (!path) return;
-          showFeedback(tr('已导出到 ', 'Exported to ') + path, 'success');
-          if (workspace) void openInRex(workspace, path).catch(() => undefined);
-        });
-        return;
     }
   }
 
@@ -2166,14 +1903,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     // Handle built-in slash commands (case-insensitive) BEFORE busy steer/followUp so they never leak to the LLM.
     const {cmd, arg} = splitCommand(text);
     if (BUILTIN_COMMANDS.has(cmd)) {
-      const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
-      if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady(tr('执行命令', 'Run command'))) return;
+      if (!canExecute(cmd, chat, guardReady)) return;
       pushBoundedHistory(historyRef.current, rawText);
       historyIndex.current = -1;
       setValue(draft());
       setFocus('draft');
       setOffset(undefined);
-      runBuiltin(cmd, arg);
+      dispatchBuiltin(cmd, arg);
       return;
     }
 
@@ -2623,36 +2359,17 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       }
       return;
     }
-    if (key.ctrl) {
-      switch (input.toLowerCase()) {
-        case 'a':
-          // Preserve Emacs Ctrl+A (jump to line start) while editing non-empty draft text.
-          if (focus !== 'draft' || !value.text.length) {
-            toggleSubagentPanel();
-            return;
-          }
-          break;
-        case 'x': openExternalEditor(value.text); return;
-        case ',': openMenu('settings'); return;
-        case 'v':
-          if (attachmentTools.clipboard) void pickAttachment('clipboard');
-          else showFeedback(tr('缺少图片剪贴板工具 · Ctrl+G 可引用项目路径', 'No clipboard tool · Ctrl+G to reference files'), 'input');
-          return;
-        case 'g': manageAttachments(); return;
-        case 'b': columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'); return;
-        case 'k': openMenu('commands'); return;
-        case 'l': openMenu('models'); return;
-        case 'n': newSession(); return;
-        case 'r': openMenu('sessions'); return;
-        case 'p': quickCycleModel(); return;
-        case 't': openMenu('levels'); return;
-        case 'o': toggleAllExpand(); return;
-      }
-      if (key.end) {
-        setOffset(undefined);
-        return;
-      }
-    }
+    if (key.ctrl && dispatchControl(input, key.end, focus === 'draft' && value.text.length > 0, {
+      openMenu, newSession, toggleAgents: toggleSubagentPanel,
+      externalEditor: () => openExternalEditor(value.text),
+      pasteImage: () => {
+        if (attachmentTools.clipboard) void pickAttachment('clipboard');
+        else showFeedback(tr('缺少图片剪贴板工具 · Ctrl+G 可引用项目路径', 'No clipboard tool · Ctrl+G to reference files'), 'input');
+      },
+      attachments: manageAttachments,
+      toggleSidebar: () => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'),
+      cycleModel: quickCycleModel, expand: toggleAllExpand, latest: () => setOffset(undefined),
+    })) return;
 
     // Shift+Tab cycles thinking level quickly (Codex / Claude Code ergonomics)
     if (key.tab && key.shift) {
@@ -3082,6 +2799,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   );
   const dividerText = useMemo(() => height > 2 ? '│\n'.repeat(height - 3) + '│' : '', [height]);
 
+  const hasExpandableSteps = useMemo(() => items.some(i => i.kind === 'tool' || i.kind === 'thinking'), [items]);
   if (small) return <Text color={color.secondary}>{tr('请放大窗格 · Ctrl+Q 退出', 'Enlarge pane · Ctrl+Q Quit')}</Text>;
 
   const w = layout.lane;
@@ -3105,7 +2823,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
 
-  const hasExpandableSteps = useMemo(() => items.some(i => i.kind === 'tool' || i.kind === 'thinking'), [items]);
   const guide = showLatest ? GUIDE_LATEST
     : focus === 'tools' ? GUIDE_TOOLS
     : activeSubagentRun && !value.text && focus === 'draft' ? GUIDE_SUBAGENTS

@@ -1,11 +1,12 @@
 import type {PeerPolicy, PeerScope} from './peer-listener.js';
 import type {Chat} from './chat.js';
-import {tr} from './locale.js';
+import {readLanguage, saveLanguage, tr, type LanguagePreference} from './locale.js';
 import type {Choice} from './panels.js';
 import type {UiSettings} from './settings.js';
 import {THEME_PRESETS, type ThemePreset} from './theme.js';
 
 type SettingsActions = {
+  openLanguage: () => void;
   peerLabel: string;
   openPeerSettings: () => void;
   guardReady: (action: string) => boolean;
@@ -26,6 +27,12 @@ export function settingsMenu(chat: Chat, uiSettings: UiSettings, actions: Settin
       label: tr('Peer 窗口协作', 'Peer collaboration'),
       detail: actions.peerLabel,
       action: actions.openPeerSettings,
+    },
+    {
+      group: tr('界面与语言', 'Interface'),
+      label: tr('界面语言', 'Interface language'),
+      detail: languageNames[readLanguage()],
+      action: actions.openLanguage,
     },
     {
       group: tr('Pi 运行设置', 'Pi settings'),
@@ -195,4 +202,21 @@ export function showPeerMenu(params: PeerMenu) {
     : saved && saved !== current ? tr('当前窗口与默认值不同', 'Window differs from default')
     : tr('默认值适用于所有项目', 'Default applies across projects');
   showOptions('peerPolicy', options, failure || summary + ' · ' + note);
+}
+
+const languageNames = {auto: tr('跟随系统', 'System default'), 'zh-CN': '简体中文', en: 'English'};
+
+export function languageChoices(feedback: (message: string) => void): Choice[] {
+  const saved = readLanguage();
+  return (['auto', 'zh-CN', 'en'] as LanguagePreference[]).map(value => ({
+    label: languageNames[value], active: saved === value,
+    action: () => {
+      try {
+        saveLanguage(value);
+        feedback(tr('语言已保存，重启后生效。启动参数和环境变量优先。', 'Restart to apply. CLI and environment overrides take priority.'));
+      } catch {
+        feedback(tr('语言保存失败，请检查配置目录权限', 'Cannot save language. Check directory permissions.'));
+      }
+    },
+  }));
 }

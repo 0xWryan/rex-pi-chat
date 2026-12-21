@@ -14,23 +14,28 @@ npm start
 
 `npm test` compiles TypeScript and runs the test suite. `npm start` launches an interactive session and uses your local Pi configuration. To work in another directory, use `npm start -- --cwd /path/to/project`.
 
-`npm run check` runs shell syntax checks and the test suite. Use `npm run dev` for watch builds, `npm run typecheck` for types only, `npm run test:e2e` for isolated terminal tests and `npm run benchmark` for layout and search timings.
+`npm run check` checks Biome lint errors, formatting, types and shell syntax, then runs the test suite. Use `npm run dev` for watch builds, `npm run typecheck` for types only, `npm run test:e2e` for isolated terminal tests and `npm run benchmark` for layout and search timings.
 
 终端测试需要 Python 3 标准库的 `pty` 模块。测试前会自动编译。交互启动会使用本机 Pi 配置。单独运行测试文件前请先重新构建，例如以下命令只运行协作测试。
 
 ```sh
 npm run build
-node --test tests/orchestrator.test.mjs
+PI_CHAT_LANG=zh-CN node --test tests/orchestrator.test.mjs
 ```
+
+Biome checks lint errors throughout `src` and `tests`. Formatting is incremental. Run `npm run format` on the files listed in `biome.json` and add new modules to that list. The existing `app.tsx` has a temporary exception for exhaustive hook dependencies. Review dependencies manually there. Other hook rules remain enabled.
+
+`npm run check` 包括静态检查、格式、类型、Shell 语法和测试。格式检查只覆盖 `biome.json` 列出的文件。新增模块时请更新列表。请人工检查 `app.tsx` 中 Hook 的依赖项，该文件暂时豁免依赖完整性规则。
 
 ## Code map · 代码入口
 
 | Area | Start here | Related tests |
 | --- | --- | --- |
 | CLI and terminal / 启动与终端 | [main](src/main.tsx), [terminal](src/terminal.ts) | [layout](tests/terminal-layout.test.mjs), [PTY](tests/terminal-e2e.test.mjs), [platform](tests/platform.test.mjs) |
-| Input and menus / 输入与菜单 | [app](src/app.tsx), [commands](src/commands.ts), [settings](src/settings-menu.ts), [viewport](src/chat-viewport.tsx), [locale](src/locale.ts) | [UI](tests/ui-app.test.mjs), [input](tests/text-input.test.mjs) |
+| Commands and shortcuts / 命令与快捷键 | [registry](src/commands.ts), [palette](src/command-palette.ts), [dispatch](src/command-executor.ts), [keyboard](src/keyboard.ts) | [onboarding](tests/onboarding.test.mjs), [PTY](tests/terminal-e2e.test.mjs) |
+| Input and menus / 输入与菜单 | [app](src/app.tsx), [settings](src/settings-menu.ts), [viewport](src/chat-viewport.tsx), [locale](src/locale.ts) | [UI](tests/ui-app.test.mjs), [input](tests/text-input.test.mjs) |
 | Sessions and Pi RPC / 会话与通信 | [chat](src/chat.ts), [rpc](src/rpc.ts) | [chat](tests/chat.test.mjs), [RPC](tests/core-rpc.test.mjs) |
-| Agent collaboration / 多窗口协作 | [orchestrator](src/orchestrator.ts), [peers](src/peer-bus.ts) | [orchestration](tests/orchestrator.test.mjs), [agents](tests/subagents.test.mjs) |
+| Agent collaboration / 多窗口协作 | [orchestrator](src/orchestrator.ts), [peers](src/peer-bus.ts), [menu](src/peer-menu.ts) | [orchestration](tests/orchestrator.test.mjs), [agents](tests/subagents.test.mjs) |
 
 ## Issues and pull requests · 问题与改动
 

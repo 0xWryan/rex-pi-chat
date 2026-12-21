@@ -534,33 +534,47 @@ export function buildHandoffPacket(
   const branch = state.branch?.name ? `${state.branch.name}${state.git?.dirty ? '*' : ''}` : tr('无', 'None');
   const model = modelName(state.state?.model);
   const lines: string[] = [
-    `[任务交接 Handoff${fromName ? ` · 来自 @${fromName}` : ''}]`,
-    `- 工作目录：${cwd}`,
-    `- 当前分支：${branch} · 原模型：${model}`,
+    tr(`[任务交接 Handoff${fromName ? ` · 来自 @${fromName}` : ''}]`, `[Handoff${fromName ? ` · from @${fromName}` : ''}]`),
+    tr('- 工作目录：', '- Working directory: ') + cwd,
+    tr(`- 当前分支：${branch} · 原模型：${model}`, `- Branch: ${branch} · Model: ${model}`),
   ];
   if (goal?.trim()) {
-    lines.push('', '## 下一步目标', goal.trim());
+    lines.push('', tr('## 下一步目标', '## Next goal'), goal.trim());
   }
   if (changedFiles.size > 0) {
-    lines.push('', '## 本会话已修改文件', ...[...changedFiles].slice(0, 20).map(f => `- ${f}`));
+    lines.push('', tr('## 本会话已修改文件', '## Changed files'), ...[...changedFiles].slice(0, 20).map(f => `- ${f}`));
   }
   if (todos && todos.items.length > 0) {
     lines.push(
       '',
-      `## 当前任务清单 (${todos.done}/${todos.total})`,
+      tr('## 当前任务清单', '## Tasks') + ` (${todos.done}/${todos.total})`,
       ...todos.items.slice(0, 12).map(t => `- [${t.status === 'completed' ? 'x' : ' '}] ${t.text}`),
     );
   }
   if (latestUsers.length > 0) {
-    lines.push('', '## 最近上下文提问', ...latestUsers.map((u, i) => `${i + 1}. ${u.slice(0, 180)}`));
+    lines.push('', tr('## 最近上下文提问', '## Recent requests'), ...latestUsers.map((u, i) => `${i + 1}. ${u.slice(0, 180)}`));
   }
   if (lastReply) {
     const trimmed = lastReply.trim();
-    const excerpt = trimmed.length > 1800 ? trimmed.slice(0, 1800) + '\n…(已截断)' : trimmed;
-    lines.push('', '## 上一阶段最新结论', excerpt);
+    const excerpt = trimmed.length > 1800 ? trimmed.slice(0, 1800) + tr('\n…(已截断)', '\n…(truncated)') : trimmed;
+    lines.push('', tr('## 上一阶段最新结论', '## Last reply'), excerpt);
   }
-  lines.push('', '请基于以上交接上下文继续推进，先快速核对当前工作区状态再执行。');
+  lines.push('', tr('请基于以上交接上下文继续推进，先快速核对当前工作区状态再执行。', 'Check the current workspace before continuing from this handoff.'));
   return lines.join('\n');
+}
+
+// Read both localized headers, including packets produced by earlier Chinese clients.
+export function formatHandoff(summary: string, from?: string, goal?: string): string {
+  const parts: string[] = [];
+  if (!/^\[(?:任务交接|Handoff)(?:\s|\])/.test(summary)) {
+    const name = from && oneLine(from);
+    parts.push(name ? tr(`[任务交接 · 来自 @${name}]`, `[Handoff · from @${name}]`) : tr('[任务交接]', '[Handoff]'));
+  }
+  parts.push(summary);
+  if (goal?.trim() && !/^## (?:下一步目标|Next goal)[ \t]*\r?$/m.test(summary)) {
+    parts.push(tr('## 下一步目标', '## Next goal') + '\n' + goal.trim());
+  }
+  return parts.join('\n\n');
 }
 
 function waitForTurnCompletion(
@@ -683,7 +697,7 @@ export function createChatPeerServer(
     onPrompt: async (req, signal) => {
       const startedAt = Date.now();
       const snap = chat.snapshot();
-      const prefix = req.from ? `[来自 Pi Chat 伙伴 @${oneLine(req.from)}]\n` : '';
+      const prefix = req.from ? tr(`[来自 Pi Chat 伙伴 @${oneLine(req.from)}]\n`, `[From Pi Chat peer @${oneLine(req.from)}]\n`) : '';
       const payload = prefix + req.message;
       const steering = snap.phase === 'working';
       if (steering && !req.steerIfBusy) {
@@ -719,7 +733,7 @@ export function createChatPeerServer(
       if (snap.phase !== 'working') {
         return {ok: false, error: tr(`伙伴 @${server.getInfo().name} 当前未在运行 (${snap.phase})`, `@${server.getInfo().name} is not running (${snap.phase})`)};
       }
-      const prefix = req.from ? `[来自 @${oneLine(req.from)} 的引导] ` : '';
+      const prefix = req.from ? tr(`[来自 @${oneLine(req.from)} 的引导] `, `[Steering from @${oneLine(req.from)}] `) : '';
       const ok = await chat.steer(prefix + req.message, [], 'peer');
       if (ok) options.onIncoming?.(tr(`收到来自 @${req.from ?? 'peer'} 的实时引导`, `Steering from @${req.from ?? 'peer'}`));
       return ok ? {ok: true, accepted: true, peer: server.getInfo()} : {ok: false, error: tr('引导发送失败', 'Steering failed')};
@@ -737,15 +751,7 @@ export function createChatPeerServer(
         if (!switched) return {ok: false, error: tr('伙伴未能创建新会话', 'Cannot create session')};
       }
       const summary = req.summary.trim();
-      const parts: string[] = [];
-      if (!summary.startsWith('[任务交接')) {
-        parts.push(req.from ? `[任务交接 · 来自 @${oneLine(req.from)}]` : '[任务交接]');
-      }
-      parts.push(summary);
-      if (req.goal?.trim() && !summary.includes('## 下一步目标')) {
-        parts.push(`## 下一步目标\n${req.goal.trim()}`);
-      }
-      const fullPrompt = parts.join('\n\n');
+      const fullPrompt = formatHandoff(summary, req.from, req.goal);
       if (req.autoSend === false && server.isComposerBusy?.()) {
         return {ok: false, error: tr('伙伴有未发送的草稿或附件，请稍后再交接', 'Peer has a pending draft or attachments')};
       }

@@ -1,0 +1,20 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "formatter": {
+    "includes": ["src/agent-dir.ts", "src/command-executor.ts", "src/command-palette.ts", "src/keyboard.ts", "src/locale.ts", "src/peer-menu.ts", "tests/onboarding.test.mjs"],
+    "indentStyle": "space", "indentWidth": 2, "lineWidth": 110},
+  "javascript": {"formatter": {"quoteStyle": "single", "bracketSpacing": false}},
+  "linter": {
+    "rules": {
+      "recommended": true,
+      "suspicious": {"noControlCharactersInRegex": "off", "noArrayIndexKey": "off"},
+      "style": {"noNonNullAssertion": "off", "useTemplate": "off"}
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/app.tsx"],
+      "linter": {"rules": {"correctness": {"useExhaustiveDependencies": "off"}}}
+    }
+  ]
+}

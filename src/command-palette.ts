@@ -1,0 +1,52 @@
+import type {Snapshot} from './chat.js';
+import {SOURCE_BADGES} from './app-helpers.js';
+import {builtinSlashItems, commandByName, commandGroups} from './commands.js';
+import {tr} from './locale.js';
+import type {Choice, SlashItem} from './panels.js';
+import {oneLine} from './text.js';
+
+export function slashItems(commands: Snapshot['commands'], hasWorkspace: boolean): SlashItem[] {
+  const builtins = builtinSlashItems(hasWorkspace);
+  const seen = new Set(builtins.map((item) => item.command));
+  const dynamic: SlashItem[] = [];
+  for (const cmd of commands) {
+    if (cmd.name.startsWith('__')) continue;
+    const name = '/' + cmd.name;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    dynamic.push({
+      command: name,
+      fromPi: true,
+      description: oneLine(cmd.description || tr('Pi 命令', 'Pi command')),
+      badge: SOURCE_BADGES[cmd.source] ?? cmd.source,
+    });
+  }
+  return [...builtins, ...dynamic];
+}
+
+export function commandChoices(items: readonly SlashItem[], run: (item: SlashItem) => void): Choice[] {
+  const groups = new Map(Object.keys(commandGroups).map((group) => [group, [] as Choice[]]));
+  const aliases = new Map(
+    [...commandByName.values()].filter((e) => e.alias).map((e) => [e.alias, e.command]),
+  );
+  for (const item of items) {
+    const entry = item.fromPi ? undefined : commandByName.get(item.command);
+    if (entry?.alias) continue;
+    const group = entry?.group ?? 'extensions';
+    const shortcut = entry?.shortcut;
+    const detail =
+      shortcut && !item.description.includes(shortcut)
+        ? shortcut + ' · ' + item.description
+        : item.description;
+    groups.get(group)!.push({
+      label: item.command,
+      group: commandGroups[group],
+      detail,
+      search: entry
+        ? [entry.zh, entry.en, aliases.get(item.command), shortcut, commandGroups[group]].join(' ')
+        : item.badge,
+      action: () => run(item),
+    });
+  }
+  return [...groups.values()].flat();
+}

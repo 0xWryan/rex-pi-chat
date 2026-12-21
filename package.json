@@ -2,7 +2,14 @@
   "name": "rex-pi-chat",
   "version": "0.2.0",
   "description": "A Pi RPC terminal workspace for coding, Git reviews and collaboration with Claude Code and Codex",
-  "keywords": ["pi", "terminal", "tui", "coding-agent", "claude-code", "codex"],
+  "keywords": [
+    "pi",
+    "terminal",
+    "tui",
+    "coding-agent",
+    "claude-code",
+    "codex"
+  ],
   "homepage": "https://github.com/0xWryan/rex-pi-chat#readme",
   "bugs": "https://github.com/0xWryan/rex-pi-chat/issues",
   "license": "MIT",
@@ -21,7 +28,7 @@
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
-    "docs",
+    "docs/*.md",
     "npm-shrinkwrap.json",
     "scripts/install.sh",
     "scripts/start.sh",
@@ -36,7 +43,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:e2e": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/terminal-e2e.test.mjs",
     "benchmark": "npm run --silent build && PI_CHAT_BENCHMARK=1 node --test tests/performance.test.mjs",
-    "check": "sh -n scripts/install.sh && sh -n scripts/start.sh && npm test",
+    "lint": "biome lint --diagnostic-level=error src tests",
+    "format": "biome format --write src tests",
+    "format:check": "biome format src tests",
+    "check": "npm run lint && npm run format:check && npm run typecheck && sh -n scripts/install.sh && sh -n scripts/start.sh && npm test",
     "prepack": "npm run build",
     "start": "npm run --silent build && sh ./scripts/start.sh",
     "test": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/*.test.mjs"
@@ -51,6 +61,7 @@
     "wrap-ansi": "10.0.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.3.10",
     "@types/node": "^24.10.0",
     "@types/react": "19.3.3",
     "typescript": "7.0.2"
