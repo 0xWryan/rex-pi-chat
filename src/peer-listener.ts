@@ -6,6 +6,7 @@ import {createChatPeerServer, type PeerServer} from './peer-bus.js';
 import {agentDir} from './settings.js';
 
 export type PeerPolicy = 'off' | 'confirm' | 'auto';
+export type PeerScope = 'default' | 'window' | 'sync';
 type Preference = {policy: PeerPolicy; firstRun?: boolean; invalid?: boolean};
 
 export function readPeerPreference(file: string): Preference {
@@ -13,7 +14,7 @@ export function readPeerPreference(file: string): Preference {
     const value = JSON.parse(readFileSync(file, 'utf8'))?.policy;
     if (value === 'confirm' || value === 'auto' || value === 'off') return {policy: value};
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {policy: 'confirm', firstRun: true};
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {policy: 'off', firstRun: true};
   }
   // A broken file may have disabled discovery. Never silently reopen the socket.
   return {policy: 'off', invalid: true};
@@ -49,11 +50,12 @@ export async function startPeerListener(chat: Chat, options: Options) {
   let current: PeerPolicy = 'off';
   let name = options.name;
   let closed = false;
+  let temporary = false;
 
   function snapshot() {
     const server: PeerServer | undefined = active?.server;
     const status = current === 'off' ? 'disabled' : !server ? 'failed' : current === 'auto' ? 'auto' : 'online';
-    return {server, status, policy: current} as const;
+    return {server, status, policy: current, temporary} as const;
   }
 
   async function apply(policy: PeerPolicy) {
@@ -83,20 +85,32 @@ export async function startPeerListener(chat: Chat, options: Options) {
   return {
     initial, override, snapshot,
     preference: () => readPeerPreference(file),
-    async save(policy: PeerPolicy) {
+    async save(policy: PeerPolicy, scope: PeerScope = 'default') {
       let saved = false;
-      pending = pending.then(async () => {
+      const change = pending.then(async () => {
         if (closed) return;
-        try {
-          writePreference(file, policy);
+        if (scope === 'default') {
+          try {
+            writePreference(file, policy);
+            saved = true;
+          } catch {
+            // A failed write must not prevent this window from stopping.
+            if (policy !== 'off') return;
+          }
+        } else {
+          if (override) return;
+          if (scope === 'sync') {
+            // Do not apply a different policy than the one shown in the menu.
+            const latest = readPeerPreference(file);
+            if (latest.firstRun || latest.invalid || latest.policy !== policy) return;
+          }
           saved = true;
-        } catch {
-          // Still honor a request to stop listening in this window.
-          if (policy !== 'off') return;
         }
+        temporary = scope === 'window' || (!saved && !override);
         await apply(override ?? policy);
       });
-      await pending;
+      pending = change;
+      await change;
       return {saved, state: snapshot()};
     },
     async dispose() {

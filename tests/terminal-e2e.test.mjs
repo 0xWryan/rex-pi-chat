@@ -16,6 +16,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
                PI_CHAT_PEERS_DIR=home+'/peers')
     args = ['sh', root+'/scripts/start.sh', '--name', '@@reviewer', '--lang', 'en']
     if sys.argv[1] == 'off': args.append('--no-listen')
+    if sys.argv[1] == 'failed':
+        pathlib.Path(home+'/blocked').touch()
+        env['PI_CHAT_PEERS_DIR'] = home+'/blocked/peers'
     project = home + '/' + 'workspace-' * 14
     os.mkdir(project)
     proc = subprocess.Popen(args, cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
@@ -40,12 +43,17 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         return s
     try:
         if sys.argv[1]!='off':
-            expect('Keep on and ask each time',20)
+            expect('Enable and ask each time',20)
+            assert not list(pathlib.Path(home+'/peers').glob('*'))
             if sys.argv[1]=='preferences':
                 send(b'\x1b[B')
-                expect('Disable listener')
-            send(b'\r')
-        expect('pi-chat pi',20)
+                expect('Stay off')
+            send(b'\x1b' if sys.argv[1]=='skip' else b'\r')
+        if sys.argv[1]=='failed':
+            # The welcome hint also says "Listener failed". Match the warning itself.
+            expect('Listener failed. Check',5)
+        else:
+            expect('pi-chat pi',20)
         files = list(pathlib.Path(home+'/peers').glob('*.json'))
         pref = pathlib.Path(home+'/.pi/agent/pi-chat/peer.json')
         def saved(mode):
@@ -77,9 +85,24 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             send(b'\r')
             expect('Ask every time')
             saved('confirm')
-            send(b'\x1b')
-            expect('pi-chat pi')
-        elif sys.argv[1]=='off':
+            send(b'\x1b[B')
+            expect('Disable listener')
+            send(b'\x1b[B')
+            expect('Auto-accept')
+            send(b'\r')
+            expect('Trust local peers')
+            send(b'\x1b[B')
+            expect('Trust local peers')
+            send(b'\r')
+            expect('Peer:auto')
+            saved('confirm')
+            resize(24,42)
+            os.kill(proc.pid,signal.SIGWINCH)
+            expect('P:auto')
+        elif sys.argv[1]=='failed':
+            assert json.loads(pref.read_text())['policy']=='confirm'
+            assert not pathlib.Path(env['PI_CHAT_PEERS_DIR']).exists()
+        elif sys.argv[1] in ('off','skip'):
             assert not files and not pref.exists()
             send(b'\x0b')
             expect('Search commands')
@@ -89,6 +112,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             os.kill(proc.pid, signal.SIGWINCH)
             expect('Ctrl+P')
         else:
+            saved('confirm')
+            files=list(pathlib.Path(home+'/peers').glob('*.json'))
             assert len(files)==1
             info=json.loads(files[0].read_text())
             assert info['name']=='reviewer'
@@ -122,7 +147,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'confirm', 'preferences']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

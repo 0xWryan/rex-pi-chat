@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {renderToString} from 'ink';
 import {createElement} from 'react';
+import {FooterBar} from '../dist/chat-viewport.js';
 import {footerMetrics} from '../dist/app.js';
 import {Chat} from '../dist/chat.js';
 import {streamOutputChars} from '../dist/inspector.js';
@@ -400,4 +401,16 @@ test('footer presets persist and progressively drop details on narrow panes', as
   assert.equal(footerMetrics(80, gauge, 'default').usage, gauge.tokens);
   assert.equal(footerMetrics(80, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '+23 -4 · $0.42');
   assert.equal(footerMetrics(32, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '');
+});
+
+test('automatic peer status stays visible across footer widths and presets', () => {
+  for (const width of [32, 42, 48, 80, 120]) for (const mode of ['minimal', 'default', 'detailed']) {
+    const props = {width, mode, cwd: '/workspace/long-project-name', theme: color, branch: {name: 'release/feature'},
+      ctxGauge: {tokens: '24k / 200k', icon: '◔', label: '100%'}, cost: 12.34,
+      onActions() {}, onBranch() {}, onToggleSidebar() {}, onContext() {}};
+    const row = screen(FooterBar, {...props, onPeerSettings() {}}, width);
+    assert.ok(row.includes(width < 48 ? 'P:auto' : 'Peer:auto'), row);
+    assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
+    assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);
+  }
 });

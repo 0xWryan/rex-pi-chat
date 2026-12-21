@@ -106,6 +106,7 @@ export type ChoicePanel = {
   title?: string;
   groupLabel?: string;
   description?: string;
+  descriptionRows?: number;
   search?: Draft;
   options?: Choice[];
   field?: Draft;
@@ -494,7 +495,8 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const hasFooter = Boolean(!panel.compact && !panel.gauge && (roomy || (diffView && maxHeight >= 10)));
   const searchY = 1 + topPad;
   const searchRows = panel.search ? 1 + topPad : 0;
-  const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, panel.variant === 'context' ? 1 : 2) : [];
+  const descriptionRows = panel.variant === 'context' ? 1 : maxHeight >= 10 ? panel.descriptionRows ?? 2 : 2;
+  const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, descriptionRows) : [];
   const stats = panel.metrics ?? [];
   const descriptionGap = description.length > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
   const hasGroup = Boolean(panel.groupLabel && roomy);

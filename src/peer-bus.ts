@@ -1,10 +1,10 @@
 import {tr} from './locale.js';
 import {randomBytes} from 'node:crypto';
-import {chmodSync, mkdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {createConnection, createServer, type Server, type Socket} from 'node:net';
 import {tmpdir} from 'node:os';
-import {basename, join} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 
 import type {Chat, Snapshot} from './chat.js';
 import {extractTurnTodos, latestTurnAssistantText} from './inspector.js';
@@ -91,7 +91,25 @@ export function makePeerId(): string {
 function chooseSocketPath(dir: string, id: string): string {
   const inDir = join(dir, `${id}.sock`);
   if (Buffer.byteLength(inDir, 'utf8') < UNIX_SOCK_MAX_BYTES) return inDir;
-  return join(tmpdir(), `pichat-${id}.sock`);
+  return join(tmpdir(), 'pi-chat-' + process.getuid!(), id + '.sock');
+}
+
+// Validate the same private directory before binding, discovery and stale cleanup.
+// Do not follow a pre-existing symlink or repair a directory owned by someone else.
+function checkSocketPath(dir: string, path: string, create: boolean): boolean {
+  if (Buffer.byteLength(path, 'utf8') >= UNIX_SOCK_MAX_BYTES) return false;
+  const parent = dirname(path);
+  if (resolve(parent) === resolve(dir)) return true;
+  try {
+    if (create) {
+      try { mkdirSync(parent, {mode: 0o700}); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
+    const stat = lstatSync(parent);
+    return stat.isDirectory() && stat.uid === process.getuid!() && (stat.mode & 0o777) === 0o700;
+  } catch {
+    return false;
+  }
 }
 
 export class PeerServer {
@@ -194,7 +212,9 @@ export class PeerServer {
   async start(): Promise<void> {
     if (this.closed || this.server) return;
     mkdirSync(this.dir, {recursive: true, mode: 0o700});
-    // A fresh peer ID must never replace another listener or a regular file.
+    if (!checkSocketPath(this.dir, this.socketPath, true)) {
+      throw new Error(tr('Socket 路径过长或临时目录权限不安全', 'Socket path too long or unsafe temporary directory'));
+    }
 
     const server = createServer(socket => this.handleConnection(socket));
     this.server = server;
@@ -210,7 +230,12 @@ export class PeerServer {
       this.server = undefined;
       throw error;
     }
-    try { chmodSync(this.socketPath, 0o600); } catch { /* ignore */ }
+    try {
+      chmodSync(this.socketPath, 0o600);
+    } catch (error) {
+      await this.close();
+      throw error;
+    }
     this.writeMetaSync();
   }
 
@@ -437,9 +462,10 @@ export async function listPeers(options?: {
     if (typeof info.id !== 'string' || typeof info.pid !== 'number' || typeof info.socketPath !== 'string') return undefined;
     if (!/^[\w-]+$/.test(info.id) || file !== info.id + '.json') return undefined;
     const expectedPath = chooseSocketPath(dir, info.id);
+    if (!checkSocketPath(dir, expectedPath, false)) return undefined;
     const prune = async () => {
       await rm(metaPath, {force: true}).catch(() => undefined);
-      if (info.socketPath !== expectedPath) return;
+      if (info.socketPath !== expectedPath || !checkSocketPath(dir, expectedPath, false)) return;
       const stat = await lstat(expectedPath).catch(() => undefined);
       if (stat?.isSocket()) await rm(expectedPath, {force: true}).catch(() => undefined);
     };

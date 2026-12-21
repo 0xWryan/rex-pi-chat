@@ -180,7 +180,9 @@ export function diffChoices(lines: string[]): Choice[] {
   });
 }
 
-export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string) {
+export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string, auto = false) {
+  const badge = auto ? width < 48 ? 'P:auto' : 'Peer:auto' : '';
+  if (badge) width -= widthOf(badge) + 1;
   const usage = ctxGauge && (mode !== 'minimal' && width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
   const room = width - 8 - (usage ? widthOf(usage) + 3 : 0);
   const details = mode === 'detailed' ? [
@@ -189,7 +191,7 @@ export function footerMetrics(width: number, ctxGauge: ReturnType<typeof context
   ].filter(Boolean) : [];
   while (details.length && widthOf(details.join(' · ')) + 20 > room) details.shift();
   const extra = details.join(' · ');
-  return {usage, extra, workspaceWidth: room - (extra ? widthOf(extra) + 2 : 0)};
+  return {usage, extra, badge, workspaceWidth: room - (extra ? widthOf(extra) + 2 : 0)};
 }
 
 export const StatusBar = memo(function StatusBar({
@@ -249,7 +251,7 @@ export const StatusBar = memo(function StatusBar({
 
 export const FooterBar = memo(function FooterBar({
   width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace, mode, cost,
-  onToggleSidebar, onBranch, onProject, onContext, onActions,
+  onToggleSidebar, onBranch, onProject, onContext, onActions, onPeerSettings,
 }: {
   width: number; sidebarOpen: boolean; cwd: string; mode: UiSettings['statusLine']; cost?: number;
   branch?: Snapshot['branch']; git?: Snapshot['git'];
@@ -261,6 +263,7 @@ export const FooterBar = memo(function FooterBar({
   onProject: () => void;
   onContext: () => void;
   onActions: () => void;
+  onPeerSettings?: () => void;
 }) {
   const [stats, setStats] = useState<{cwd: string; value?: string}>();
   useEffect(() => {
@@ -272,7 +275,7 @@ export const FooterBar = memo(function FooterBar({
     void gitLineStats(cwd).then(value => { if (current) setStats({cwd, value}); });
     return () => { current = false; };
   }, [cwd, git, mode]);
-  const {usage, extra, workspaceWidth} = footerMetrics(width, ctxGauge, mode, git, cost, git?.dirty && stats?.cwd === cwd ? stats.value : undefined);
+  const {usage, extra, badge, workspaceWidth} = footerMetrics(width, ctxGauge, mode, git, cost, git?.dirty && stats?.cwd === cwd ? stats.value : undefined, Boolean(onPeerSettings));
   const sidebarIcon = sidebarOpen ? '«' : '»';
   return <Row width={width}>
     <Between
@@ -283,6 +286,7 @@ export const FooterBar = memo(function FooterBar({
           branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
       </Box>}
       right={<Box columnGap={1}>
+        {onPeerSettings && <Action label={badge} ariaLabel={tr('自动接收已开启，打开协作设置', 'Auto-accept on. Open peer settings')} padding={0} tone={color.warning} onPress={onPeerSettings}/>}
         {extra && <Text color={color.muted}>{extra}</Text>}
         {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
           tone={ctxGauge.tone} onPress={onContext}/>}

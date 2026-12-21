@@ -1,4 +1,4 @@
-import type {PeerPolicy} from './peer-listener.js';
+import type {PeerPolicy, PeerScope} from './peer-listener.js';
 import type {Chat} from './chat.js';
 import {tr} from './locale.js';
 import type {Choice} from './panels.js';
@@ -126,50 +126,73 @@ export const policyLabels: Record<PeerPolicy, string> = {
   auto: tr('自动接收', 'Auto-accept'),
 };
 
-function peerSettingsChoices(saved: PeerPolicy, save: (policy: PeerPolicy) => void, confirmAuto: () => void): Choice[] {
-  return (['confirm', 'off', 'auto'] as const).map(policy => ({
-    label: policyLabels[policy],
-    active: policy === saved,
-    detail: saved === policy ? tr('默认', 'Default') : undefined,
-    action: policy === 'auto' ? confirmAuto : () => save(policy),
-  }));
-}
-
-export function showPeerMenu(params: {
+type PeerMenu = {
   intro: boolean;
-  savedPolicy: PeerPolicy;
+  current: PeerPolicy;
+  savedPolicy?: PeerPolicy;
   invalid?: boolean;
   override?: PeerPolicy;
+  temporary?: boolean;
   failure?: string;
   name?: string;
-  peerLabel: string;
   showOptions: (kind: 'peerPolicy', options: Choice[], description: string) => void;
-  save: (policy: PeerPolicy) => void;
+  save: (policy: PeerPolicy, scope: PeerScope) => void;
   rename: () => void;
-}) {
-  const {intro, savedPolicy, invalid, override, failure, name, peerLabel, showOptions, save, rename} = params;
+};
+
+export function showPeerMenu(params: PeerMenu) {
+  const {intro, current, savedPolicy, invalid, override, temporary, failure, name, showOptions, save, rename} = params;
   const back = () => showPeerMenu(params);
-  const privacy = tr('本机其他窗口可看到名称和目录。接收任务或共享回复前逐次确认。', 'Peers see your name and folder. Tasks and replies need approval.');
   const details = () => showOptions('peerPolicy', [
     {label: tr('返回', 'Back'), action: back},
-  ], tr('发现信息还包括分支、模型和状态。关闭监听后仍能主动发送。设置适用于此窗口和以后启动的窗口。', 'Peers see name, branch, model and status. You can still send when off.'));
-  const confirmAuto = () => showOptions('peerPolicy', [
+  ], tr('本机伙伴可见名称、目录、分支、模型与状态。关闭监听仍可发送任务。', 'Peers see name, folder, branch, model and status. You can still send when off.'));
+  const confirmAuto = (scope: PeerScope) => showOptions('peerPolicy', [
     {label: tr('取消', 'Cancel'), action: back},
-    {label: tr('信任本机窗口并自动接收', 'Trust local peers and enable'), action: () => save('auto')},
-  ], tr('允许本机窗口直接执行任务、引导和读取最近回复。此选择会保存。', 'Allow local peers to run tasks and read replies without asking?'));
-  const options: Choice[] = intro && !invalid && name ? [
-    {label: tr('保持开启，逐次确认', 'Keep on and ask each time'), action: () => save('confirm')},
-    {label: policyLabels.off, action: () => save('off')},
-  ] : peerSettingsChoices(savedPolicy, save, confirmAuto);
-  options.push({label: tr('了解详情', 'Learn more'), action: details});
-  if (!intro && name) options.push({
-    label: tr('修改本窗口名称', 'Rename this window'), detail: '@' + name,
-    action: rename,
+    {label: scope === 'default' ? tr('信任本机窗口并设为默认', 'Trust local peers by default')
+      : tr('仅本窗口信任本机伙伴', 'Trust local peers this window'), action: () => save('auto', scope)},
+  ], scope === 'default'
+    ? tr('为所有项目保存自动接收？本机伙伴可直接执行任务、引导和读取最近回复。', 'Save for all projects? Local peers can run tasks, steer and read replies without asking.')
+    : tr('允许本机伙伴在本窗口直接执行任务、引导和读取最近回复？', 'Let local peers run tasks, steer and read replies in this window without asking?'));
+  const more = {label: tr('了解详情', 'Learn more'), action: details};
+  if (intro && !invalid && !savedPolicy) {
+    showOptions('peerPolicy', [
+      {label: tr('开启协作，逐次确认', 'Enable and ask each time'), action: () => save('confirm', 'default')},
+      {label: tr('保持关闭', 'Stay off'), action: () => save('off', 'default')},
+      more,
+    ], tr('开启后本机窗口可见名称和目录。接收任务和共享回复需确认。Esc 暂不开启。', 'Share name and folder with local peers? Approve tasks and replies individually. Esc stays off.'));
+    return;
+  }
+
+  const saved = invalid ? undefined : savedPolicy;
+  const options: Choice[] = [];
+  const addDefault = (policy: PeerPolicy) => options.push({
+    label: policy === 'auto' ? tr('自动接收 · 设为默认', 'Auto-accept by default') : policyLabels[policy],
+    active: saved === policy,
+    detail: saved === policy ? tr('默认', 'Default') : undefined,
+    action: policy === 'auto' ? () => confirmAuto('default') : () => save(policy, 'default'),
   });
-  const description = invalid ? tr(`协作设置读取失败。当前${peerLabel}，请选择新默认值。`, `Cannot read preferences. Current: ${peerLabel}. Choose a default.`)
-    : failure ? failure
-    : intro ? privacy
-    : override ? tr(`启动参数指定${peerLabel}。下方修改以后启动的默认值。`, `CLI override: ${peerLabel}. Changes affect future windows.`)
-    : tr(`本机窗口 · 当前${peerLabel}。更改应用于本窗口和新窗口。`, `Local peers · ${peerLabel}. Changes apply here and to new windows.`);
-  showOptions('peerPolicy', options, description);
+  addDefault('confirm');
+  addDefault('off');
+  if (!override) options.push({
+    label: tr('自动接收 · 仅本窗口', 'Auto-accept this window'),
+    action: () => confirmAuto('window'),
+  });
+  addDefault('auto');
+  if (!override && saved && (current !== saved || temporary || failure)) options.push({
+    label: tr('应用最新默认策略', 'Apply saved default'), detail: policyLabels[saved],
+    action: saved === 'auto' ? () => confirmAuto('sync') : () => save(saved, 'sync'),
+  });
+  if (!override && temporary && !saved) options.push({
+    label: tr('关闭本窗口监听', 'Stop listening this window'), action: () => save('off', 'window'),
+  });
+  options.push(more);
+  if (name) options.push({label: tr('修改本窗口名称', 'Rename this window'), detail: '@' + name, action: rename});
+
+  const source = override ? tr('启动参数', 'CLI') : temporary ? tr('仅本窗口', 'This window') : tr('当前窗口', 'Current');
+  const stored = invalid ? tr('配置无效', 'Invalid') : saved ? policyLabels[saved] : tr('未设置', 'Unset');
+  const summary = tr(`${source}：${policyLabels[current]} · 默认：${stored}`, `${source}: ${policyLabels[current]} · Default: ${stored}`);
+  const note = override ? tr('仅修改新窗口的默认值', 'Only future launches change')
+    : saved && saved !== current ? tr('当前窗口与默认值不同', 'Window differs from default')
+    : tr('默认值适用于所有项目', 'Default applies across projects');
+  showOptions('peerPolicy', options, failure || summary + ' · ' + note);
 }

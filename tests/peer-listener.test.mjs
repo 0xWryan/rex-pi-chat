@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {chmodSync, mkdirSync, symlinkSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
 import {showPeerMenu} from '../dist/settings-menu.js';
 import {Chat} from '../dist/chat.js';
-import {callPeer} from '../dist/peer-bus.js';
+import {callPeer, listPeers} from '../dist/peer-bus.js';
 import {startPeerListener} from '../dist/peer-listener.js';
 
 function setup(t) {
@@ -31,7 +31,11 @@ function setup(t) {
 test('first run asks, persists off across restarts and restores live peer state on enable', async t => {
   const {start, file, meta} = setup(t);
   const first = await start();
-  assert.deepEqual(first.initial, {policy: 'confirm', firstRun: true});
+  assert.deepEqual(first.initial, {policy: 'off', firstRun: true});
+  assert.equal(first.snapshot().server, undefined);
+  assert.equal(existsSync(meta), false);
+  assert.equal(existsSync(file), false);
+  await first.save('confirm');
   const original = first.snapshot().server;
   assert.equal(original.getInfo().phase, 'ready');
   original.setName('worker');
@@ -97,6 +101,7 @@ test('invalid preferences keep discovery off, and failed writes cannot enable au
 test('rapid policy changes serialize listener teardown and never leave duplicate sockets', async t => {
   const {start, file, meta} = setup(t);
   const listener = await start();
+  await listener.save('confirm');
   const socket = listener.snapshot().server.socketPath;
   await Promise.all(['off', 'auto', 'confirm', 'off'].map(mode => listener.save(mode)));
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {policy: 'off'});
@@ -109,9 +114,9 @@ test('first-run details return to the prompt and enabling auto requires explicit
   const saved = [];
   let options;
   const show = intro => showPeerMenu({
-    intro, name: 'reviewer', savedPolicy: 'confirm', peerLabel: 'confirm',
+    intro, current: intro ? 'off' : 'confirm', savedPolicy: intro ? undefined : 'confirm',
     showOptions: (_, choices) => { options = choices; },
-    save: policy => saved.push(policy), rename() {},
+    save: (policy, scope) => saved.push([policy, scope]), rename() {},
   });
   show(true);
   assert.equal(options.length, 3);
@@ -119,12 +124,87 @@ test('first-run details return to the prompt and enabling auto requires explicit
   options[0].action();
   assert.deepEqual(saved, []);
   options[0].action();
-  assert.deepEqual(saved, ['confirm']);
+  assert.deepEqual(saved, [['confirm', 'default']]);
   show(false);
   options[2].action();
   options[0].action();
-  assert.deepEqual(saved, ['confirm']);
+  assert.deepEqual(saved, [['confirm', 'default']]);
   options[2].action();
   options[1].action();
-  assert.deepEqual(saved, ['confirm', 'auto']);
+  assert.deepEqual(saved.at(-1), ['auto', 'window']);
+  show(false);
+  options[3].action();
+  options[1].action();
+  assert.deepEqual(saved.at(-1), ['auto', 'default']);
+});
+
+test('window-only auto never writes the default, and stale menu selections cannot apply a changed policy', async t => {
+  const {start, file} = setup(t);
+  const a = await start();
+  await a.save('confirm');
+  const b = await start({id: 'second'});
+  assert.equal((await b.save('auto', 'window')).state.temporary, true);
+  assert.equal(b.snapshot().status, 'auto');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).policy, 'confirm');
+  assert.equal((await b.save('confirm', 'sync')).state.status, 'online');
+  await a.save('off');
+  assert.equal(b.snapshot().status, 'online');
+  assert.equal(b.preference().policy, 'off');
+  await a.save('auto');
+  assert.equal((await b.save('off', 'sync')).saved, false);
+  assert.equal(b.snapshot().status, 'online');
+  await b.save('auto', 'sync');
+  assert.equal(b.snapshot().status, 'auto');
+  const fixed = await start({id: 'third', override: 'off'});
+  assert.equal((await fixed.save('auto', 'window')).state.status, 'disabled');
+});
+
+test('settings distinguish current, saved, invalid and command-line policies', () => {
+  const open = patch => {
+    let view;
+    showPeerMenu({intro: false, current: 'confirm', savedPolicy: 'off', ...patch,
+      showOptions: (_, options, description) => { view = {options, description}; },
+      save() {}, rename() {}});
+    return view;
+  };
+  const diff = open({});
+  assert.match(diff.description, /当前窗口：逐次确认 · 默认：关闭监听/);
+  assert.ok(diff.options.some(o => o.label === '应用最新默认策略'));
+  assert.ok(!open({invalid: true}).options.some(o => o.active || o.detail === '默认'));
+  const cli = open({override: 'confirm'});
+  assert.match(cli.description, /启动参数/);
+  assert.ok(!cli.options.some(o => /仅本窗口|应用最新/.test(o.label)));
+});
+
+test('long socket paths use a private uid directory and reject symlinks, open permissions and excessive lengths', async t => {
+  const {start, file} = setup(t);
+  const previous = process.env.TMPDIR;
+  const root = mkdtempSync('/tmp/pc-');
+  process.env.TMPDIR = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    rmSync(root, {recursive: true, force: true});
+  });
+  const peersDir = join(dirname(file), 'x'.repeat(105));
+  const open = () => start({override: 'confirm', peersDir});
+  const first = await open();
+  const socket = first.snapshot().server.socketPath;
+  const dir = dirname(socket);
+  assert.equal(dir, join(root, 'pi-chat-' + process.getuid()));
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(socket).mode & 0o777, 0o600);
+  assert.equal((await listPeers({peersDir, verifySocket: true})).length, 1);
+  chmodSync(dir, 0o755);
+  assert.deepEqual(await listPeers({peersDir}), []);
+  await first.dispose();
+  assert.equal((await open()).snapshot().status, 'failed');
+  rmSync(dir, {recursive: true});
+  const target = join(root, 'other');
+  mkdirSync(target, {mode: 0o700});
+  symlinkSync(target, dir);
+  assert.equal((await open()).snapshot().status, 'failed');
+  assert.equal(existsSync(join(target, 'test.sock')), false);
+  process.env.TMPDIR = join(root, 'z'.repeat(105));
+  assert.equal((await open()).snapshot().status, 'failed');
 });

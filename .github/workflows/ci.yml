@@ -39,7 +39,6 @@ jobs:
           cp package-lock.json npm-shrinkwrap.json
           archive=$(npm pack --silent --ignore-scripts)
           test "$archive" = "rex-pi-chat-$(node -p 'require("./package.json").version').tgz"
-          echo "archive=$archive" >> "$GITHUB_OUTPUT"
           tar -tf "$archive" | grep -Fx package/npm-shrinkwrap.json
           npm install -g --ignore-scripts "./$archive"
           cd "$RUNNER_TEMP"

@@ -1,4 +1,4 @@
-import type {PeerListener, PeerPolicy} from './peer-listener.js';
+import type {PeerListener, PeerPolicy, PeerScope} from './peer-listener.js';
 import {settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
 import {tr} from './locale.js';
 import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Key} from 'ink';
@@ -80,7 +80,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   onBindPeerNotice?: (fn: (note: string) => void) => void;
   onRedraw?: () => void;
 }) {
-  const [{server: peerServer, status: listenStatus, policy}, setListener] = useState(listener.snapshot);
+  const [{server: peerServer, status: listenStatus, policy, temporary}, setListener] = useState(listener.snapshot);
   const peerIntro = useRef(!listener.override && (listener.initial.firstRun || listener.initial.invalid));
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
   const {columns, rows: height} = useWindowSize();
@@ -281,7 +281,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const peerName = () => peerServer?.getInfo().name ?? oneLine(chat.options.env?.PI_CHAT_PEER_NAME || project);
-  const noListener = listenStatus === 'failed' ? tr('窗口监听启动失败，请检查 Pi 配置目录权限和路径长度', 'Listener failed. Check the path length and Pi directory permissions') : tr('已关闭本窗口监听', 'Incoming tasks off');
+  const listenerFailed = tr('窗口监听失败，请检查配置及临时目录权限、路径长度', 'Listener failed. Check path length and Pi/temp directory permissions');
+  const noListener = listenStatus === 'failed' ? listenerFailed : tr('已关闭本窗口监听', 'Incoming tasks off');
   const namedSession = oneLine(state.state?.sessionName ?? '');
   const sessionTitle = useMemo(() => namedSession || titleOf(firstQuestion ? [firstQuestion] : []), [namedSession, firstQuestion]);
   const sessions = useMemo(() => {
@@ -681,7 +682,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const peerLabel = listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : policyLabels[policy];
   const settingsChoices = useMemo(() => menu?.kind === 'settings'
     ? settingsMenu(chat, uiSettings, {peerLabel, openPeerSettings: () => openPeerSettings(false), guardReady, updateUiSettings, selectThemePreset, showFeedback})
-    : [], [menu?.kind, chat, state.state, uiSettings, updateUiSettings, peerLabel, peerServer]);
+    : [], [menu?.kind, chat, state.state, uiSettings, updateUiSettings, peerLabel, peerServer, temporary]);
 
   const searchLabel = menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices
@@ -768,6 +769,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       field: menu.kind === 'peerName' || menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
       options: fileSearchOptions ?? filtered,
+      descriptionRows: menu.kind === 'peerPolicy' ? 4 : undefined,
       description: menu.kind === 'help' ? helpDescription : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
       placeholder: menu.kind === 'worktreeAdd' ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
@@ -867,17 +869,19 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function openPeerSettings(intro: boolean) {
-    const save = (next: PeerPolicy) => {
-      void listener.save(next).then(({saved, state}) => {
+    const save = (next: PeerPolicy, scope: PeerScope) => {
+      void listener.save(next, scope).then(({saved, state}) => {
         setListener(state);
         if (!saved) {
+          if (scope === 'sync') return showFeedback(tr('默认值已变化，请重新打开设置', 'Default changed. Reopen settings.'), 'warning');
           showFeedback(next === 'off' && state.status === 'disabled'
             ? tr('本窗口已关闭监听，但无法保存设置', 'Listener off for this window. Save failed.')
             : tr('无法保存，请检查 Pi 配置目录权限', 'Could not save. Check Pi directory permissions'), 'warning');
           return;
         }
-        if (state.status === 'failed') return showFeedback(tr('设置已保存，监听启动失败', 'Saved, but listener failed to start'), 'warning');
+        if (state.status === 'failed') return showFeedback(listenerFailed, 'warning');
         const label = policyLabels[next];
+        if (scope !== 'default') return showFeedback(tr(`当前窗口 · ${label}`, `This window · ${label}`), 'success');
         showFeedback(listener.override && next !== state.policy
           ? tr(`默认已设为${label}，本窗口仍使用启动参数`, `Saved: ${label}. CLI override still active`)
           : tr(`已保存 · ${label}`, `Saved · ${label}`), 'success');
@@ -885,9 +889,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     };
     const preference = listener.preference();
     showPeerMenu({
-      intro, savedPolicy: preference.policy, invalid: preference.invalid, override: listener.override,
-      failure: listenStatus === 'failed' ? noListener : undefined, name: peerServer?.getInfo().name,
-      peerLabel, showOptions, save,
+      intro, current: policy, temporary, savedPolicy: preference.firstRun ? undefined : preference.policy, invalid: preference.invalid, override: listener.override,
+      failure: listenStatus === 'failed' ? listenerFailed : undefined, name: peerServer?.getInfo().name,
+      showOptions, save,
       rename: () => {
         setField(draft(peerName()));
         showOptions('peerName', [], tr('仅修改本窗口，其他窗口默认使用项目目录名', 'This window only. New windows use their project folder name.'));
@@ -1030,7 +1034,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       options.push({label: tr('已归档', 'Archived'), action: () => openMenu('archive')});
       for (const option of options) option.group = tr('会话', 'Session');
       if (workspace) options.push({group: tr('工作区', 'Workspace'), label: tr('切换 Rex 工作区', 'Switch Rex workspace'), detail: '⌘K', action: pickWorkspace});
-      if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost).workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
+      if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost, undefined, listenStatus === 'auto').workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
       const fileAction = attachmentTools.disk || attachmentTools.clipboard ? tr('添加文件', 'Add file') : tr('引用项目路径', 'Reference path');
       options.push({group: tr('工作区', 'Workspace'), label: files.length ? tr('管理文件', 'Manage files') : fileAction, detail: 'Ctrl+G', action: manageAttachments});
       if (attachmentTools.clipboard) options.push({group: tr('工作区', 'Workspace'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')});
@@ -3005,6 +3009,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     onToggleSidebar: () => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'),
     onProject: () => void pickWorkspace(),
     onArchive: () => openMenu('archive'),
+    onPeerSettings: () => openPeerSettings(false),
     onActions: () => openMenu('actions'),
     onNew: newSession,
     onCollapse: () => setSidebarOpen(false),
@@ -3055,6 +3060,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     onToggleSidebar: () => callbacksRef.current.onToggleSidebar(),
     onProject: () => callbacksRef.current.onProject(),
     onArchive: () => callbacksRef.current.onArchive(),
+    onPeerSettings: () => callbacksRef.current.onPeerSettings(),
     onActions: () => callbacksRef.current.onActions(),
     onNew: () => callbacksRef.current.onNew(),
     onCollapse: () => callbacksRef.current.onCollapse(),
@@ -3276,7 +3282,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
               filenames={filenames} onManage={ui.onManage}/>}
           <Row width={w}/>
-          <FooterBar mode={uiSettings.statusLine} cost={state.stats?.cost} width={w} sidebarOpen={Boolean(layout.sidebarWidth)} cwd={chat.options.cwd}
+          <FooterBar onPeerSettings={listenStatus === 'auto' ? ui.onPeerSettings : undefined} mode={uiSettings.statusLine} cost={state.stats?.cost} width={w} sidebarOpen={Boolean(layout.sidebarWidth)} cwd={chat.options.cwd}
             branch={state.branch} git={state.git} ctxGauge={ctxGauge} hasWorkspace={Boolean(workspace)}
             theme={palette} onToggleSidebar={ui.onToggleSidebar} onBranch={ui.onBranch}
             onProject={ui.onProject} onContext={ui.onContext} onActions={ui.onActions}/>

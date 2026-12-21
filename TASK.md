@@ -11,20 +11,22 @@
 ```sh
 git rev-parse 'v0.2.0^{commit}'
 git status --short --untracked-files=all
-git diff --stat v0.2.0 HEAD
-git diff v0.2.0 HEAD -- src scripts package.json tests .github README.md
+git diff --stat v0.2.0
+git diff v0.2.0 -- src scripts package.json tests .github README.md
 ```
 
 若审查环境中没有本地标签，可使用基线提交号代替 `v0.2.0`。已检出本次提交的工作区无需额外应用审查补丁。
 
 ## Peer 偏好与首次启动复审
 
-从 v3 复审请使用 `pi-chat-review-v3-to-v4.patch`，从原始标签复现只应用 v4 完整补丁。重点查看 [监听生命周期](src/peer-listener.ts)、[设置菜单](src/settings-menu.ts)、[策略测试](tests/peer-listener.test.mjs)、[终端交互](tests/terminal-e2e.test.mjs) 和[使用说明](docs/collaboration.md)。
+本轮基线为 `23ae28a`，用 `git diff 23ae28a` 查看本轮变更。重点查看 [监听生命周期](src/peer-listener.ts)、[设置菜单](src/settings-menu.ts)、[策略测试](tests/peer-listener.test.mjs)、[终端交互](tests/terminal-e2e.test.mjs) 和[使用说明](docs/collaboration.md)。
 
-- [ ] 首次启动在提示前已注册窗口。选择保持或关闭后不再提示，Esc 跳过不写偏好。指定策略的启动命令免提示。
+- [ ] 首次无偏好时，提示前及等待选择时均不注册 Socket 或发现记录。选择开启或保持关闭后不再提示，Esc 本次保持关闭且不写偏好。指定策略的启动命令免提示。
 - [ ] 切换策略会关闭旧 Socket、清理发现记录，重新开启后保留当前窗口名与会话状态。选择自动接收需二次确认，默认取消。
 - [ ] 当前窗口与之后新开的窗口使用新偏好，其他运行中的窗口不受影响。显式 CLI 参数优先，配置无效时默认关闭监听。
-- [ ] 检查独立的 `pi-chat/peer.json` 权限及写入失败提示。自动接收适用于同一配置目录下的所有项目。
+- [ ] 检查独立的 `pi-chat/peer.json` 权限及写入失败提示。“仅本窗口”不写入文件，设为默认才适用于同一配置目录下的所有项目。配置无效时不能标记任何策略为默认。
+- [ ] 自动接收时核查底栏 `Peer:auto` 和窄屏 `P:auto`，确认可点击打开设置。跨窗口修改后应同时展示当前策略和默认策略，手动同步前再次校验磁盘值。
+- [ ] 长路径下检查临时目录属主、权限、符号链接和路径长度，验证发现和清理逻辑使用相同的安全目录。
 
 本机额外验证了同一临时 HOME 的五次 PTY 启动，依次为首次选择关闭、普通重启、临时逐次确认、再次普通重启、同时指定关闭与自动接收。各次监听状态和偏好文件均符合预期。
 
@@ -55,8 +57,8 @@ git diff v0.2.0 HEAD -- src scripts package.json tests .github README.md
 涉及 [App](src/app.tsx)、[面板](src/panels.tsx)、[模型判断](src/text.ts)、[附件能力](src/attachments.ts)、[帮助](src/app-helpers.ts)、[UI 测试](tests/ui-app.test.mjs)。
 
 - [ ] Pi 未返回模型或模型 ID 为 `unknown` 时，空会话显示 Ctrl+P 和登录指引。已有可用模型时隐藏该指引。检查短窗口、窄屏、最近会话和长项目名。
-- [ ] 默认保持本机窗口监听。使用 `--no-listen` 时不创建接收服务、Socket 或发现记录，仍可主动发送任务。检查 `--name` 在交接来源、协作菜单中的一致性。监听失败时应与主动停用区分。
-- [ ] 该选项只控制入站协作，不禁用 Pi 工具、外部 CLI、出站交接或文件读写。默认 `--peer-policy confirm`，显式选择 `auto` 才自动接收。重点检查 [接收服务](src/peer-bus.ts)、[对话状态](src/chat.ts) 和 [授权测试](tests/approval.test.mjs)。任务、引导、预填、交接和读取回复均需独立批准，默认拒绝，25 秒超时、断连、退出和会话变化不能触发过期操作。窗口发现仍包含元数据，显示名称不代表已验证身份。
+- [ ] 首次授权后按保存策略启动。使用 `--no-listen` 时不创建接收服务、Socket 或发现记录，仍可主动发送任务。检查 `--name` 在交接来源、协作菜单中的一致性。监听失败时应与主动停用区分。
+- [ ] 该选项只控制入站协作，不禁用 Pi 工具、外部 CLI、出站交接或文件读写。首次选择开启使用逐次确认，显式选择 `auto` 才自动接收。重点检查 [接收服务](src/peer-bus.ts)、[对话状态](src/chat.ts) 和 [授权测试](tests/approval.test.mjs)。任务、引导、预填、交接和读取回复均需独立批准，默认拒绝，25 秒超时、断连、退出和会话变化不能触发过期操作。窗口发现仍包含元数据，显示名称不代表已验证身份。
 - [ ] Linux 按图形会话和工具可用性分别启用文件单选、PNG 粘贴和预览。无桌面时隐藏对应入口。Ctrl+G 仍可引用路径或移除已恢复的附件。macOS 保留原有操作。
 
 - [ ] 用 [平台测试](tests/platform.test.mjs) 和 [终端测试](tests/terminal-e2e.test.mjs) 检查 `--lang en`、`PI_CHAT_LANG`、登录参数和登录失败处理。登录委托 Pi，密钥不应作为命令行参数传入。
@@ -112,11 +114,11 @@ git diff --check v0.2.0
 
 | 项目 | 实现时的结果 |
 | --- | --- |
-| macOS arm64、Node.js 24.24.0、随附 Pi 1.10.0 | 204 项通过，0 跳过 |
-| Linux arm64、Node.js 22.19.0 | 编译通过，204 项通过，0 跳过 |
+| macOS arm64、Node.js 24.24.0、随附 Pi 1.10.0 | 210 项通过，0 跳过。新增 PTY 用例验证首次开启时偏好已保存、监听启动失败的提示，修复前失败，修复后通过 |
+| Linux arm64、Node.js 22.19.0 | 监听失败提示修复前编译通过，209 项通过，0 跳过 |
 | Linux 图形桌面 | Ubuntu 24.04 虚拟桌面使用 Zenity 选择带空格文件名，X11 xclip 及 Wayland wl-paste 读回 PNG 与原图逐字节一致。KDialog 与预览命令仅验证调用逻辑 |
 | 长会话 | macOS 单次基准，1 万条消息共 40002 行，首次布局 72 ms、搜索 19 ms、30 次流式更新布局 P95 为 0.12 ms。仅测 JS 布局和搜索，不含终端绘制 |
-| 真实伪终端（PTY） | 隔离 HOME 下验证未选模型、命令面板、命令补全、窗口缩放、默认拒绝及批准预填、关闭监听和退出清理 |
+| 真实伪终端（PTY） | 隔离 HOME 下验证未选模型、命令面板、命令补全、窗口缩放、默认拒绝及批准预填、关闭监听、临时自动接收、底栏标记与退出清理。另在 macOS 通过鼠标事件打开协作设置 |
 | 本地发布预演 | 临时副本安装依赖、构建、打包、npm publish --dry-run、临时前缀全局安装、离开源码目录验证版本和 doctor、卸载通过 |
 | 格式 | Shell 语法、actionlint 检查两个工作流及 git diff --check 通过 |
 | 尚未验证 | 真实 Rex 窗口交互、GitHub 托管 CI、真实 npm 发布权限、GitHub Release、真实账号登录及外部模型任务。登录分支使用替身测试，未提交凭证 |
