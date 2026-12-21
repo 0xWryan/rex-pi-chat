@@ -76,12 +76,10 @@ export type OrchestratedTaskSpec = {
   timeoutMs?: number;
 };
 
-export type OrchestratedTaskResult = {
+type TaskResultBase = {
   runId: string;
-  target: 'claude' | 'codex' | 'peer';
   agent: string;
   task: string;
-  status: 'done' | 'failed' | 'stopped';
   exitCode: number;
   durationMs: number;
   model?: string;
@@ -101,6 +99,16 @@ export type OrchestratedTaskResult = {
     turns: number;
   };
 };
+
+type CliTaskResult = TaskResultBase & {
+  target: 'claude' | 'codex';
+  status: 'done' | 'failed' | 'stopped';
+};
+
+export type OrchestratedTaskResult = CliTaskResult | (TaskResultBase & {
+  target: 'peer';
+  status: CliTaskResult['status'] | 'delivered';
+});
 
 export type DirectWorkerArgs = {
   task: string;
@@ -432,7 +440,7 @@ function cliArgs(target: 'claude' | 'codex', options: CliOptions, cwd: string, s
 
 const MAX_CLI_LINE_LENGTH = 16 * 1024 * 1024;
 
-async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<OrchestratedTaskResult> {
+async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<CliTaskResult> {
   const runId = options.runId || `${target}-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
   const startedAt = Date.now();
   const agentLabel = options.name ? `${target} · ${oneLine(options.name)}` : target;
@@ -515,7 +523,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
   streamState.model = options.model?.trim() || undefined;
   options.onProgress?.(streamState);
 
-  return new Promise<OrchestratedTaskResult>(resolve => {
+  return new Promise<CliTaskResult>(resolve => {
     const partialChunks: string[] = [];
     let partialLength = 0;
     let overflowError: string | undefined;
@@ -549,13 +557,13 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', onAbort);
       if (overflowError) err = overflowError;
-      const status: OrchestratedTaskResult['status'] = aborted
+      const status: CliTaskResult['status'] = aborted
         ? 'stopped'
         : (err || streamState.isError || exitCode !== 0 || !streamState.receivedResult)
           ? 'failed'
           : 'done';
       const errorMsg = err || streamState.error || (status === 'failed' ? (stderrText.trim() || `${label} 退出码 ${exitCode}`) : undefined);
-      const result: OrchestratedTaskResult = {
+      const result: CliTaskResult = {
         runId,
         target,
         agent: agentLabel,
@@ -1020,7 +1028,7 @@ export async function runPeerTask(options: {
       target: 'peer',
       agent: `peer · ${peer.name}`,
       task: options.task,
-      status: 'done',
+      status: wait ? 'done' : 'delivered',
       exitCode: 0,
       durationMs: res.durationMs ?? (Date.now() - startedAt),
       model: res.peer?.model ?? peer.model,
@@ -1128,7 +1136,11 @@ export class OrchestratorWidgetTracker {
     const run = this.runs.get(runId);
     if (!run) return;
     const now = Date.now();
-    run.state = failed ? 'failed' : 'completed';
+    const states = run.children?.map(child => child.state) ?? [];
+    run.state = failed ? 'failed'
+      : states.includes('stopped') ? 'stopped'
+      : states.includes('delivered') ? 'delivered'
+      : 'completed';
     run.updatedAt = now;
     run.endedAt = now;
   }

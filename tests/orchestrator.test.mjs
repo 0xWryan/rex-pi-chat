@@ -24,7 +24,7 @@ import {
 } from '../dist/peer-bus.js';
 import {SubagentPanel, subagentPanelLayout} from '../dist/subagent-panel.js';
 import {
-  indexSubagents, isOrchestratedPanelRun, parseAsyncWidgetSnapshot, readSubagentTrace,
+  formatRunSummary, indexSubagents, isOrchestratedPanelRun, parseAsyncWidgetSnapshot, readSubagentTrace, runCounts,
 } from '../dist/subagents.js';
 import {cleanText} from '../dist/text.js';
 import {Transcript} from '../dist/transcript.js';
@@ -686,6 +686,51 @@ test('Peer Bus & Orchestrator regression: no delta disk churn, abortable peer ta
   // Only phase transitions (ready -> working -> ready) should trigger update, NOT the 4 text deltas.
   assert.ok(updateCallsDuringStream <= 2, `expected <=2 metadata updates, got ${updateCallsDuringStream}`);
 
+  await t.test('wait:false reports delivery while the peer is still working', async () => {
+    process.env.PI_CHAT_PEER_ID = 'sender';
+    process.env.PI_CHAT_PEERS_DIR = peersRoot;
+    const tools = new Map();
+    orchestratorExtension({registerTool: tool => tools.set(tool.name, tool)});
+    let snapshot;
+    const ctx = {cwd: dir, hasUI: true, ui: {setWidget: (_, lines) => { snapshot = parseAsyncWidgetSnapshot(lines); }}};
+    for (const [name, args] of [
+      ['orchestrate_agents', {target: 'peer', peer: '@worker', task: 'SLOW_TASK', wait: false}],
+      ['message_peer', {peer: '@worker', message: 'SLOW_TASK', wait: false}],
+    ]) {
+      const id = 'async-' + name;
+      const {details, content} = await tools.get(name).execute(id, args, undefined, undefined, ctx);
+      assert.equal(chat.snapshot().phase, 'working');
+      assert.equal(details.results[0].status, 'delivered');
+      assert.match(content[0].text, /已投递/);
+      const batch = snapshot.runs.find(r => r.id === id);
+      assert.equal(batch.state, 'delivered');
+      assert.equal(batch.children[0].state, 'delivered');
+      assert.match(batch.children[0].progressText, /已投递/);
+      const item = {kind: 'tool', id, name, args, status: 'done', output: '', details};
+      for (const widget of [snapshot, undefined]) {
+        const run = indexSubagents([item], widget).runs.find(r => r.toolIds.includes(id));
+        assert.equal(run.status, 'delivered');
+        assert.equal(runCounts(run).done, 0);
+        assert.equal(runCounts(run).delivered, 1);
+        assert.match(formatRunSummary(run), /已投递/);
+        if (widget) {
+          const panel = cleanText(renderToString(createElement(SubagentPanel, {
+            run, runIndex: 0, runCount: 1, width: 88, maxHeight: 12,
+            focused: true, column: 'left', selectedPhase: 0, selectedAgent: 0, busy: false,
+            onFocus: noop, onClose: noop, onSelectPhase: noop, onSelectAgent: noop, onInspectAgent: noop,
+          }), {columns: 88}));
+          assert.match(panel, /0\/1 agents · 1 已投递/);
+          assert.doesNotMatch(panel, /✓/);
+        }
+      }
+      await chat.stop();
+    }
+    const sync = await tools.get('orchestrate_agents').execute('sync',
+      {target: 'peer', peer: '@worker', task: 'STREAM_DELTAS'}, undefined, undefined, ctx);
+    assert.equal(sync.details.results[0].status, 'done');
+    assert.equal(snapshot.runs.at(-1).state, 'completed');
+  });
+
   // 3. callPeer & runPeerTask honor AbortSignal immediately and return status='stopped'.
   const ac = new AbortController();
   const slowPromise = runPeerTask({
@@ -755,6 +800,26 @@ test('Peer Bus & Orchestrator regression: no delta disk churn, abortable peer ta
   // 7. isListening() becomes false after dispose/close.
   await peer.dispose();
   assert.equal(peer.server.isListening(), false);
+});
+
+test('mixed batches count only finished workers and preserve failures', () => {
+  const tracker = new OrchestratorWidgetTracker();
+  tracker.startRun('batch', 'mixed', [
+    {id: 'writer', kind: 'peer', agent: 'writer'},
+    {id: 'other', kind: 'peer', agent: 'other'},
+  ]);
+  tracker.updateChild('batch', 'writer', {state: 'delivered'});
+  for (const state of ['completed', 'failed']) {
+    tracker.updateChild('batch', 'other', {state});
+    tracker.finishRun('batch', state === 'failed');
+    const snapshot = tracker.snapshot();
+    const expected = state === 'failed' ? 'failed' : 'delivered';
+    assert.equal(snapshot.runs[0].state, expected);
+    const run = indexSubagents([], snapshot).runs[0];
+    assert.equal(run.status, expected);
+    assert.equal(runCounts(run).delivered, 1);
+    assert.equal(runCounts(run).done, state === 'completed' ? 1 : 0);
+  }
 });
 
 test('Inline @ mention surfaces online peers (idle & working) above files, handles duplicate names, and isolates /peer-to-peer @', () => {

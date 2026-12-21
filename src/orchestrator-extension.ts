@@ -133,7 +133,8 @@ function formatResultsText(results: readonly OrchestratedTaskResult[]): string {
       resumeId ? `resumeId=${resumeId}` : '',
       r.worktreePath ? `worktree=${r.worktreePath}` : '',
     ].filter(Boolean).join(' · ');
-    const body = r.status === 'done' ? (r.output || '(无文本输出)') : `错误: ${r.error || '执行失败'}`;
+    const body = r.status === 'done' || r.status === 'delivered'
+      ? (r.output || '(无文本输出)') : `错误: ${r.error || '执行失败'}`;
     return `${header}\n${body}`;
   }).join('\n\n---\n\n');
 }
@@ -346,7 +347,8 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         tracker.updateChild(batchId, childId, {
           state: res.status === 'done' ? 'completed' : res.status,
           model: res.model,
-          progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+          progressText: res.status === 'done' || res.status === 'delivered'
+            ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
           endedAt: Date.now(),
         });
         emitWidgetNow();
@@ -429,7 +431,8 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       tracker.updateChild(batchId, childId, {
         state: res.status === 'done' ? 'completed' : res.status,
         model: res.model,
-        progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+        progressText: res.status === 'done' || res.status === 'delivered'
+          ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
         endedAt: Date.now(),
       });
       tracker.finishRun(batchId, res.status === 'failed');

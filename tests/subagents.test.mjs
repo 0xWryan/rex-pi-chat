@@ -90,7 +90,7 @@ test('indexSubagents normalizes parallel details, chain phases, concurrent tool 
   assert.match(parRun.agents[0].output, /Found auth entry points/);
   assert.equal(parRun.agents[1].status, 'running');
   assert.equal(parRun.agents[1].activities[0].label, 'grep exitTimer');
-  assert.deepEqual(runCounts(parRun), {total: 2, done: 1, running: 1, pending: 0, failed: 0, stopped: 0});
+  assert.deepEqual(runCounts(parRun), {total: 2, done: 1, delivered: 0, running: 1, pending: 0, failed: 0, stopped: 0});
   assert.match(formatRunSummary(parRun), /并行子代理 · 1\/2 完成 · 1 运行中/);
 
   // 2. Chain mode with remaining pending steps from args.chain

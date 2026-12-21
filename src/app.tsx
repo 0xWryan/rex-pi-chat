@@ -3392,7 +3392,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (!isOrchestratedPanelRun(activeSubagentRun) && activeSubagentRun.status !== 'running') return '';
     const counts = runCounts(activeSubagentRun);
     const finished = counts.done + counts.failed + counts.stopped;
-    return `子代理 ${finished}/${counts.total}`;
+    return `子代理 ${finished}/${counts.total}` + (counts.delivered ? ` · ${counts.delivered} 已投递` : '');
   })();
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);

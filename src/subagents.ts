@@ -6,7 +6,7 @@ import {agentDir} from './settings.js';
 import {cleanText, contentText, formatDuration, oneLine, shortTokens} from './text.js';
 import {toolArguments, type Item, type ToolItem} from './transcript.js';
 
-export type SubagentStatus = 'pending' | 'running' | 'done' | 'failed' | 'stopped';
+export type SubagentStatus = 'pending' | 'running' | 'delivered' | 'done' | 'failed' | 'stopped';
 
 export type SubagentActivity = {
   kind: 'tool' | 'text';
@@ -343,6 +343,7 @@ function mapAsyncState(state: string | undefined, fallback: SubagentStatus = 'ru
     case 'in_progress':
     case 'paused':
       return 'running';
+    case 'delivered': return 'delivered';
     case 'complete':
     case 'completed':
     case 'done':
@@ -372,6 +373,7 @@ function mapChildStatus(raw: RawSingleResult, fallback: SubagentStatus): Subagen
   if (status === 'failed' || status === 'error' || stopReason === 'error' || (exitCode !== undefined && exitCode !== 0)) {
     return 'failed';
   }
+  if (status === 'delivered') return 'delivered';
   if (status === 'completed' || status === 'done' || status === 'success' || exitCode === 0) return 'done';
   return fallback;
 }
@@ -380,10 +382,11 @@ function aggregateStatus(statuses: readonly SubagentStatus[], fallback: Subagent
   if (!statuses.length) return fallback;
   if (statuses.some(s => s === 'running')) return 'running';
   if (statuses.some(s => s === 'pending')) {
-    return statuses.some(s => s === 'done' || s === 'failed') ? 'running' : 'pending';
+    return statuses.some(s => s === 'done' || s === 'failed' || s === 'delivered') ? 'running' : 'pending';
   }
   if (statuses.some(s => s === 'failed')) return 'failed';
   if (statuses.some(s => s === 'stopped')) return 'stopped';
+  if (statuses.includes('delivered')) return 'delivered';
   return 'done';
 }
 
@@ -1048,26 +1051,22 @@ export function isOrchestratedPanelRun(run: SubagentRun): boolean {
   return isMultiAgentRun(run) || run.agents.some(a => /^(?:claude|codex|peer)(?:\s|$|·)/i.test(a.name));
 }
 
-export function runCounts(run: SubagentRun): {total: number; done: number; running: number; pending: number; failed: number; stopped: number} {
-  let done = 0, running = 0, pending = 0, failed = 0, stopped = 0;
+export function runCounts(run: SubagentRun): Record<SubagentStatus | 'total', number> {
+  const counts = {total: run.agents.length, done: 0, delivered: 0, running: 0, pending: 0, failed: 0, stopped: 0};
   for (const agent of run.agents) {
-    switch (agent.status) {
-      case 'done': done++; break;
-      case 'running': running++; break;
-      case 'pending': pending++; break;
-      case 'failed': failed++; break;
-      case 'stopped': stopped++; break;
-    }
+    counts[agent.status]++;
   }
-  return {total: run.agents.length, done, running, pending, failed, stopped};
+  return counts;
 }
 
 export function formatRunSummary(run: SubagentRun): string {
-  const {total, done, running, pending, failed, stopped} = runCounts(run);
+  const {total, done, delivered, running, pending, failed, stopped} = runCounts(run);
   const finished = done + failed + stopped;
   const label = run.mode === 'chain' ? '子代理流水线' : total > 1 ? '并行子代理' : `子代理 ${run.agents[0]?.name ?? ''}`.trim();
-  if (running > 0 || pending > 0) {
+  if (delivered === total && total > 0) return `${label} · 已投递`;
+  if (running > 0 || pending > 0 || delivered > 0) {
     const parts = [`${finished}/${total} 完成`];
+    if (delivered > 0) parts.push(`${delivered} 已投递`);
     if (running > 0) parts.push(`${running} 运行中`);
     if (pending > 0) parts.push(`${pending} 等待`);
     if (failed > 0) parts.push(`${failed} 失败`);
@@ -1102,6 +1101,7 @@ export type SubagentModalLine = {
 export function formatAgentModalLines(agent: SubagentAgent): SubagentModalLine[] {
   const lines: Array<{label: string; tone?: 'text' | 'secondary' | 'muted' | 'success' | 'error' | 'warning'}> = [];
   const statusLabel = agent.status === 'done' ? '✓ 完成'
+    : agent.status === 'delivered' ? '↗ 已投递'
     : agent.status === 'running' ? '● 运行中'
     : agent.status === 'pending' ? '○ 等待中'
     : agent.status === 'failed' ? '✗ 失败'
@@ -1348,18 +1348,19 @@ export function activeDetailsActivity(toolName: string, details: unknown, args?:
   const parsed = parseDetails(details);
   if (parsed?.isManagement) return undefined;
   if (parsed && parsed.results.length > 0 && (parsed.mode === 'parallel' || parsed.mode === 'chain')) {
-    let running = 0, pending = 0, done = 0, failed = 0;
+    let running = 0, pending = 0, delivered = 0, done = 0, failed = 0;
     for (const raw of parsed.results) {
       const st = mapChildStatus(raw, 'running');
       if (st === 'running') running++;
       else if (st === 'pending') pending++;
+      else if (st === 'delivered') delivered++;
       else if (st === 'failed') failed++;
       else done++;
     }
     const total = parsed.results.length;
     const finished = done + failed;
     const prefix = parsed.mode === 'chain' ? 'Running chain' : 'Running subagents';
-    return `${prefix} · ${finished}/${total} done${running ? ` · ${running} active` : ''}${pending ? ` · ${pending} pending` : ''}`;
+    return `${prefix} · ${finished}/${total} done${delivered ? ` · ${delivered} delivered` : ''}${running ? ` · ${running} active` : ''}${pending ? ` · ${pending} pending` : ''}`;
   }
   const {tasks, chain} = extractArgTaskLists(args);
   if (tasks.length > 1) return `Running ${tasks.length} subagents…`;

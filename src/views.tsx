@@ -512,6 +512,7 @@ function subagentAgentStatus(agent: SubagentAgent, spinner: string): NonNullable
     case 'running': return {text: spinner + ' 运行中', tone: color.codeKeyword};
     case 'pending': return {text: '○ 等待', tone: color.faint};
     case 'stopped': return {text: '已停止', tone: color.warning};
+    case 'delivered': return {text: '↗ 已投递', tone: color.secondary};
     case 'done': return {
       text: agent.durationMs && agent.durationMs >= 100 ? '✓ ' + formatDuration(agent.durationMs) : '✓ 完成',
       tone: color.success,
@@ -535,10 +536,12 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
       ? {text: `✗ ${counts.failed} 失败`, tone: color.error}
       : run.status === 'stopped'
         ? {text: '已停止', tone: color.warning}
-        : {
-          text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : '✓ 完成',
-          tone: color.success,
-        };
+        : run.status === 'delivered'
+          ? {text: '↗ 已投递', tone: color.secondary}
+          : {
+            text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : '✓ 完成',
+            tone: color.success,
+          };
 
   const rows: ChatRow[] = [{
     text: formatRunSummary(run),

@@ -47,6 +47,7 @@ const Elapsed = memo(function Elapsed({
 function statusSymbol(status: SubagentStatus): {glyph: string; tone: string} {
   switch (status) {
     case 'done': return {glyph: '✓', tone: color.success};
+    case 'delivered': return {glyph: '↗', tone: color.secondary};
     case 'failed': return {glyph: '✗', tone: color.error};
     case 'running': return {glyph: SPINNER_FRAMES[0], tone: color.codeKeyword};
     case 'pending': return {glyph: '○', tone: color.faint};
@@ -177,9 +178,11 @@ export const SubagentPanel = memo(function SubagentPanel({
   const tokenSummary = (totalIn > 0 || totalOut > 0) && width >= 66
     ? `↑${shortTokens(totalIn)} ↓${shortTokens(totalOut)}`
     : '';
-  const progressText = tokenSummary
-    ? `${finished}/${counts.total} agents · ${tokenSummary}`
-    : `${finished}/${counts.total} agents`;
+  const progressText = [
+    `${finished}/${counts.total} agents`,
+    counts.delivered ? `${counts.delivered} 已投递` : '',
+    tokenSummary,
+  ].filter(Boolean).join(' · ');
 
   // Body list capacity (1 line reserved for column title)
   const listCapacity = Math.max(1, bodyRows - 1);
