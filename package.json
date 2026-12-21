@@ -1,7 +1,10 @@
 {
   "name": "rex-pi-chat",
   "version": "0.2.0",
-  "description": "A lightweight terminal chat client for Pi RPC and Rex workspaces",
+  "description": "A Pi RPC terminal workspace for coding, Git reviews and collaboration with Claude Code and Codex",
+  "keywords": ["pi", "terminal", "tui", "coding-agent", "claude-code", "codex"],
+  "homepage": "https://github.com/0xWryan/rex-pi-chat#readme",
+  "bugs": "https://github.com/0xWryan/rex-pi-chat/issues",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -14,6 +17,11 @@
   },
   "files": [
     "dist",
+    "README.en.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "docs",
     "npm-shrinkwrap.json",
     "scripts/install.sh",
     "scripts/start.sh",
@@ -24,9 +32,14 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:e2e": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/terminal-e2e.test.mjs",
+    "benchmark": "npm run --silent build && PI_CHAT_BENCHMARK=1 node --test tests/performance.test.mjs",
+    "check": "sh -n scripts/install.sh && sh -n scripts/start.sh && npm test",
     "prepack": "npm run build",
     "start": "npm run --silent build && sh ./scripts/start.sh",
-    "test": "npm run --silent build && node --test tests/*.test.mjs"
+    "test": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

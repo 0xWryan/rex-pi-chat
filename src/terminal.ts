@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {spawn, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -288,7 +289,7 @@ function osClipboardCommands(platform: NodeJS.Platform = process.platform, env: 
 function runClipboardCommands(commands: ClipboardCommand[], text: string, done: (error?: Error | null) => void): void {
   const tryNext = (index: number, lastError?: Error) => {
     if (index >= commands.length) {
-      done(lastError ?? new Error('未找到可用的系统剪贴板命令'));
+      done(lastError ?? new Error(tr('未找到可用的系统剪贴板命令', 'No system clipboard command')));
       return;
     }
     const [cmd, args] = commands[index]!;
@@ -334,7 +335,7 @@ export function copyToClipboard(text: string, onWrite?: (error?: Error | null) =
     return;
   }
 
-  finish(new Error('剪贴板内容超出 OSC 52 上限'));
+  finish(new Error(tr('剪贴板内容超出 OSC 52 上限', 'OSC 52 limit exceeded')));
 }
 
 function sanitizeOscText(text: string): string {
@@ -410,11 +411,11 @@ export function editInExternalEditor(
   options?: {restoreMouse?: boolean; onAfterSpawn?: () => void},
 ): {text?: string; error?: string} {
   if (!process.stdout.isTTY || !process.stdin.isTTY) {
-    return {error: '仅交互终端支持外置编辑器'};
+    return {error: tr('仅交互终端支持外置编辑器', 'External editor requires a TTY')};
   }
   const editorCmd = (process.env.VISUAL || process.env.EDITOR || 'vi').trim();
   const [bin, ...args] = parseCommandLine(editorCmd);
-  if (!bin) return {error: '未配置 $VISUAL / $EDITOR'};
+  if (!bin) return {error: tr('未配置 $VISUAL / $EDITOR', 'Set $VISUAL or $EDITOR')};
   let dir = '';
   try {
     dir = mkdtempSync(join(tmpdir(), 'pi-chat-edit-'));
@@ -425,7 +426,7 @@ export function editInExternalEditor(
     process.stdout.write(mouseOff + '\x1b[?1049l');
     const res = spawnSync(bin, [...args, file], {stdio: 'inherit'});
     if (res.error) return {error: res.error.message};
-    if (res.status !== 0 && res.status !== null) return {error: `${bin} 退出码 ${res.status}`};
+    if (res.status !== 0 && res.status !== null) return {error: tr(`${bin} 退出码 ${res.status}`, `${bin} exited with ${res.status}`)};
     return {text: readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')};
   } catch (error) {
     return {error: error instanceof Error ? error.message : String(error)};

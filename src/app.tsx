@@ -1,6 +1,9 @@
+import type {PeerListener, PeerPolicy} from './peer-listener.js';
+import {settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
+import {tr} from './locale.js';
 import {Box, Text, useApp, useCursor, useInput, usePaste, useWindowSize, type Key} from 'ink';
 import {basename, dirname} from 'node:path';
-import {memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
+import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 
 import {
   buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, builtinSlashItems, BUSY_SAFE_COMMANDS, clamp,
@@ -8,25 +11,24 @@ import {
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, SOURCE_BADGES, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
-import {macAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, type Attachment} from './attachments.js';
-import type {Chat, Snapshot} from './chat.js';
+import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment} from './attachments.js';
+import type {Chat} from './chat.js';
 import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
-import {addWorktree, gitDiffFiles, gitLineStats, listWorktrees} from './git.js';
+import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
 import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
-  TodoDock, todoDockHeight, Welcome, slashBounds, SlashPopup, WorkspaceLabel, type Choice, type ChoicePanel, type SlashItem,
+  TodoDock, todoDockHeight, slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {parseDirectWorkerArgs} from './orchestrator.js';
-import {buildHandoffPacket, callPeer, findPeer, listPeers, type PeerInfo, type PeerServer} from './peer-bus.js';
+import {buildHandoffPacket, callPeer, findPeer, listPeers, type PeerInfo} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
-import {hasTarget, matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
-import {findMatches, lineSelection, range, selectedText, type Range} from './selection.js';
+import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
+import {findMatches, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
 import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
-import {changeStats, createDiffClassifier, turnPreviews} from './turn-changes.js';
-import {ActivityLine} from './spinner.js';
+import {changeStats, turnPreviews} from './turn-changes.js';
 import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
 import {
   aggregateSubagentUsage, formatAgentModalLines, indexSubagents, isOrchestratedPanelRun, readSubagentTrace, runCounts,
@@ -36,29 +38,28 @@ import {
   copyToClipboard, editInExternalEditor, mouseOff, mouseOn, notifyTerminal, schemeOff, schemeOn,
   type TerminalEvent, type TerminalInput,
 } from './terminal.js';
-import {cellWindow, cleanText, errorText, modelName, oneLine, relativeTime, shortTokens, thinkingName, userText, widthOf} from './text.js';
+import {cleanText, errorText, hasSelectedModel, modelName, oneLine, relativeTime, shortTokens, thinkingName, userText, widthOf} from './text.js';
 import {applyScheme, applyThemePreset, THEME_PRESETS, type ThemePreset} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
 import {
-  Action, Between, type ChatRow, createChatLayout, color, contextDetails, contextGauge, Cut,
-  type Feedback, laneWidth, layoutFor, Row, Toast, TranscriptRow, usageSummary,
+  type ChatRow, createChatLayout, color, contextDetails, contextGauge,
+  type Feedback, laneWidth, layoutFor, Row, usageSummary,
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
 
-type RowAction = 'copy' | 'fork' | 'info' | 'press';
-type HighlightSlice = ReturnType<typeof lineSelection>;
-type OverlayRect = {x: number; y: number; width: number; height: number};
+import {ChatViewport, FooterBar, StatusBar, diffChoices, footerMetrics, type RowAction} from './chat-viewport.js';
+export {footerMetrics} from './chat-viewport.js';
 
 const EMPTY_SUPERVISOR_MAP: ReadonlyMap<string, Extract<Item, {kind: 'supervisor'}>> = new Map();
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
-const GUIDE_LATEST = ['Ctrl+End 回到最新', 'Ctrl+End'] as const;
-const GUIDE_TOOLS = ['↑↓ 选择 · Enter 查看 · Esc 返回', 'Enter 查看 · Esc 返回'] as const;
-const GUIDE_SUBAGENTS = ['Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A 子代理'] as const;
-const GUIDE_EMPTY = ['Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R 历史 · F1 帮助'] as const;
-const GUIDE_EXPAND = ['Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O 展开或收起'] as const;
-const GUIDE_DEFAULT = ['Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Ctrl+K 命令 · F1 帮助'] as const;
+const GUIDE_LATEST = [tr('Ctrl+End 回到最新', 'Ctrl+End Latest'), 'Ctrl+End'] as const;
+const GUIDE_TOOLS = [tr('↑↓ 选择 · Enter 查看 · Esc 返回', '↑↓ Select · Enter View · Esc Back'), tr('Enter 查看 · Esc 返回', 'Enter View · Esc Back')] as const;
+const GUIDE_SUBAGENTS = [tr('Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A Agents · Ctrl+K Commands'), tr('Ctrl+A 子代理', 'Ctrl+A Agents')] as const;
+const GUIDE_EMPTY = [tr('Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R History · Ctrl+K Commands · F1 Help'), tr('Ctrl+R 历史 · F1 帮助', 'Ctrl+R History · F1 Help')] as const;
+const GUIDE_EXPAND = [tr('Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O Toggle · Ctrl+K Commands · F1 Help'), tr('Ctrl+O 展开或收起', 'Ctrl+O Toggle')] as const;
+const GUIDE_DEFAULT = [tr('Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Shift+Tab Reasoning · Ctrl+K Commands · F1 Help'), tr('Ctrl+K 命令 · F1 帮助', 'Ctrl+K Commands · F1 Help')] as const;
 
 function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
   if (a === b) return true;
@@ -71,274 +72,16 @@ function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
   return true;
 }
 
-function sameHighlight(a: HighlightSlice, b: HighlightSlice): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.before === b.before && a.selected === b.selected && a.after === b.after;
-}
 
-const rowLinkCache = new WeakMap<ChatRow, boolean>();
-
-function rowHasLink(row: ChatRow): boolean {
-  if (row.codeLine !== undefined || row.skipSelection || row.copy || row.bubble || !row.text) return false;
-  const cached = rowLinkCache.get(row);
-  if (cached !== undefined) return cached;
-  const linked = hasTarget(row.text);
-  rowLinkCache.set(row, linked);
-  return linked;
-}
-
-const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highlight, onAction, onModel}: {
-  row: ChatRow; width: number; theme: typeof color; done?: IconName; focused?: boolean;
-  highlight: HighlightSlice;
-  onAction: (row: ChatRow, action: RowAction, x?: number) => void;
-  onModel?: () => void;
-}) {
-  const pressable = Boolean(row.tool || (row.supervisor && !row.supervisor.resolved) || row.turnFiles || rowHasLink(row));
-  const handlePress = useCallback(({x}: Point) => onAction(row, 'press', x), [onAction, row]);
-  const handleCopy = useCallback(() => onAction(row, 'copy'), [onAction, row]);
-  const handleFork = useCallback(() => onAction(row, 'fork'), [onAction, row]);
-  const handleInfo = useCallback(() => onAction(row, 'info'), [onAction, row]);
-  // TranscriptRow already bounds its text and interactive controls. Avoid
-  // applying a second clipping region for every visible terminal line.
-  return <Box width={width} height={1} flexShrink={0} paddingX={2}>
-    <TranscriptRow width={width - 4} row={row} theme={theme} done={done} focused={focused} highlight={highlight}
-      onPress={pressable ? handlePress : undefined}
-      onCopy={handleCopy} onFork={handleFork} onInfo={handleInfo} onModel={onModel}/>
-  </Box>;
-}, (prev, next) =>
-  prev.row === next.row
-  && prev.width === next.width
-  && prev.theme === next.theme
-  && prev.done === next.done
-  && prev.focused === next.focused
-  && prev.onAction === next.onAction
-  && prev.onModel === next.onModel
-  && sameHighlight(prev.highlight, next.highlight));
-
-const ChatViewport = memo(function ChatViewport({
-  width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
-  focusedTool, ready, theme, showWelcome, hasModal, overlayRect,
-  onAction, onModel, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree,
-}: {
-  width: number; chatY: number; chatRows: number; laneLeft: number;
-  content: ChatRow[]; top: number; items: Item[];
-  check?: {id: string; action: IconName};
-  selectionSpan?: Range;
-  focusedTool?: string;
-  ready: boolean;
-  theme: typeof color;
-  showWelcome: boolean;
-  hasModal: boolean;
-  overlayRect?: OverlayRect;
-  onAction: (row: ChatRow, action: RowAction, x?: number) => void;
-  onModel: () => void;
-  project: string;
-  recent: Session[];
-  onSelect: (session: Session) => void;
-  onWorktree?: () => void;
-  onResume: () => void;
-  onChangelog: () => void;
-  onQuit: () => void;
-}) {
-  if (showWelcome) {
-    return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows} theme={theme} onResume={onResume} onChangelog={onChangelog} onQuit={onQuit}/>;
-  }
-  const rows: ReactNode[] = [];
-  for (let slot = 0; slot < visibleRows; slot++) {
-    const y = chatY + slot;
-    const index = top + slot;
-    const row = content[index];
-    const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
-    if (hasModal || masked) {
-      const text = row && !row.copy && !row.skipSelection
-        ? (row.bubble ? '    ' : row.codeLine !== undefined ? ' ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
-      const leftWidth = masked ? Math.max(0, overlayRect.x - laneLeft - 4) : width - 4;
-      const rightStart = masked ? overlayRect.x - laneLeft + overlayRect.width : width - 4;
-      rows.push(<Row key={'slot:' + slot} width={width} padding={2}>
-        <Box width={leftWidth}><Text color={color.backdrop}>{cellWindow(text, 0, leftWidth)}</Text></Box>
-        {rightStart < width - 4 && <Box marginLeft={rightStart - leftWidth}>
-          <Text color={color.backdrop}>{cellWindow(text, rightStart, width - 4 - rightStart)}</Text>
-        </Box>}
-      </Row>);
-      continue;
-    }
-    rows.push(row
-      ? <ChatLine key={'slot:' + slot} width={width} row={row} theme={theme}
-        done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
-        focused={Boolean(focusedTool && row.tool === focusedTool)}
-        highlight={lineSelection(row, index, width - 4, selectionSpan)}
-        onAction={onAction} onModel={row.errorAction && ready ? onModel : undefined}/>
-      : <Row key={'slot:' + slot} width={width} padding={2}/>);
-  }
-  return <>{rows}</>;
-}, (prev, next) => {
-  if (
-    prev.width !== next.width
-    || prev.chatY !== next.chatY
-    || prev.chatRows !== next.chatRows
-    || prev.laneLeft !== next.laneLeft
-    || prev.top !== next.top
-    || prev.check !== next.check
-    || prev.selectionSpan !== next.selectionSpan
-    || prev.focusedTool !== next.focusedTool
-    || prev.ready !== next.ready
-    || prev.theme !== next.theme
-    || prev.showWelcome !== next.showWelcome
-    || prev.hasModal !== next.hasModal
-    || prev.overlayRect !== next.overlayRect
-    || prev.onAction !== next.onAction
-    || prev.onModel !== next.onModel
-  ) return false;
-  if (next.showWelcome) {
-    return prev.project === next.project
-      && prev.recent === next.recent
-      && prev.onSelect === next.onSelect
-      && prev.onWorktree === next.onWorktree
-      && prev.onResume === next.onResume
-      && prev.onChangelog === next.onChangelog
-      && prev.onQuit === next.onQuit;
-  }
-  if (prev.content === next.content && (!next.check || prev.items === next.items)) return true;
-  for (let slot = 0; slot < next.chatRows; slot++) {
-    const idx = next.top + slot;
-    const row = next.content[idx];
-    if (prev.content[idx] !== row) return false;
-    if (next.check && row && row.anchor !== undefined && prev.items[row.anchor]?.id !== next.items[row.anchor]?.id) {
-      return false;
-    }
-  }
-  return true;
-});
-
-function diffChoices(lines: string[]): Choice[] {
-  const classify = createDiffClassifier();
-  return lines.map(line => {
-    const kind = classify(line);
-    return {
-      label: cleanText(line),
-      tone: kind === 'add' ? 'success' : kind === 'remove' ? 'error' : /^(?:@@|diff --|index )/.test(line) ? 'muted' : 'text',
-      bg: kind === 'add' ? 'diffAddBg' : kind === 'remove' ? 'diffDelBg' : undefined,
-    };
-  });
-}
-
-export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string) {
-  const usage = ctxGauge && (mode !== 'minimal' && width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
-  const room = width - 8 - (usage ? widthOf(usage) + 3 : 0);
-  const details = mode === 'detailed' ? [
-    stats ?? (git?.dirty ? [git.staged && '已暂存 ' + git.staged, git.modified && '修改 ' + git.modified, git.untracked && '新增 ' + git.untracked].filter(Boolean).join(' ') : ''),
-    cost != null && Number.isFinite(cost) ? '$' + cost.toFixed(2) : '',
-  ].filter(Boolean) : [];
-  while (details.length && widthOf(details.join(' · ')) + 20 > room) details.shift();
-  const extra = details.join(' · ');
-  return {usage, extra, workspaceWidth: room - (extra ? widthOf(extra) + 2 : 0)};
-}
-
-const StatusBar = memo(function StatusBar({
-  width, hidden, find, findRow, matchCount, matchIndex,
-  toast, statusIsLiveActivity, activity, startedAt, streamChars, showRate, animating,
-  statusText, idleHints, statusTone, subagentBadge, queueBadge, showLatest, scrollPercent, showStop,
-  onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
-}: {
-  width: number; hidden: boolean;
-  find: boolean; findRow?: string; matchCount: number; matchIndex: number;
-  toast?: Feedback;
-  statusIsLiveActivity: boolean; activity: string; startedAt?: number; streamChars?: number; showRate?: boolean; animating: boolean;
-  statusText: string; idleHints?: readonly string[]; statusTone: string;
-  subagentBadge: string; queueBadge: string; showLatest: boolean; scrollPercent?: number; showStop: boolean;
-  theme: typeof color;
-  onCloseFind: () => void;
-  onInsertQuote: (text: string) => void;
-  onSubagents: () => void;
-  onQueue: () => void;
-  onLatest: () => void;
-  onStop: () => void;
-}) {
-  if (hidden) return <Row width={width} padding={2}/>;
-  if (find) {
-    return <Row width={width} padding={2}>
-      <Between left={<Text color={color.text}>⌕ {findRow || '查找会话内容'}</Text>}
-        right={<Box><Text color={color.muted}>{matchCount ? (matchIndex % matchCount + 1) + '/' + matchCount : '0/0'}</Text>
-          <Action label="×" ariaLabel="关闭查找" onPress={onCloseFind}/></Box>}/>
-    </Row>;
-  }
-  const stop = width < 42 ? 'Esc' : 'Esc 停止';
-  const reserve = (showStop ? widthOf(stop) + 1 : 0) + 16;
-  if (widthOf(subagentBadge + queueBadge) + reserve + 2 > width) subagentBadge = '';
-  const remaining = width - reserve - widthOf(subagentBadge + queueBadge) - 2;
-  const latestLabel = !showLatest || remaining < 2 ? '' : remaining < 7 ? '↓'
-    : scrollPercent !== undefined && remaining >= 12 ? `${scrollPercent}% ↓ 最新` : '↓ 最新';
-  const rightStatusWidth = (subagentBadge ? widthOf(subagentBadge) + 1 : 0)
-    + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (latestLabel ? widthOf(latestLabel) + 1 : 0) + (showStop ? widthOf(stop) + 1 : 0);
-  const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
-  const label = statusText || idleHints?.find(hint => widthOf(hint) <= statusWidth) || '';
-  return <Row width={width} padding={2}>
-    <Between
-      left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
-        : statusIsLiveActivity
-        ? <ActivityLine text={activity} width={statusWidth} theme={theme} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
-        : <Cut text={label} width={statusWidth} tone={statusTone}/>}
-      right={<Box columnGap={1}>
-        {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel="打开子代理面板"/>}
-        {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue}/>}
-        {latestLabel && <Action label={latestLabel} padding={0} onPress={onLatest} tone={color.accent} ariaLabel="滚动到底部"/>}
-        {showStop && <Action label={stop} ariaLabel="停止生成" padding={0} onPress={onStop} tone={color.secondary}/>}
-      </Box>}/>
-  </Row>;
-});
-
-const FooterBar = memo(function FooterBar({
-  width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace, mode, cost,
-  onToggleSidebar, onBranch, onProject, onContext, onActions,
-}: {
-  width: number; sidebarOpen: boolean; cwd: string; mode: UiSettings['statusLine']; cost?: number;
-  branch?: Snapshot['branch']; git?: Snapshot['git'];
-  ctxGauge?: ReturnType<typeof contextGauge>;
-  hasWorkspace: boolean;
-  theme: typeof color;
-  onToggleSidebar: () => void;
-  onBranch: () => void;
-  onProject: () => void;
-  onContext: () => void;
-  onActions: () => void;
-}) {
-  const [stats, setStats] = useState<{cwd: string; value?: string}>();
-  useEffect(() => {
-    if (mode !== 'detailed' || !git?.dirty) {
-      setStats(undefined);
-      return;
-    }
-    let current = true;
-    void gitLineStats(cwd).then(value => { if (current) setStats({cwd, value}); });
-    return () => { current = false; };
-  }, [cwd, git, mode]);
-  const {usage, extra, workspaceWidth} = footerMetrics(width, ctxGauge, mode, git, cost, git?.dirty && stats?.cwd === cwd ? stats.value : undefined);
-  const sidebarIcon = sidebarOpen ? '«' : '»';
-  return <Row width={width}>
-    <Between
-      left={<Box>
-        <Action label={sidebarIcon + '  '} padding={0} ariaLabel={sidebarOpen ? '收起会话' : '打开会话'}
-          onPress={onToggleSidebar} tone={color.secondary}/>
-        <WorkspaceLabel width={workspaceWidth} cwd={mode === 'default' ? cwd : basename(cwd) || '/'}
-          branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
-      </Box>}
-      right={<Box columnGap={1}>
-        {extra && <Text color={color.muted}>{extra}</Text>}
-        {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
-          tone={ctxGauge.tone} onPress={onContext}/>}
-        <Action label="  ···" padding={0} ariaLabel="会话操作与快捷键" onPress={onActions} tone={color.muted}/>
-      </Box>}/>
-  </Row>;
-});
-
-export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
+export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   chat: Chat;
   terminal: TerminalInput;
-  peerServer?: PeerServer;
+  listener: PeerListener;
   onBindPeerNotice?: (fn: (note: string) => void) => void;
   onRedraw?: () => void;
 }) {
+  const [{server: peerServer, status: listenStatus, policy}, setListener] = useState(listener.snapshot);
+  const peerIntro = useRef(!listener.override && (listener.initial.firstRun || listener.initial.invalid));
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
   const {columns, rows: height} = useWindowSize();
   const {exit} = useApp();
@@ -537,6 +280,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     : 0;
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
+  const peerName = () => peerServer?.getInfo().name ?? oneLine(chat.options.env?.PI_CHAT_PEER_NAME || project);
+  const noListener = listenStatus === 'failed' ? tr('窗口监听启动失败，请检查 Pi 配置目录权限和路径长度', 'Listener failed. Check the path length and Pi directory permissions') : tr('已关闭本窗口监听', 'Incoming tasks off');
   const namedSession = oneLine(state.state?.sessionName ?? '');
   const sessionTitle = useMemo(() => namedSession || titleOf(firstQuestion ? [firstQuestion] : []), [namedSession, firstQuestion]);
   const sessions = useMemo(() => {
@@ -650,7 +395,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     scratchKey,
     value,
     currentValue,
-    onSaveError: () => showFeedback('无法保存草稿', 'warning'),
+    onSaveError: () => showFeedback(tr('无法保存草稿', 'Draft save failed'), 'warning'),
   });
 
   useEffect(() => {
@@ -689,7 +434,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     setSelection(0);
     if (uiSettings.notifications && lastNotifiedDialogRef.current !== extension.id) {
       lastNotifiedDialogRef.current = extension.id;
-      notifyTerminal('Pi Chat · 需要确认', oneLine(extension.title) || '扩展请求确认');
+      notifyTerminal(tr('Pi Chat · 需要确认', 'Pi Chat · Confirmation required'), oneLine(extension.title) || tr('扩展请求确认', 'Extension requests confirmation'));
     }
   }, [extension?.id, uiSettings.notifications]);
 
@@ -719,7 +464,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (prev === 'working' && state.phase === 'ready') {
       const elapsed = started !== undefined ? Date.now() - started : 0;
       if (uiSettings.notifications && (elapsed >= 10_000 || latestTurnHasMultiSubagent)) {
-        notifyTerminal('Pi Chat · ' + project, latestTurnHasMultiSubagent ? '子代理任务已完成' : '长任务已完成');
+        notifyTerminal('Pi Chat · ' + project, latestTurnHasMultiSubagent ? tr('子代理任务已完成', 'Agent task complete') : tr('长任务已完成', 'Task complete'));
       }
       prevTurnStartedRef.current = undefined;
       if (pendingPlanReviewRef.current) {
@@ -743,7 +488,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (lastNotifiedSupervisorRef.current === latestUnresolvedSupervisor.requestId) return;
     lastNotifiedSupervisorRef.current = latestUnresolvedSupervisor.requestId;
     notifyTerminal(
-      'Pi Chat · 子代理请求决策',
+      tr('Pi Chat · 子代理请求决策', 'Pi Chat · Decision required'),
       `${latestUnresolvedSupervisor.agent}：${oneLine(latestUnresolvedSupervisor.message)}`,
     );
   }, [latestUnresolvedSupervisor?.requestId, uiSettings.notifications]);
@@ -762,7 +507,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       dynamic.push({
         command: name,
         fromPi: true,
-        description: oneLine(cmd.description || 'Pi 命令'),
+        description: oneLine(cmd.description || tr('Pi 命令', 'Pi command')),
         badge: SOURCE_BADGES[cmd.source] ?? cmd.source,
       });
     }
@@ -867,7 +612,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       .filter(session => kind === 'archive' ? session.archived : !session.archived)
       .map(session => {
         const meta = [
-          session.messages ? `${session.messages} 条` : '',
+          session.messages ? tr(`${session.messages} 条`, `${session.messages} msgs`) : '',
           relativeTime(session.modified),
         ].filter(Boolean).join(' · ');
         const matched = historyHits?.filter === filter && historyHits.kind === kind && historyHits.ids.has(session.id);
@@ -881,8 +626,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
               void changeArchive(session.id, false);
               return;
             }
-            if (session.id === sessionId) showFeedback('已在当前会话');
-            else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+            if (session.id === sessionId) showFeedback(tr('已在当前会话', 'Already active'));
+            else if (session.path && guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(session.path);
             setFocus('draft');
           },
         };
@@ -899,23 +644,23 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     ];
     return ordered.map(session => {
       const isCurrent = session.id === sessionId;
-      const group = isCurrent ? '当前会话' : session.pinned ? '已置顶' : '最近会话';
+      const group = isCurrent ? tr('当前会话', 'Current session') : session.pinned ? tr('已置顶', 'Pinned') : tr('最近会话', 'Recent sessions');
       const meta = [
-        session.messages ? `${session.messages} 条消息` : '',
+        session.messages ? tr(`${session.messages} 条消息`, `${session.messages} messages`) : '',
         relativeTime(session.modified),
-        session.pinned ? '已置顶' : '',
+        session.pinned ? tr('已置顶', 'Pinned') : '',
       ].filter(Boolean).join(' · ');
       const matched = historyHits?.filter === filter && historyHits.kind === 'dashboard' && historyHits.ids.has(session.id);
-      const previewText = session.preview ? oneLine(session.preview) : '(暂无对话预览)';
+      const previewText = session.preview ? oneLine(session.preview) : tr('(暂无对话预览)', '(no preview)');
       const previewLines = [
         session.title,
-        meta || '工作区会话',
+        meta || tr('工作区会话', 'Workspace sessions'),
         '',
-        '最近内容',
+        tr('最近内容', 'Recent'),
         previewText,
-        ...(session.parent ? ['', '分叉自：' + basename(session.parent)] : []),
+        ...(session.parent ? ['', tr('分叉自：', 'Forked from ') + basename(session.parent)] : []),
         '',
-        isCurrent ? '当前正在查看此会话' : '按 Enter 切换到此会话',
+        isCurrent ? tr('当前正在查看此会话', 'Already viewing this session') : tr('按 Enter 切换到此会话', 'Enter to switch'),
       ];
       return {
         group,
@@ -925,113 +670,18 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         active: isCurrent,
         preview: previewLines,
         action: () => {
-          if (isCurrent) showFeedback('已在当前会话');
-          else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+          if (isCurrent) showFeedback(tr('已在当前会话', 'Already active'));
+          else if (session.path && guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(session.path);
           setFocus('draft');
         },
       };
     });
   }, [menu?.kind, sessions, sessionId, historyHits, filter]);
 
-  const settingsChoices = useMemo<Choice[]>(() => {
-    if (menu?.kind !== 'settings') return [];
-    const s = state.state;
-    const autoCompaction = Boolean(s?.autoCompactionEnabled);
-    const steering = s?.steeringMode ?? 'all';
-    const followUp = s?.followUpMode ?? 'all';
-    return [
-      {
-        group: 'Pi 运行设置',
-        label: '自动压缩上下文',
-        detail: autoCompaction ? '开启' : '关闭',
-        active: autoCompaction,
-        keepOpen: true,
-        action: () => { if (guardReady('修改设置')) void chat.setAutoCompaction(!autoCompaction); },
-      },
-      {
-        group: 'Pi 运行设置',
-        label: '引导消息模式',
-        detail: steering === 'all' ? '全部' : '逐条',
-        keepOpen: true,
-        action: () => { if (guardReady('修改设置')) void chat.setSteeringMode(steering === 'all' ? 'one-at-a-time' : 'all'); },
-      },
-      {
-        group: 'Pi 运行设置',
-        label: '跟进队列模式',
-        detail: followUp === 'all' ? '全部' : '逐条',
-        keepOpen: true,
-        action: () => { if (guardReady('修改设置')) void chat.setFollowUpMode(followUp === 'all' ? 'one-at-a-time' : 'all'); },
-      },
-      {
-        group: 'Pi 运行设置',
-        label: '失败自动重试',
-        detail: uiSettings.autoRetry ? '开启' : '关闭',
-        active: uiSettings.autoRetry,
-        keepOpen: true,
-        action: () => {
-          if (!guardReady('修改设置')) return;
-          const next = !uiSettings.autoRetry;
-          updateUiSettings({autoRetry: next});
-          void chat.setAutoRetry(next);
-          showFeedback(next ? '已开启失败自动重试' : '已关闭失败自动重试');
-        },
-      },
-      {
-        group: '界面与通知偏好（本地持久化）',
-        label: '底部状态栏',
-        detail: {minimal: '极简', default: '默认', detailed: '详细'}[uiSettings.statusLine],
-        keepOpen: true,
-        action: () => updateUiSettings({statusLine: uiSettings.statusLine === 'default' ? 'detailed' : uiSettings.statusLine === 'detailed' ? 'minimal' : 'default'}),
-      },
-      {
-        group: '界面与通知偏好（本地持久化）',
-        label: '界面主题色板',
-        detail: THEME_PRESETS.find(t => t.id === uiSettings.theme)?.label ?? uiSettings.theme,
-        keepOpen: true,
-        action: () => {
-          const curIdx = THEME_PRESETS.findIndex(t => t.id === uiSettings.theme);
-          const nextPreset = THEME_PRESETS[(curIdx + 1) % THEME_PRESETS.length]!;
-          selectThemePreset(nextPreset.id);
-        },
-      },
-      {
-        group: '界面与通知偏好（本地持久化）',
-        label: '长任务完成与确认桌面通知',
-        detail: uiSettings.notifications ? '开启' : '关闭',
-        active: uiSettings.notifications,
-        keepOpen: true,
-        action: () => {
-          const next = !uiSettings.notifications;
-          updateUiSettings({notifications: next});
-          showFeedback(next ? '已开启桌面通知' : '已关闭桌面通知');
-        },
-      },
-      {
-        group: '界面与通知偏好（本地持久化）',
-        label: '多子代理启动时自动展开面板',
-        detail: uiSettings.autoOpenSubagents ? '开启' : '关闭',
-        active: uiSettings.autoOpenSubagents,
-        keepOpen: true,
-        action: () => {
-          const next = !uiSettings.autoOpenSubagents;
-          updateUiSettings({autoOpenSubagents: next});
-          showFeedback(next ? '已开启自动展开子代理面板' : '已关闭自动展开子代理面板');
-        },
-      },
-      {
-        group: '界面与通知偏好（本地持久化）',
-        label: '有任务或草稿时确认退出',
-        detail: uiSettings.confirmQuitBusy ? '开启' : '关闭',
-        active: uiSettings.confirmQuitBusy,
-        keepOpen: true,
-        action: () => {
-          const next = !uiSettings.confirmQuitBusy;
-          updateUiSettings({confirmQuitBusy: next});
-          showFeedback(next ? '已开启安全退出确认' : '已关闭安全退出确认');
-        },
-      },
-    ];
-  }, [menu?.kind, state.state, uiSettings, updateUiSettings]);
+  const peerLabel = listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : policyLabels[policy];
+  const settingsChoices = useMemo(() => menu?.kind === 'settings'
+    ? settingsMenu(chat, uiSettings, {peerLabel, openPeerSettings: () => openPeerSettings(false), guardReady, updateUiSettings, selectThemePreset, showFeedback})
+    : [], [menu?.kind, chat, state.state, uiSettings, updateUiSettings, peerLabel, peerServer]);
 
   const searchLabel = menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = menu?.kind === 'sessions' || menu?.kind === 'archive' ? sessionChoices
@@ -1077,7 +727,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const panel = useMemo<ChoicePanel | undefined>(() => {
     if (extension) {
       return {
-        title: oneLine(extension.title) || 'Pi 扩展',
+        title: oneLine(extension.title) || tr('Pi 扩展', 'Pi extension'),
         description: extension.method === 'confirm' ? oneLine(extension.message) : undefined,
         options: extensionOptions,
         field: extension.method === 'input' || extension.method === 'editor' ? field : undefined,
@@ -1088,16 +738,16 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (!menu) return undefined;
     const quickPicker = menu.kind === 'models' || menu.kind === 'levels' || menu.kind === 'branches';
     const groupLabels: Partial<Record<MenuKind, string>> = {
-      archive: '已归档 · 选择会话以恢复',
-      branches: '本地分支',
-      sessions: '会话历史',
-      fork: '选择分叉点',
-      rewind: '选择要回退的检查点',
-      tree: '分支树 · 回车分叉切换',
+      archive: tr('已归档 · 选择会话以恢复', 'Archived · Select to restore'),
+      branches: tr('本地分支', 'Local branches'),
+      sessions: tr('会话历史', 'Sessions'),
+      fork: tr('选择分叉点', 'Choose fork point'),
+      rewind: tr('选择要回退的检查点', 'Choose checkpoint'),
+      tree: tr('分支树 · 回车分叉切换', 'Session tree · Enter to branch'),
     };
     const subMetrics: [string, string][] = contextSubUsage && contextSubUsage.agents > 0
       ? [
-        ['Subagents', `${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`],
+        ['Subagents', tr(`${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`, `${contextSubUsage.agents} agents · ${contextSubUsage.turns} turns`)],
         ...(contextSubUsage.input || contextSubUsage.output
           ? [['Subagent tokens', `↑${shortTokens(contextSubUsage.input)} / ↓${shortTokens(contextSubUsage.output)}`] as [string, string]]
           : []),
@@ -1105,7 +755,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       ]
       : [];
     return {
-      title: menu.turnReview ? '本轮变更' : MENU_NAMES[menu.kind],
+      title: menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind],
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
       metrics: menu.kind === 'context' && state.stats ? [
@@ -1115,13 +765,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
         ...subMetrics,
       ] : undefined,
-      field: menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
+      field: menu.kind === 'peerName' || menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
       options: fileSearchOptions ?? filtered,
       description: menu.kind === 'help' ? helpDescription : menu.kind === 'context' && ctxGauge ? undefined : menu.description,
       search: searchLabel ? query : undefined,
-      placeholder: menu.kind === 'worktreeAdd' ? '输入新分支 / Worktree 名称（如 feat-ui）'
-        : menu.kind === 'peerMessage' ? '输入要发送给伙伴的任务指令（回车投递）'
+      placeholder: menu.kind === 'worktreeAdd' ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
+        : menu.kind === 'peerMessage' ? tr('输入要发送给伙伴的任务指令（回车投递）', 'Type a task and press Enter')
         : searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent' || menu.kind === 'inspect',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
@@ -1185,7 +835,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function copyText(text: string, onSuccess: () => void) {
     copyToClipboard(text, error => {
-      if (error) showFeedback('复制失败 · ' + errorText(error), 'warning');
+      if (error) showFeedback(tr('复制失败 · ', 'Copy failed · ') + errorText(error), 'warning');
       else onSuccess();
     });
   }
@@ -1197,8 +847,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       return true;
     }
     showFeedback(phase === 'working' || phase === 'stopping'
-      ? '这轮结束后可以' + action
-      : phase === 'offline' ? 'Pi 已断开 · Ctrl+Q 退出' : '请稍候 · Pi 正在准备');
+      ? tr('这轮结束后可以', 'After this turn you can ') + action
+      : phase === 'offline' ? tr('Pi 已断开 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+Q to quit') : tr('请稍候 · Pi 正在准备', 'Pi is starting…'));
     return false;
   }
 
@@ -1206,7 +856,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     try {
       await chat.setArchived(id, archived);
     } catch (error) {
-      showFeedback('无法更新归档 · ' + errorText(error), 'warning');
+      showFeedback(tr('无法更新归档 · ', 'Archive update failed · ') + errorText(error), 'warning');
     }
   }
 
@@ -1216,21 +866,63 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     setQuery(draft());
   }
 
+  function openPeerSettings(intro: boolean) {
+    const save = (next: PeerPolicy) => {
+      void listener.save(next).then(({saved, state}) => {
+        setListener(state);
+        if (!saved) {
+          showFeedback(next === 'off' && state.status === 'disabled'
+            ? tr('本窗口已关闭监听，但无法保存设置', 'Listener off for this window. Save failed.')
+            : tr('无法保存，请检查 Pi 配置目录权限', 'Could not save. Check Pi directory permissions'), 'warning');
+          return;
+        }
+        if (state.status === 'failed') return showFeedback(tr('设置已保存，监听启动失败', 'Saved, but listener failed to start'), 'warning');
+        const label = policyLabels[next];
+        showFeedback(listener.override && next !== state.policy
+          ? tr(`默认已设为${label}，本窗口仍使用启动参数`, `Saved: ${label}. CLI override still active`)
+          : tr(`已保存 · ${label}`, `Saved · ${label}`), 'success');
+      });
+    };
+    const preference = listener.preference();
+    showPeerMenu({
+      intro, savedPolicy: preference.policy, invalid: preference.invalid, override: listener.override,
+      failure: listenStatus === 'failed' ? noListener : undefined, name: peerServer?.getInfo().name,
+      peerLabel, showOptions, save,
+      rename: () => {
+        setField(draft(peerName()));
+        showOptions('peerName', [], tr('仅修改本窗口，其他窗口默认使用项目目录名', 'This window only. New windows use their project folder name.'));
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (!peerIntro.current || !ready || extension || menu || small) return;
+    peerIntro.current = false;
+    openPeerSettings(true);
+  }, [ready, extension, menu, small]);
+
+  function renamePeer(name: string) {
+    if (!peerServer) return showFeedback(noListener);
+    const updated = peerServer.setName(name);
+    if (chat.options.env) chat.options.env.PI_CHAT_PEER_NAME = updated.name;
+    showFeedback(tr(`已将本窗口角色名设为 @${updated.name}`, `Renamed to @${updated.name}`), 'success');
+  }
+
   async function pickAttachment(source: 'disk' | 'clipboard') {
     const currentSession = chat.snapshot().state?.sessionId;
-    if (!currentSession) return showFeedback('Pi 尚未就绪，请连接后再添加附件', 'input');
-    if (picking.current) return showFeedback('正在添加附件…', 'input');
+    if (!currentSession) return showFeedback(tr('Pi 尚未就绪，请连接后再添加附件', 'Wait for Pi before adding files'), 'input');
+    if (picking.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
     picking.current = true;
     try {
-      const added = await macAttachments(source);
+      const added = await pickNativeAttachments(source);
       if (!added.length) return;
       if (chat.snapshot().state?.sessionId !== currentSession) {
-        showFeedback('会话已切换，请重新添加附件', 'input');
+        showFeedback(tr('会话已切换，请重新添加附件', 'Session changed. Attach again'), 'input');
         return;
       }
       const current = attachmentsRef.current.get(currentSession) ?? [];
       if ([...current, ...added].reduce((n, f) => n + f.size, 0) > maxBytes) {
-        throw new Error('附件合计不能超过 16 MiB');
+        throw new Error(tr('附件合计不能超过 16 MiB', 'Attachments exceed 16 MiB'));
       }
       setAttachments(old => {
         const latest = old.get(currentSession) ?? [];
@@ -1248,15 +940,17 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function manageAttachments() {
     clearFeedback();
+    if (!attachmentTools.disk && !attachmentTools.clipboard && !files.length) return pickReference();
     const targetSession = sessionId;
     showOptions('attachments', [
-      {label: '从磁盘选择文件', action: () => void pickAttachment('disk')},
-      {label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
-      ...files.filter(f => 'image' in f).map(file => ({
-        label: file.name, detail: '预览', action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
+      attachmentTools.disk ? {label: tr('从磁盘选择文件', 'Choose file'), action: () => void pickAttachment('disk')}
+        : {label: tr('引用项目路径', 'Reference path'), action: () => pickReference()},
+      ...(attachmentTools.clipboard ? [{label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')}] : []),
+      ...files.filter(f => attachmentTools.preview && 'image' in f).map(file => ({
+        label: file.name, detail: tr('预览', 'Preview'), action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
       })),
       ...files.map(file => ({
-        label: file.name, detail: '移除', action: () => {
+        label: file.name, detail: tr('移除', 'Remove'), action: () => {
           if (!targetSession) return;
           setAttachments(old => {
             const remaining = (old.get(targetSession) ?? []).filter(f => f !== file);
@@ -1291,8 +985,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         action: () => entry.directory ? pickReference(entry.path) : addReference(entry.path),
       }));
       if (relative) options.unshift(
-        {label: '‹ 上一级', action: () => pickReference(dirname(relative) === '.' ? '' : dirname(relative))},
-        {label: '引用此目录', action: () => addReference(relative + '/')},
+        {label: tr('‹ 上一级', '‹ Up'), action: () => pickReference(dirname(relative) === '.' ? '' : dirname(relative))},
+        {label: tr('引用此目录', 'Reference directory'), action: () => addReference(relative + '/')},
       );
       setMenu({id, kind: 'files', folder: relative, options, description: relative || project});
     }).catch(error => menuError(error, id, 'files'));
@@ -1304,56 +998,58 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       const queue = state.queue;
       const labels = [...(queue?.steering ?? []), ...(queue?.followUp ?? [])].map(userText);
       return showOptions(kind, [
-        {label: '保留队列', action: () => {}},
-        {label: '撤回全部文字到草稿', action: () => void chat.clearQueue(true)},
-        {label: '取消全部待发消息', action: () => void chat.clearQueue(false)},
+        {label: tr('保留队列', 'Keep queue'), action: () => {}},
+        {label: tr('撤回全部文字到草稿', 'Restore text to draft'), action: () => void chat.clearQueue(true)},
+        {label: tr('取消全部待发消息', 'Clear queue'), action: () => void chat.clearQueue(false)},
         ...labels.map((text, i) => ({
-          label: oneLine(text) || '[图片]', detail: i < (queue?.steering.length ?? 0) ? '引导' : '跟进',
+          label: oneLine(text) || '[图片]', detail: i < (queue?.steering.length ?? 0) ? tr('引导', 'Steer') : tr('跟进', 'Follow-up'),
           action: () => insertQuote(text),
         })),
-      ], '操作影响全部待发消息。撤回会恢复文字和文本附件，图片需要重新添加。');
+      ], tr('操作影响全部待发消息。撤回会恢复文字和文本附件，图片需要重新添加。', 'Applies to all queued messages. Restore text and documents, then attach images again.'));
     }
     if (kind === 'actions') {
       const options: Choice[] = [
-        {label: '新建会话', detail: 'Ctrl+N', action: newSession},
-        {label: '搜索会话', detail: 'Ctrl+R', action: () => openMenu('sessions')},
-        {label: '重命名', action: () => openMenu('rename')},
-        {label: '分叉会话', action: () => openMenu('fork')},
+        {label: tr('新建会话', 'New session'), detail: 'Ctrl+N', action: newSession},
+        {label: tr('搜索会话', 'Search sessions'), detail: 'Ctrl+R', action: () => openMenu('sessions')},
+        {label: tr('重命名', 'Rename'), action: () => openMenu('rename')},
+        {label: tr('分叉会话', 'Fork session'), action: () => openMenu('fork')},
       ];
       if (activeSession && state.sessions.some(s => s.id === activeSession.id)) {
-        if (!activeSession.archived) options.push({label: activeSession.pinned ? '取消置顶' : '置顶当前会话',
+        if (!activeSession.archived) options.push({label: activeSession.pinned ? tr('取消置顶', 'Unpin') : tr('置顶当前会话', 'Pin session'),
           action: () => void Promise.resolve(chat.setPinned(activeSession, !activeSession.pinned))
             .catch(error => showFeedback(errorText(error), 'warning'))});
         const related = sessions.filter(s => s.path && (s.path === activeSession.parent || s.parent === activeSession.path));
-        if (related.length) options.push({label: '关联会话', detail: String(related.length),
+        if (related.length) options.push({label: tr('关联会话', 'Related sessions'), detail: String(related.length),
           action: () => showOptions('related', related.map(s => ({
-            label: s.title, detail: s.path === activeSession.parent ? '原会话' : '分叉',
-            action: () => { if (guardReady('切换会话')) void chat.switchSession(s.path); },
+            label: s.title, detail: s.path === activeSession.parent ? tr('原会话', 'Parent session') : tr('分叉', 'Fork'),
+            action: () => { if (guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(s.path); },
           })))});
-        options.push({label: activeSession.archived ? '取消归档' : '归档当前会话',
+        options.push({label: activeSession.archived ? tr('取消归档', 'Restore') : tr('归档当前会话', 'Archive session'),
           action: () => void changeArchive(activeSession.id, !activeSession.archived)});
       }
-      options.push({label: '已归档', action: () => openMenu('archive')});
-      for (const option of options) option.group = '会话';
-      if (workspace) options.push({group: '工作区', label: '切换 Rex 工作区', detail: '⌘K', action: pickWorkspace});
-      if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost).workspaceWidth < 14) options.push({group: '工作区', label: '切换分支', action: () => openMenu('branches')});
-      options.push({group: '工作区', label: files.length ? '管理文件' : '添加文件', detail: 'Ctrl+G', action: manageAttachments},
-        {group: '工作区', label: '粘贴图片', detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')},
-        {group: '多 Agent 编排', label: '多 Agent 协作中心', detail: '使用与介绍', action: () => openMenu('collab')},
-        {group: '多 Agent 编排', label: '在线 Pi Chat 伙伴', detail: '@' + (peerServer?.getInfo().name ?? project), action: () => openMenu('peers')},
-        {group: '多 Agent 编排', label: '直连 Codex CLI', detail: '/codex', action: () => { setValue(draft('/codex ')); setFocus('draft'); }},
-        {group: '多 Agent 编排', label: '直连 Claude CLI', detail: '/claude', action: () => { setValue(draft('/claude ')); setFocus('draft'); }},
-        {group: '多 Agent 编排', label: '上下文任务交接', detail: '/peer-to-peer', action: () => executeCommand('/peer-to-peer')},
-        {group: '工具', label: '命令面板', detail: 'Ctrl+K', action: () => openMenu('commands')},
-        {group: '工具', label: '快捷键', detail: 'F1', action: () => openMenu('help')});
+      options.push({label: tr('已归档', 'Archived'), action: () => openMenu('archive')});
+      for (const option of options) option.group = tr('会话', 'Session');
+      if (workspace) options.push({group: tr('工作区', 'Workspace'), label: tr('切换 Rex 工作区', 'Switch Rex workspace'), detail: '⌘K', action: pickWorkspace});
+      if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost).workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
+      const fileAction = attachmentTools.disk || attachmentTools.clipboard ? tr('添加文件', 'Add file') : tr('引用项目路径', 'Reference path');
+      options.push({group: tr('工作区', 'Workspace'), label: files.length ? tr('管理文件', 'Manage files') : fileAction, detail: 'Ctrl+G', action: manageAttachments});
+      if (attachmentTools.clipboard) options.push({group: tr('工作区', 'Workspace'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')});
+      options.push(
+        {group: tr('多 Agent 编排', 'Agents'), label: tr('多 Agent 协作中心', 'Collaboration'), detail: tr('使用与介绍', 'Usage'), action: () => openMenu('collab')},
+        {group: tr('多 Agent 编排', 'Agents'), label: tr('在线 Pi Chat 伙伴', 'Online peers'), detail: '@' + peerName(), action: () => openMenu('peers')},
+        {group: tr('多 Agent 编排', 'Agents'), label: tr('直连 Codex CLI', 'Run Codex'), detail: '/codex', action: () => { setValue(draft('/codex ')); setFocus('draft'); }},
+        {group: tr('多 Agent 编排', 'Agents'), label: tr('直连 Claude CLI', 'Run Claude'), detail: '/claude', action: () => { setValue(draft('/claude ')); setFocus('draft'); }},
+        {group: tr('多 Agent 编排', 'Agents'), label: tr('上下文任务交接', 'Hand off context'), detail: '/peer-to-peer', action: () => executeCommand('/peer-to-peer')},
+        {group: tr('工具', 'Tools'), label: tr('命令面板', 'Commands'), detail: 'Ctrl+K', action: () => openMenu('commands')},
+        {group: tr('工具', 'Tools'), label: tr('快捷键', 'Shortcuts'), detail: 'F1', action: () => openMenu('help')});
       return showOptions(kind, options);
     }
     if (kind === 'collab') {
       const id = ++serial.current;
-      const selfName = peerServer?.getInfo().name ?? project;
+      const selfName = peerName();
       const makeChoices = (onlinePeers: readonly PeerInfo[]) => buildCollabChoices({
         selfName,
-        peerListening: Boolean(peerServer?.isListening()),
+        listenStatus,
         onlinePeers,
         hasWorkspace: Boolean(workspace),
         hasSubagentRuns: subagentRuns.length > 0,
@@ -1366,7 +1062,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           openHandoff: () => executeCommand('/peer-to-peer'),
           openAgents: () => {
             if (!subagentRuns.length) {
-              showFeedback('当前会话暂无子代理运行记录，可先用 /codex、/claude 或 @ 发起编排');
+              showFeedback(tr('当前会话暂无子代理运行记录，可先用 /codex、/claude 或 @ 发起编排', 'No agent runs yet. Start with /codex, /claude or @'));
               return;
             }
             setSubagentPanelOpen(true);
@@ -1379,7 +1075,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         id,
         kind,
         options: makeChoices(mentionPeers),
-        description: `当前窗口 @${selfName} · 选中左侧项目可查看用法并直接执行`,
+        description: tr(`当前窗口 @${selfName} · 选中左侧项目可查看用法并直接执行`, `@${selfName} · Select to inspect or run`),
       });
       setQuery(draft());
       setSelection(0);
@@ -1390,33 +1086,33 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           kind,
           options: makeChoices(onlinePeers),
           description: onlinePeers.length
-            ? `当前窗口 @${selfName} · 检测到 ${onlinePeers.length} 个在线伙伴 · 选中可查看说明并直接执行`
-            : `当前窗口 @${selfName} · 选中左侧项目可查看用法并直接执行`,
+            ? tr(`当前窗口 @${selfName} · 检测到 ${onlinePeers.length} 个在线伙伴 · 选中可查看说明并直接执行`, `@${selfName} · ${onlinePeers.length} online · Select to inspect or run`)
+            : tr(`当前窗口 @${selfName} · 选中左侧项目可查看用法并直接执行`, `@${selfName} · Select to inspect or run`),
         });
       }).catch(() => undefined);
       return;
     }
     if (kind === 'rename') {
-      if (!guardReady('重命名')) return;
+      if (!guardReady(tr('重命名', 'Rename'))) return;
       setField(draft(sessionTitle));
       return showOptions(kind, []);
     }
     if (kind === 'worktreeAdd') {
       setField(draft());
-      return showOptions(kind, [], '在仓库同级目录创建隔离 Git Worktree 并切出对应分支');
+      return showOptions(kind, [], tr('在仓库同级目录创建隔离 Git Worktree 并切出对应分支', 'Create a sibling worktree with a new branch'));
     }
     if (kind === 'peerMessage') {
       setField(draft());
       const target = peerTargetRef.current;
-      return showOptions(kind, [], target ? `直接通过本地 Socket 向 @${target.name} 投递任务指令` : '向伙伴发送指令');
+      return showOptions(kind, [], target ? tr(`直接通过本地 Socket 向 @${target.name} 投递任务指令`, `Send a local task to @${target.name}`) : tr('向伙伴发送指令', 'Send task'));
     }
     if (kind === 'settings') {
-      return showOptions(kind, [], 'Enter 切换 · 界面偏好自动保存');
+      return showOptions(kind, [], tr('Enter 切换 · 界面偏好自动保存', 'Enter to toggle · Saved automatically'));
     }
     if (kind === 'outline') {
       const entries = conversationOutline(items);
       if (!entries.length) {
-        showFeedback('当前会话暂无对话大纲');
+        showFeedback(tr('当前会话暂无对话大纲', 'No messages yet'));
         return;
       }
       const formatClock = (ts?: number) => {
@@ -1440,26 +1136,26 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const clock = formatClock(entry.timestamp);
         const badges = [
           clock,
-          entry.changedFiles.length ? `改${entry.changedFiles.length}文` : entry.toolCount ? `${entry.toolCount}工具` : '',
-          entry.hasError ? '报错' : '',
+          entry.changedFiles.length ? tr(`改${entry.changedFiles.length}文`, `${entry.changedFiles.length} files`) : entry.toolCount ? tr(`${entry.toolCount}工具`, `${entry.toolCount} tools`) : '',
+          entry.hasError ? tr('报错', 'Error') : '',
         ].filter(Boolean).join(' · ');
         const meta = [
           clock,
-          entry.toolCount ? `${entry.toolCount} 次工具调用` : '纯对话',
-          entry.changedFiles.length ? `修改 ${entry.changedFiles.length} 个文件` : '',
-          entry.hasError ? '含错误' : '',
+          entry.toolCount ? tr(`${entry.toolCount} 次工具调用`, `${entry.toolCount} calls`) : tr('纯对话', 'Chat'),
+          entry.changedFiles.length ? tr(`修改 ${entry.changedFiles.length} 个文件`, `${entry.changedFiles.length} files changed`) : '',
+          entry.hasError ? tr('含错误', 'Errors') : '',
         ].filter(Boolean).join(' · ');
-        const title = `#${entry.turnIndex + 1} ${oneLine(entry.text) || '(空消息)'}`;
+        const title = `#${entry.turnIndex + 1} ${oneLine(entry.text) || tr('(空消息)', '(empty)')}`;
         const preview: string[] = [
           title,
           meta,
           '',
-          '提问',
-          oneLine(entry.text).slice(0, 220) || '(空消息)',
-          ...(entry.changedFiles.length ? ['', '改动文件', entry.changedFiles.slice(0, 6).join(' · ')] : []),
-          ...(entry.replyPreview ? ['', '回复摘要', oneLine(entry.replyPreview).slice(0, 260)] : []),
+          tr('提问', 'Prompt'),
+          oneLine(entry.text).slice(0, 220) || tr('(空消息)', '(empty)'),
+          ...(entry.changedFiles.length ? ['', tr('改动文件', 'Changed files'), entry.changedFiles.slice(0, 6).join(' · ')] : []),
+          ...(entry.replyPreview ? ['', tr('回复摘要', 'Reply summary'), oneLine(entry.replyPreview).slice(0, 260)] : []),
           '',
-          '按 Enter 跳转到此轮位置',
+          tr('按 Enter 跳转到此轮位置', 'Enter to jump'),
         ];
         return {
           label: title,
@@ -1471,7 +1167,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             const rowIdx = content.findIndex(row => row.anchor === entry.anchor);
             if (rowIdx >= 0) {
               setOffset(normalizeOffset(clamp(rowIdx, 0, bottom), bottom));
-              showFeedback(`已定位到第 #${entry.turnIndex + 1} 轮`);
+              showFeedback(tr(`已定位到第 #${entry.turnIndex + 1} 轮`, `Jumped to turn ${entry.turnIndex + 1}`));
             } else {
               setOffset(undefined);
             }
@@ -1479,54 +1175,54 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           },
         };
       });
-      showOptions(kind, options, `共 ${entries.length} 轮对话 · 回车跳转，支持搜索提问、回复与改动文件`);
+      showOptions(kind, options, tr(`共 ${entries.length} 轮对话 · 回车跳转，支持搜索提问、回复与改动文件`, `${entries.length} turns · Search and press Enter`));
       setSelection(currentIdx);
       return;
     }
     if (kind === 'rewind') {
       const checkpoints = rewindCheckpoints(items);
       if (!checkpoints.length) {
-        showFeedback('当前会话暂无可回退的检查点');
+        showFeedback(tr('当前会话暂无可回退的检查点', 'No checkpoints'));
         return;
       }
       const options: Choice[] = [...checkpoints].reverse().map(cp => {
         const meta = [
           `#${cp.turnIndex + 1}`,
-          cp.changedFiles ? `改 ${cp.changedFiles} 文件` : '',
-          cp.toolCount ? `${cp.toolCount} 工具` : '',
+          cp.changedFiles ? tr(`改 ${cp.changedFiles} 文件`, `${cp.changedFiles} files`) : '',
+          cp.toolCount ? tr(`${cp.toolCount} 工具`, `${cp.toolCount} tools`) : '',
         ].filter(Boolean).join(' · ');
         return {
-          label: oneLine(cp.text) || '(空消息)',
+          label: oneLine(cp.text) || tr('(空消息)', '(empty)'),
           detail: meta,
-          action: () => { if (guardReady('回退检查点')) void chat.revisit(cp.turnIndex, false); },
+          action: () => { if (guardReady(tr('回退检查点', 'Rewind'))) void chat.revisit(cp.turnIndex, false); },
         };
       });
-      return showOptions(kind, options, '选择后将从该轮分叉并恢复提问到输入框，原会话保持不变');
+      return showOptions(kind, options, tr('选择后将从该轮分叉并恢复提问到输入框，原会话保持不变', 'Fork and restore the prompt without changing the original'));
     }
     if (kind === 'commands') {
       const settingsCmds = new Set(['/settings', '/inspect', '/context', '/notify', '/help', '/changelog']);
       const collabCmds = new Set(['/claude', '/codex', '/peers', '/peer', '/peer-to-peer', '/agents']);
       return showOptions(kind, allSlashItems.map(item => ({
         group: item.fromPi
-          ? 'Pi 扩展与技能'
+          ? tr('Pi 扩展与技能', 'Extensions and skills')
           : collabCmds.has(item.command)
-            ? '多 Agent 编排'
+            ? tr('多 Agent 编排', 'Agents')
             : settingsCmds.has(item.command)
-              ? '设置与诊断'
-              : '会话与工作流',
+              ? tr('设置与诊断', 'Settings and diagnostics')
+              : tr('会话与工作流', 'Sessions and workflows'),
         label: item.command,
         detail: item.description,
         action: () => runWithDraft(item, value),
       })));
     }
     if (kind === 'context') {
-      return showOptions(kind, [{label: '压缩上下文', action: () => {
-        if (guardReady('压缩上下文')) void chat.compact();
+      return showOptions(kind, [{label: tr('压缩上下文', 'Compact'), action: () => {
+        if (guardReady(tr('压缩上下文', 'Compact'))) void chat.compact();
       }}], contextDetails(state));
     }
     if ((kind === 'models' || kind === 'levels' || kind === 'branches' || kind === 'fork') && !guardReady(MENU_NAMES[kind])) return;
     if (kind === 'branches' && !state.branch) {
-      showFeedback('当前工作目录没有 Git 分支');
+      showFeedback(tr('当前工作目录没有 Git 分支', 'No Git branch'));
       return;
     }
     const id = ++serial.current;
@@ -1543,23 +1239,22 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (kind === 'peers') {
       void listPeers({excludeId: peerServer?.id, verifySocket: true}).then(peers => {
         if (serial.current !== id) return;
-        const selfInfo = peerServer?.getInfo();
-        const selfName = selfInfo?.name ?? project;
+        const selfName = peerName();
         const options: Choice[] = [
           ...peers.map<Choice>(peer => {
-            const phaseLabel = peer.phase === 'working' ? '运行中' : peer.phase === 'ready' ? '空闲' : peer.phase;
+            const phaseLabel = peer.phase === 'working' ? tr('运行中', 'Running') : peer.phase === 'ready' ? tr('空闲', 'Idle') : peer.phase;
             const preview = [
               `@${peer.name} (${peer.id})`,
-              `${phaseLabel} · ${peer.branch ?? '无分支'} · ${peer.model ?? '默认模型'}`,
+              `${phaseLabel} · ${peer.branch ?? tr('无分支', 'No branch')} · ${peer.model ?? tr('默认模型', 'Default model')}`,
               '',
-              '工作目录',
+              tr('工作目录', 'Directory'),
               peer.cwd,
-              ...(peer.title ? ['', '当前会话', peer.title] : []),
+              ...(peer.title ? ['', tr('当前会话', 'Current session'), peer.title] : []),
               '',
-              '按 Enter 选择协作操作（发任务 / Handoff / 查看回复 / AI 编排）',
+              tr('按 Enter 选择协作操作（发任务 / Handoff / 查看回复 / AI 编排）', 'Enter for peer actions'),
             ];
             return {
-              group: '在线伙伴',
+              group: tr('在线伙伴', 'Online peers'),
               label: `@${peer.name}`,
               detail: `${phaseLabel}${peer.branch ? ' · ' + peer.branch : ''}`,
               search: `${peer.name} ${peer.id} ${peer.cwd} ${peer.branch ?? ''} ${peer.title ?? ''}`,
@@ -1567,8 +1262,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
               action: () => {
                 showOptions('actions', [
                   {
-                    group: `与 @${peer.name} 协作`,
-                    label: '直接发送任务指令',
+                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
+                    label: tr('直接发送任务指令', 'Send task'),
                     detail: 'Socket',
                     action: () => {
                       peerTargetRef.current = peer;
@@ -1576,62 +1271,62 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
                     },
                   },
                   {
-                    group: `与 @${peer.name} 协作`,
-                    label: '交接当前上下文并立即执行 (Handoff)',
-                    detail: '自动运行',
+                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
+                    label: tr('交接当前上下文并请求执行', 'Hand off and request execution'),
+                    detail: tr('请求运行', 'Request run'),
                     action: () => {
                       const packet = buildHandoffPacket(items, state, chat.options.cwd, undefined, selfName);
                       void callPeer(peer.socketPath, {
                         type: 'handoff', summary: packet, from: selfName, autoSend: true,
                       }, 30_000).then(res => {
-                        if (res.ok) showFeedback(`已将上下文交接给 @${peer.name} 并开始执行`, 'success');
-                        else showFeedback(`交接失败 · ${res.error ?? '未知错误'}`, 'warning');
-                      }).catch(err => showFeedback('交接失败 · ' + errorText(err), 'warning'));
+                        if (res.ok) showFeedback(tr(`已将上下文交接给 @${peer.name} 并开始执行`, `Handed off to @${peer.name}`), 'success');
+                        else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
+                      }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
                     },
                   },
                   {
-                    group: `与 @${peer.name} 协作`,
-                    label: '交接当前上下文（预填到对方输入框）',
-                    detail: '待对方确认',
+                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
+                    label: tr('交接当前上下文（预填到对方输入框）', 'Prefill peer draft'),
+                    detail: tr('待对方确认', 'Pending approval'),
                     action: () => {
                       const packet = buildHandoffPacket(items, state, chat.options.cwd, undefined, selfName);
                       void callPeer(peer.socketPath, {
                         type: 'handoff', summary: packet, from: selfName, autoSend: false,
-                      }, 15_000).then(res => {
-                        if (res.ok) showFeedback(`已将交接摘要预填到 @${peer.name} 输入框`, 'success');
-                        else showFeedback(`交接失败 · ${res.error ?? '未知错误'}`, 'warning');
-                      }).catch(err => showFeedback('交接失败 · ' + errorText(err), 'warning'));
+                      }, 30_000).then(res => {
+                        if (res.ok) showFeedback(tr(`已将交接摘要预填到 @${peer.name} 输入框`, `Draft sent to @${peer.name}`), 'success');
+                        else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
+                      }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
                     },
                   },
                   {
-                    group: `与 @${peer.name} 协作`,
-                    label: '让本窗口 Pi 编排它执行任务',
+                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
+                    label: tr('让本窗口 Pi 编排它执行任务', 'Delegate via Pi'),
                     detail: 'orchestrate_agents',
                     action: () => {
-                      setValue(draft(`请用 orchestrate_agents 委派给 @${peer.name}：`));
+                      setValue(draft(tr(`请用 orchestrate_agents 委派给 @${peer.name}：`, `Use orchestrate_agents to delegate to @${peer.name}: `)));
                       setFocus('draft');
                     },
                   },
                   {
-                    group: `与 @${peer.name} 协作`,
-                    label: '查看 @' + peer.name + ' 最近一条回复',
+                    group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
+                    label: tr('查看 @', 'Read @') + peer.name + tr(' 最近一条回复', ' latest reply'),
                     action: () => {
-                      void callPeer(peer.socketPath, {type: 'status'}, 5000).then(res => {
+                      void callPeer(peer.socketPath, {type: 'status'}, 30000).then(res => {
                         if (!res.ok) {
-                          showFeedback('读取状态失败 · ' + (res.error ?? ''), 'warning');
+                          showFeedback(tr('读取状态失败 · ', 'Status failed · ') + (res.error ?? ''), 'warning');
                           return;
                         }
-                        const reply = res.lastReply?.trim() || '(该伙伴暂无回复内容)';
+                        const reply = res.lastReply?.trim() || tr('(该伙伴暂无回复内容)', '(no reply yet)');
                         setCodeOffset(0);
                         setSelection(0);
                         setMenu({
                           id: ++serial.current,
                           kind: 'code',
-                          description: `@${peer.name} 最近回复 · Esc 返回伙伴列表`,
+                          description: tr(`@${peer.name} 最近回复 · Esc 返回伙伴列表`, `@${peer.name} latest reply · Esc Back`),
                           back: () => openMenu('peers'),
                           options: reply.split('\n').map<Choice>(line => ({label: cleanText(line)})),
                         });
-                      }).catch(err => showFeedback('读取失败 · ' + errorText(err), 'warning'));
+                      }).catch(err => showFeedback(tr('读取失败 · ', 'Read failed · ') + errorText(err), 'warning'));
                     },
                   },
                 ], `@${peer.name} · ${peer.cwd}`);
@@ -1639,29 +1334,30 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             };
           }),
           ...(workspace ? [{
-            group: '操作',
-            label: '+ 在 Rex 右分屏打开新伙伴窗口',
+            group: tr('操作', 'Actions'),
+            label: tr('+ 在 Rex 右分屏打开新伙伴窗口', '+ Open peer in Rex split'),
             detail: '/split',
-            preview: ['在 Rex 右侧新建终端分屏', '可在新窗口运行 pi-chat --name coder，自动接入本地 Peer 总线'],
+            preview: [tr('在 Rex 右侧新建终端分屏', 'New terminal on the right'), tr('可在新窗口运行 pi-chat --name coder，自动接入本地 Peer 总线', 'Run pi-chat --name coder in the new pane')],
             action: openRexSplit,
           }] : []),
           {
-            group: '本窗口身份',
-            label: `当前窗口：@${selfName}`,
-            detail: peerServer?.isListening() ? '在线' : '未监听',
+            group: tr('本窗口身份', 'This window'),
+            label: tr(`当前窗口：@${selfName}`, `This window: @${selfName}`),
+            detail: peerServer?.isListening() ? tr('在线', 'Online') : listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : tr('已关闭监听', 'Listener disabled'),
             active: true,
             preview: [
-              `本窗口角色名：@${selfName}`,
+              tr(`本窗口角色名：@${selfName}`, `Window name: @${selfName}`),
               peerServer
-                ? (peerServer.isListening() ? `Peer ID: ${peerServer.id}` : `Peer Bus 未监听 (${peerServer.id})`)
-                : '未启用 Peer Bus',
+                ? (peerServer.isListening() ? `Peer ID: ${peerServer.id}` : tr(`Peer Bus 未监听 (${peerServer.id})`, `Not listening (${peerServer.id})`))
+                : noListener,
               '',
-              '用法提示',
-              '• /peer coder  修改本窗口角色名',
-              '• /peer-to-peer @伙伴 下一步目标  直接交接',
-              '• /claude <任务> 或 /codex <任务>  直连 CLI 秒启',
+              tr('用法提示', 'Tips'),
+              ...(peerServer ? [tr('• /peer coder  修改本窗口角色名', '• /peer coder  Rename')] : []),
+              tr('• /peer-to-peer @伙伴 下一步目标  直接交接', '• /peer-to-peer @peer goal  Request handoff'),
+              tr('• /claude <任务> 或 /codex <任务>  直连 CLI 秒启', '• /claude or /codex  Direct CLI'),
             ],
             action: () => {
+              if (!peerServer) return showFeedback(noListener);
               setValue(draft('/peer '));
               setFocus('draft');
             },
@@ -1672,8 +1368,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           kind,
           options,
           description: peers.length
-            ? `发现 ${peers.length} 个在线 Pi Chat 伙伴 · 本窗口为 @${selfName}`
-            : `暂无其他在线 Pi Chat 伙伴 · 可另开终端运行 pi-chat --name coder 自动发现`,
+            ? tr(`发现 ${peers.length} 个在线 Pi Chat 伙伴 · 本窗口为 @${selfName}`, `${peers.length} peers · @${selfName}`)
+            : tr(`暂无其他在线 Pi Chat 伙伴 · 可另开终端运行 pi-chat --name coder 自动发现`, `No peers. Start pi-chat --name coder in another window`),
         });
       }).catch(error => menuError(error, id, kind));
     }
@@ -1682,32 +1378,32 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         if (serial.current !== id) return;
         const options: Choice[] = [
           {
-            group: '操作',
-            label: '+ 新建隔离 Worktree',
-            detail: '创建新分支工作树',
+            group: tr('操作', 'Actions'),
+            label: tr('+ 新建隔离 Worktree', '+ New worktree'),
+            detail: tr('创建新分支工作树', 'Create branch and worktree'),
             action: () => openMenu('worktreeAdd'),
           },
           ...trees.map(wt => ({
-            group: '已有 Worktrees',
+            group: tr('已有 Worktrees', 'Existing worktrees'),
             label: wt.branch + (wt.detached ? ' (detached)' : ''),
             detail: basename(wt.path),
             active: wt.current,
             action: () => {
               if (wt.current) {
-                showFeedback('已在当前 Worktree · ' + wt.path);
+                showFeedback(tr('已在当前 Worktree · ', 'Already here · ') + wt.path);
                 return;
               }
               if (workspace) {
                 void splitWorkspace(workspace, wt.path, 'right')
-                  .then(() => showFeedback('已在 Rex 分屏打开 ' + basename(wt.path), 'success'))
-                  .catch(() => copyText(wt.path, () => showFeedback('已复制路径 · ' + wt.path, 'success')));
+                  .then(() => showFeedback(tr('已在 Rex 分屏打开 ', 'Opened Rex split ') + basename(wt.path), 'success'))
+                  .catch(() => copyText(wt.path, () => showFeedback(tr('已复制路径 · ', 'Copied path · ') + wt.path, 'success')));
               } else {
-                copyText(wt.path, () => showFeedback('已复制路径 · ' + wt.path, 'success'));
+                copyText(wt.path, () => showFeedback(tr('已复制路径 · ', 'Copied path · ') + wt.path, 'success'));
               }
             },
           })),
         ];
-        setMenu({id, kind, options, description: trees.length ? '回车在 Rex 分屏打开或复制 Worktree 路径' : '当前目录不是 Git 仓库'});
+        setMenu({id, kind, options, description: trees.length ? tr('回车在 Rex 分屏打开或复制 Worktree 路径', 'Enter to open a Rex split or copy path') : tr('当前目录不是 Git 仓库', 'Not a Git repository')});
       }).catch(error => menuError(error, id, kind));
     }
     if (kind === 'branches') {
@@ -1717,11 +1413,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const options = names.map(name => ({
           label: oneLine(name), active: name === current,
           action: () => {
-            if (name === current) showFeedback('已在当前分支');
-            else if (guardReady('切换分支')) void chat.switchBranch(name);
+            if (name === current) showFeedback(tr('已在当前分支', 'Already on this branch'));
+            else if (guardReady(tr('切换分支', 'Switch branch'))) void chat.switchBranch(name);
           },
         }));
-        setMenu({id, kind, options, description: options.length ? undefined : '暂无可切换的本地分支'});
+        setMenu({id, kind, options, description: options.length ? undefined : tr('暂无可切换的本地分支', 'No other branches')});
         setSelection(Math.max(0, names.findIndex(name => name === current)));
       }).catch(error => menuError(error, id, kind));
     }
@@ -1738,7 +1434,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           recentKeys.add(key);
           recentOptions.push({
             label: modelName(item),
-            group: '最近使用',
+            group: tr('最近使用', 'Recent'),
             detail: oneLine(item.provider),
             search: item.id + ' ' + item.provider,
             active: item.id === currentModel?.id && item.provider === currentModel?.provider,
@@ -1756,7 +1452,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           action: () => switchModelWithRecent(item.provider, item.id, modelName(item)),
         }));
         const options = [...recentOptions, ...providerOptions];
-        setMenu({id, kind, options, description: options.length ? '回车切换 · 也可用 /model 关键词直切或 Ctrl+P 轮换' : '先在 Pi 中登录或配置模型。'});
+        setMenu({id, kind, options, description: options.length ? tr('回车切换 · 也可用 /model 关键词直切或 Ctrl+P 轮换', 'Enter to switch · /model keyword or Ctrl+P to cycle') : tr('先在 Pi 中登录或配置模型。', 'Run pi-chat pi and enter /login, then restart Pi Chat.')});
         setSelection(Math.max(0, options.findIndex(item => item.active)));
       }).catch(error => menuError(error, id, kind));
     }
@@ -1767,7 +1463,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         setMenu({id, kind, options: levels.map(level => ({
           label: thinkingName(level),
           active: level === currentLevel,
-          action: () => { if (guardReady('调整推理级别')) void chat.setLevel(level); },
+          action: () => { if (guardReady(tr('调整推理级别', 'Change reasoning'))) void chat.setLevel(level); },
         }))});
         setSelection(Math.max(0, levels.findIndex(level => level === currentLevel)));
       }).catch(error => menuError(error, id, kind));
@@ -1776,11 +1472,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       void chat.forkMessages().then(messages => {
         if (serial.current !== id) return;
         const options = [...messages].reverse().map((msg, idx) => ({
-          label: oneLine(msg.text) || '(空消息)',
+          label: oneLine(msg.text) || tr('(空消息)', '(empty)'),
           detail: `#${messages.length - idx}`,
-          action: () => { if (guardReady('分叉会话')) void chat.revisit(messages.length - idx - 1, false); },
+          action: () => { if (guardReady(tr('分叉会话', 'Fork session'))) void chat.revisit(messages.length - idx - 1, false); },
         }));
-        setMenu({id, kind, options, description: options.length ? '选择要从此分叉的历史提问' : '当前会话暂无可分叉的消息'});
+        setMenu({id, kind, options, description: options.length ? tr('选择要从此分叉的历史提问', 'Choose a prompt to fork') : tr('当前会话暂无可分叉的消息', 'Nothing to fork')});
         setSelection(0);
       }).catch(error => menuError(error, id, kind));
     }
@@ -1792,11 +1488,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           label: node.label,
           detail: node.detail,
           active: node.active,
-          group: '当前会话分支',
+          group: tr('当前会话分支', 'Current session branch'),
           action: () => {
-            if (node.isLeaf) showFeedback('已在当前分支节点');
-            else if (!node.canFork) showFeedback('该节点不可分叉');
-            else if (guardReady('切换分支节点')) void chat.forkAtEntry(node.entryId);
+            if (node.isLeaf) showFeedback(tr('已在当前分支节点', 'Already here'));
+            else if (!node.canFork) showFeedback(tr('该节点不可分叉', 'Cannot fork here'));
+            else if (guardReady(tr('切换分支节点', 'Switch node'))) void chat.forkAtEntry(node.entryId);
           },
         }));
         if (state.forkOrigin?.parent) {
@@ -1804,12 +1500,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           const parentSession = sessions.find(s => s.path === parentPath);
           options.push({
             label: '↑ ' + (parentSession?.title || basename(parentPath)),
-            detail: '原会话',
-            group: '关联会话',
-            action: () => { if (guardReady('切换会话')) void chat.switchSession(parentPath); },
+            detail: tr('原会话', 'Parent session'),
+            group: tr('关联会话', 'Related sessions'),
+            action: () => { if (guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(parentPath); },
           });
         }
-        setMenu({id, kind, options, description: options.length ? undefined : '当前会话暂无分支节点'});
+        setMenu({id, kind, options, description: options.length ? undefined : tr('当前会话暂无分支节点', 'No branches')});
         setSelection(Math.max(0, options.findIndex(o => o.active)));
       }).catch(error => menuError(error, id, kind));
     }
@@ -1852,7 +1548,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         setRedrawTick(tick => tick + 1);
       },
     });
-    if (edited.error) showFeedback('外置编辑器失败 · ' + edited.error, 'warning');
+    if (edited.error) showFeedback(tr('外置编辑器失败 · ', 'Editor failed · ') + edited.error, 'warning');
     else if (edited.text !== undefined) {
       historyIndex.current = -1;
       setValue(draft(edited.text));
@@ -1861,7 +1557,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   }
 
   function switchModelWithRecent(provider: string, modelId: string, label?: string) {
-    if (!guardReady('切换模型')) return;
+    if (!guardReady(tr('切换模型', 'Switch model'))) return;
     const prev = chat.snapshot().state?.model;
     void chat.setModel(provider, modelId).then(ok => {
       if (!ok) return;
@@ -1869,12 +1565,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       if (prev) nextRecent = recordRecentModel(nextRecent, prev.provider, prev.id);
       nextRecent = recordRecentModel(nextRecent, provider, modelId);
       updateUiSettings({recentModels: nextRecent});
-      if (label) showFeedback('已切换模型 · ' + label, 'success');
+      if (label) showFeedback(tr('已切换模型 · ', 'Model changed · ') + label, 'success');
     });
   }
 
   function quickCycleModel() {
-    if (!guardReady('切换模型')) return;
+    if (!guardReady(tr('切换模型', 'Switch model'))) return;
     const recent = uiSettings.recentModels;
     if (recent.length >= 2) {
       const current = chat.snapshot().state?.model;
@@ -1888,12 +1584,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const label = state.modelNames.get(nextKey) ?? modelId;
         void chat.setModel(provider, modelId).then(ok => {
           if (ok) {
-            showFeedback('已轮换模型 · ' + label, 'success');
+            showFeedback(tr('已轮换模型 · ', 'Cycled model · ') + label, 'success');
           } else {
             // Prune stale/unavailable model from recentModels and fall back to Pi's cycle_model.
             updateUiSettings({recentModels: uiSettings.recentModels.filter(item => item !== nextKey)});
             void chat.cycleModel().then(next => {
-              if (next) showFeedback('已轮换模型 · ' + modelName(next), 'success');
+              if (next) showFeedback(tr('已轮换模型 · ', 'Cycled model · ') + modelName(next), 'success');
               else openMenu('models');
             });
           }
@@ -1902,7 +1598,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       }
     }
     void chat.cycleModel().then(next => {
-      if (next) showFeedback('已轮换模型 · ' + modelName(next), 'success');
+      if (next) showFeedback(tr('已轮换模型 · ', 'Cycled model · ') + modelName(next), 'success');
       else openMenu('models');
     });
   }
@@ -1912,49 +1608,49 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (!meta) return;
     updateUiSettings({theme: preset});
     setPalette(applyThemePreset(preset));
-    showFeedback(`已切换主题 · ${meta.label}`, 'success');
+    showFeedback(tr(`已切换主题 · ${meta.label}`, `Theme · ${meta.label}`), 'success');
   }
 
   function openPlanReview(planText: string) {
     const clean = planText.trim();
     if (!clean) {
-      showFeedback('暂无可供审阅的方案内容');
+      showFeedback(tr('暂无可供审阅的方案内容', 'No plan to review'));
       return;
     }
     const preview = [
-      '实施计划预览',
-      'a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出',
+      tr('实施计划预览', 'Plan preview'),
+      tr('a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出', 'a Approve · s Edit · v View · c Copy · Esc Exit'),
       '',
       ...clean.split('\n').slice(0, 120),
     ];
     const options: Choice[] = [
       {
-        group: '审阅操作',
-        label: '批准并开始执行',
+        group: tr('审阅操作', 'Review'),
+        label: tr('批准并开始执行', 'Approve and start'),
         detail: 'a',
         preview,
         action: () => {
           setPlanMode(false);
           pendingPlanReviewRef.current = false;
-          if (guardReady('执行计划')) {
-            void chat.prompt('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。');
+          if (guardReady(tr('执行计划', 'Execute plan'))) {
+            void chat.prompt(tr('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。', 'Approved. Implement the plan and run the relevant tests.'));
           }
         },
       },
       {
-        group: '审阅操作',
-        label: '提出修改意见',
+        group: tr('审阅操作', 'Review'),
+        label: tr('提出修改意见', 'Request edits'),
         detail: 's',
         preview,
         action: () => {
           setPlanMode(true);
-          setValue(draft('请修改上述方案：'));
+          setValue(draft(tr('请修改上述方案：', 'Please revise the plan: ')));
           setFocus('draft');
         },
       },
       {
-        group: '审阅操作',
-        label: '查看完整方案（可滚动）',
+        group: tr('审阅操作', 'Review'),
+        label: tr('查看完整方案（可滚动）', 'View plan'),
         detail: 'v',
         preview,
         action: () => {
@@ -1963,7 +1659,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           setMenu({
             id: ++serial.current,
             kind: 'code',
-            description: '完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅',
+            description: tr('完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅', 'Plan · ↑↓ Scroll · ←→ Pan · Esc Back'),
             back: () => openPlanReview(clean),
             options: clean.split('\n').map<Choice>(line => ({
               label: cleanText(line),
@@ -1975,29 +1671,29 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         },
       },
       {
-        group: '审阅操作',
-        label: '复制方案 Markdown',
+        group: tr('审阅操作', 'Review'),
+        label: tr('复制方案 Markdown', 'Copy Markdown'),
         detail: 'c',
         keepOpen: true,
         preview,
-        action: () => copyText(clean, () => showFeedback('已复制方案内容', 'success')),
+        action: () => copyText(clean, () => showFeedback(tr('已复制方案内容', 'Plan copied'), 'success')),
       },
       {
-        group: '审阅操作',
-        label: '退出审阅（关闭 Plan 模式）',
+        group: tr('审阅操作', 'Review'),
+        label: tr('退出审阅（关闭 Plan 模式）', 'Exit plan review'),
         detail: 'q',
         preview,
         action: () => {
           setPlanMode(false);
-          showFeedback('已退出 Plan 模式');
+          showFeedback(tr('已退出 Plan 模式', 'Plan mode off'));
         },
       },
     ];
-    showOptions('plan', options, '审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议');
+    showOptions('plan', options, tr('审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议', 'a Approve · v View · s Suggest changes'));
   }
 
   function newSession() {
-    if (guardReady('新建会话')) {
+    if (guardReady(tr('新建会话', 'New session'))) {
       setFocus('draft');
       void chat.switchSession();
     }
@@ -2006,41 +1702,41 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   function pickWorkspace() {
     if (!workspace) return;
     void openWorkspace(workspace)
-      .catch(() => showFeedback('在 Rex 中按 ⌘K 切换工作区。'));
+      .catch(() => showFeedback(tr('在 Rex 中按 ⌘K 切换工作区。', 'Use ⌘K to switch Rex workspace.')));
   }
 
   function openRexSplit() {
     if (!workspace) {
-      showFeedback('当前不在 Rex 工作区中');
+      showFeedback(tr('当前不在 Rex 工作区中', 'Outside Rex'));
       return;
     }
     void splitWorkspace(workspace, chat.options.cwd, 'right')
-      .catch(error => showFeedback('分屏失败 · ' + errorText(error), 'warning'));
+      .catch(error => showFeedback(tr('分屏失败 · ', 'Split failed · ') + errorText(error), 'warning'));
   }
 
   function copyLastAssistant() {
     const last = [...state.items].reverse().find(item => item.kind === 'assistant');
     if (last && last.kind === 'assistant') {
-      copyText(last.text, () => showFeedback('已复制最近一条回复', 'success'));
+      copyText(last.text, () => showFeedback(tr('已复制最近一条回复', 'Latest reply copied'), 'success'));
     } else {
-      showFeedback('当前会话暂无可复制的回复');
+      showFeedback(tr('当前会话暂无可复制的回复', 'Nothing to copy'));
     }
   }
 
   function openSupervisorDecision(requestId: string, agent: string) {
     const sendReply = (msg: string) => {
-      const command = `请回复子代理 ${agent} 的决策请求 (replyTo: "${requestId}")：${msg}`;
+      const command = tr(`请回复子代理 ${agent} 的决策请求 (replyTo: "${requestId}")：${msg}`, `Reply to agent ${agent} (replyTo: "${requestId}"): ${msg}`);
       if (chat.snapshot().phase === 'working') void chat.steer(command);
-      else if (guardReady('回复子代理')) void chat.prompt(command);
+      else if (guardReady(tr('回复子代理', 'Reply to agent'))) void chat.prompt(command);
     };
     showOptions('supervisor', [
-      {label: '✓ 批准执行', detail: '允许子代理继续', action: () => sendReply('批准执行，请按计划继续。')},
-      {label: '⏸ 继续待命', detail: '暂不执行新操作', action: () => sendReply('暂不执行新操作，请保持待命。')},
+      {label: tr('✓ 批准执行', '✓ Approve'), detail: tr('允许子代理继续', 'Allow agent to continue'), action: () => sendReply(tr('批准执行，请按计划继续。', 'Approved. Continue as planned.'))},
+      {label: tr('⏸ 继续待命', '⏸ Wait'), detail: tr('暂不执行新操作', 'Pause actions'), action: () => sendReply(tr('暂不执行新操作，请保持待命。', 'Please wait for further instructions.'))},
       {
-        label: '✎ 自定义回复 / 改派任务',
-        detail: '填入输入框',
+        label: tr('✎ 自定义回复 / 改派任务', '✎ Reply or reassign'),
+        detail: tr('填入输入框', 'Insert into draft'),
         action: () => {
-          setValue(draft(`回复子代理 ${agent} (replyTo: "${requestId}")：`));
+          setValue(draft(tr(`回复子代理 ${agent} (replyTo: "${requestId}")：`, `Reply to agent ${agent} (replyTo: "${requestId}"): `)));
           setFocus('draft');
         },
       },
@@ -2056,7 +1752,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       id,
       kind: 'subagent',
       options: initial,
-      description: hasTraceFile ? `${agent.name} · 正在加载完整轨迹…` : agent.name,
+      description: hasTraceFile ? tr(`${agent.name} · 正在加载完整轨迹…`, `${agent.name} · Loading trace…`) : agent.name,
     });
     setQuery(draft());
     setSelection(0);
@@ -2070,7 +1766,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function openSubagentPanel(runId?: string, takeFocus = true) {
     if (!subagentRuns.length) {
-      showFeedback('当前会话暂无子代理运行记录');
+      showFeedback(tr('当前会话暂无子代理运行记录', 'No agent runs'));
       return;
     }
     const target = (runId && subagentRuns.find(r => r.id === runId)) || activeSubagentRun || subagentRuns.at(-1)!;
@@ -2091,7 +1787,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function toggleSubagentPanel() {
     if (!subagentRuns.length) {
-      showFeedback('当前会话暂无子代理运行记录');
+      showFeedback(tr('当前会话暂无子代理运行记录', 'No agent runs'));
       return;
     }
     if (subagentPanelOpen && focus === 'subagents') {
@@ -2107,7 +1803,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     const allSteps = content.flatMap(row => row.children && row.tool ? [row.tool, ...row.children] : []);
     const targets = [...new Set([...allSteps, ...items.flatMap(i => i.kind === 'tool' || i.kind === 'thinking' ? [i.id] : [])])];
     if (!targets.length) {
-      showFeedback('暂无可展开的工具或思考块');
+      showFeedback(tr('暂无可展开的工具或思考块', 'Nothing to expand'));
       return;
     }
     if (!targets.every(id => expanded.has(id))) {
@@ -2120,15 +1816,15 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   function showGitStatus() {
     void chat.refreshGit().then(git => {
       if (!git) {
-        showFeedback('当前目录不是 Git 仓库');
+        showFeedback(tr('当前目录不是 Git 仓库', 'Not a Git repository'));
         return;
       }
       const branchName = chat.snapshot().branch?.name ?? 'HEAD';
       if (!git.dirty) {
-        chat.addNotice(`Git 工作区干净 (${branchName})`);
+        chat.addNotice(tr(`Git 工作区干净 (${branchName})`, `Git clean (${branchName})`));
         return;
       }
-      const header = `Git 状态 (${branchName}) · 暂存 ${git.staged} · 修改 ${git.modified} · 未跟踪 ${git.untracked}`;
+      const header = tr(`Git 状态 (${branchName}) · 暂存 ${git.staged} · 修改 ${git.modified} · 未跟踪 ${git.untracked}`, `Git (${branchName}) · ${git.staged} staged · ${git.modified} modified · ${git.untracked} untracked`);
       chat.addNotice([header, ...git.files].join('\n'));
       setOffset(undefined);
     });
@@ -2163,7 +1859,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
   function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
     const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
-    if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady('执行命令')) {
+    if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady(tr('执行命令', 'Run command'))) {
       if (preserveDraft) setValue(preserveDraft);
       return;
     }
@@ -2172,11 +1868,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       case '/new':
       case '/clear': newSession(); return;
       case '/clone':
-        void chat.cloneSession().then(ok => { if (ok) showFeedback('已克隆当前会话', 'success'); });
+        void chat.cloneSession().then(ok => { if (ok) showFeedback(tr('已克隆当前会话', 'Session cloned'), 'success'); });
         return;
       case '/reload':
-        showFeedback('正在重载 Pi 配置与扩展…');
-        void chat.reload().then(ok => { if (ok) showFeedback('已重载 Pi 配置与扩展', 'success'); });
+        showFeedback(tr('正在重载 Pi 配置与扩展…', 'Reloading Pi…'));
+        void chat.reload().then(ok => { if (ok) showFeedback(tr('已重载 Pi 配置与扩展', 'Pi reloaded'), 'success'); });
         return;
       case '/archive': openMenu('archive'); return;
       case '/context': openMenu('context'); return;
@@ -2192,11 +1888,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             if (match) {
               switchModelWithRecent(match.provider, match.id, modelName(match));
             } else {
-              showFeedback(`未找到匹配 "${arg}" 的模型`, 'warning');
+              showFeedback(tr(`未找到匹配 "${arg}" 的模型`, `No model matching "${arg}"`), 'warning');
               openMenu('models');
               setQuery(draft(arg));
             }
-          }).catch(error => showFeedback('获取模型列表失败 · ' + errorText(error), 'warning'));
+          }).catch(error => showFeedback(tr('获取模型列表失败 · ', 'Model list failed · ') + errorText(error), 'warning'));
         } else {
           openMenu('models');
         }
@@ -2211,11 +1907,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         if (arg.toLowerCase() === 'review') {
           const latestPlan = [...items].reverse().find(i => i.kind === 'assistant' && i.text.trim());
           if (latestPlan && latestPlan.kind === 'assistant') openPlanReview(latestPlan.text);
-          else showFeedback('当前会话暂无可审阅的回复方案');
+          else showFeedback(tr('当前会话暂无可审阅的回复方案', 'No plan in this session'));
           return;
         }
         if (arg) {
-          if (!guardReady('启动 Plan 规划')) return;
+          if (!guardReady(tr('启动 Plan 规划', 'Start planning'))) return;
           setPlanMode(true);
           pendingPlanReviewRef.current = true;
           void chat.prompt(buildPlanPrompt(arg));
@@ -2224,7 +1920,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         setPlanMode(old => {
           const next = !old;
           if (!next) pendingPlanReviewRef.current = false;
-          showFeedback(next ? '已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅' : '已关闭 Plan 规划模式');
+          showFeedback(next ? tr('已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅', 'Plan mode on · Review before execution') : tr('已关闭 Plan 规划模式', 'Plan mode off'));
           return next;
         });
         return;
@@ -2233,20 +1929,20 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           const needle = arg.toLowerCase();
           const matched = THEME_PRESETS.find(t => t.id === needle || t.label.toLowerCase().includes(needle));
           if (matched) selectThemePreset(matched.id);
-          else showFeedback(`未找到主题 "${arg}" · 可选: ${THEME_PRESETS.map(t => t.id).join(', ')}`, 'warning');
+          else showFeedback(tr(`未找到主题 "${arg}" · 可选: ${THEME_PRESETS.map(t => t.id).join(', ')}`, `Theme "${arg}" not found · ${THEME_PRESETS.map(t => t.id).join(', ')}`), 'warning');
           return;
         }
         showOptions('actions', THEME_PRESETS.map(preset => ({
-          group: '主题色板',
+          group: tr('主题色板', 'Theme'),
           label: preset.label,
           detail: preset.description,
           active: uiSettings.theme === preset.id,
           action: () => selectThemePreset(preset.id),
-        })), '选择界面主题色板（自动本地持久化）');
+        })), tr('选择界面主题色板（自动本地持久化）', 'Choose a theme · Saved locally'));
         return;
       case '/todos':
         if (!turnTodos) {
-          showFeedback('当前轮次暂无任务清单');
+          showFeedback(tr('当前轮次暂无任务清单', 'No tasks'));
           return;
         }
         setTodoExpanded(open => !open);
@@ -2265,19 +1961,16 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       case '/agents': toggleSubagentPanel(); return;
       case '/peers': openMenu('peers'); return;
       case '/peer': {
+        if (!peerServer) {
+          showFeedback(noListener);
+          return;
+        }
         const nextName = arg.replace(/^@+/, '').trim();
         if (!nextName) {
-          const cur = peerServer?.getInfo().name ?? project;
-          showFeedback(`当前窗口角色名：@${cur} · 用法: /peer 新名称`);
+          showFeedback(tr(`当前窗口角色名：@${peerName()} · 用法: /peer 新名称`, `@${peerName()} · /peer NAME to rename`));
           return;
         }
-        if (!peerServer) {
-          showFeedback('当前模式未启用 Peer Bus');
-          return;
-        }
-        const updated = peerServer.setName(nextName);
-        if (chat.options.env) chat.options.env.PI_CHAT_PEER_NAME = updated.name;
-        showFeedback(`已将本窗口角色名设为 @${updated.name}`, 'success');
+        renamePeer(nextName);
         return;
       }
       case '/claude':
@@ -2289,8 +1982,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           setFocus('draft');
           showFeedback(
             target === 'codex'
-              ? '用法: /codex [--model 模型] [--sandbox 模式] [--worktree 分支] [--resume ID] <任务>'
-              : '用法: /claude [--model 模型] [--worktree 分支] [--resume ID] <任务>',
+              ? tr('用法: /codex [--model 模型] [--sandbox 模式] [--worktree 分支] [--resume ID] <任务>', 'Usage: /codex [--model MODEL] [--sandbox MODE] [--worktree BRANCH] [--resume ID] TASK')
+              : tr('用法: /claude [--model 模型] [--worktree 分支] [--resume ID] <任务>', 'Usage: /claude [--model MODEL] [--worktree BRANCH] [--resume ID] TASK'),
           );
           return;
         }
@@ -2298,24 +1991,24 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         if (!parsed.task) {
           setValue(draft(`${cmd} ${arg} `));
           setFocus('draft');
-          showFeedback(`请补充要交给 ${label} 执行的任务内容`, 'warning');
+          showFeedback(tr(`请补充要交给 ${label} 执行的任务内容`, `Enter a task for ${label}`), 'warning');
           return;
         }
-        if (!guardReady(`直连执行 ${label} 任务`)) return;
+        if (!guardReady(tr(`直连执行 ${label} 任务`, `Run ${label}`))) return;
         void chat.runDirectWorker(target, {...parsed, rawCommand: `${cmd} ${arg}`});
         return;
       }
       case '/peer-to-peer': {
-        const selfName = peerServer?.getInfo().name ?? project;
+        const selfName = peerName();
         const targetMatch = /^@(\S+)(?:\s+([\s\S]*))?$/.exec(arg);
         if (targetMatch) {
           const peerRef = targetMatch[1]!;
           const goal = (targetMatch[2] ?? '').trim() || undefined;
           const packet = buildHandoffPacket(items, state, chat.options.cwd, goal, selfName);
-          showFeedback(`正在交接上下文到 @${peerRef}…`);
+          showFeedback(tr(`正在交接上下文到 @${peerRef}…`, `Handing off to @${peerRef}…`));
           void findPeer(peerRef, {excludeId: peerServer?.id}).then(peer => {
             if (!peer) {
-              showFeedback(`找不到在线伙伴 @${peerRef} · 用 /peers 查看在线窗口`, 'warning');
+              showFeedback(tr(`找不到在线伙伴 @${peerRef} · 用 /peers 查看在线窗口`, `No peer @${peerRef} · Check /peers`), 'warning');
               return;
             }
             return callPeer(peer.socketPath, {
@@ -2327,24 +2020,24 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             }, 30_000).then(res => {
               if (res.ok) {
                 showFeedback(
-                  goal ? `已交接给 @${peer.name} 并开始执行` : `已将交接摘要预填到 @${peer.name} 输入框`,
+                  goal ? tr(`已交接给 @${peer.name} 并开始执行`, `Started task on @${peer.name}`) : tr(`已将交接摘要预填到 @${peer.name} 输入框`, `Draft sent to @${peer.name}`),
                   'success',
                 );
               } else {
-                showFeedback(`交接失败 · ${res.error ?? '未知错误'}`, 'warning');
+                showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
               }
             });
-          }).catch(err => showFeedback('交接失败 · ' + errorText(err), 'warning'));
+          }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
           return;
         }
         const goal = arg || undefined;
         const packet = buildHandoffPacket(items, state, chat.options.cwd, goal, selfName);
         const startLocalHandoff = () => {
-          if (!guardReady('新建交接会话')) return;
+          if (!guardReady(tr('新建交接会话', 'New handoff'))) return;
           void chat.switchSession().then(ok => {
             if (ok) {
               chat.prefillDraft(packet);
-              showFeedback('已新建干净会话并预填交接摘要（按 Enter 发送）', 'success');
+              showFeedback(tr('已新建干净会话并预填交接摘要（按 Enter 发送）', 'Summary ready in new session. Enter to send'), 'success');
             }
           });
         };
@@ -2355,32 +2048,32 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           }
           showOptions('handoff', [
             ...peers.map<Choice>(peer => ({
-              group: '交接到在线伙伴',
-              label: `交接到 @${peer.name}（立即执行）`,
-              detail: peer.phase === 'working' ? '运行中' : '空闲',
+              group: tr('交接到在线伙伴', 'Online peer'),
+              label: tr(`交接到 @${peer.name}（请求执行）`, `Request handoff to @${peer.name}`),
+              detail: peer.phase === 'working' ? tr('运行中', 'Running') : tr('空闲', 'Idle'),
               action: () => {
                 void callPeer(peer.socketPath, {
                   type: 'handoff', summary: packet, goal, from: selfName, autoSend: true,
                 }, 30_000).then(res => {
-                  if (res.ok) showFeedback(`已交接给 @${peer.name} 并开始执行`, 'success');
-                  else showFeedback(`交接失败 · ${res.error ?? '未知错误'}`, 'warning');
-                }).catch(err => showFeedback('交接失败 · ' + errorText(err), 'warning'));
+                  if (res.ok) showFeedback(tr(`已交接给 @${peer.name} 并开始执行`, `Started task on @${peer.name}`), 'success');
+                  else showFeedback(tr('交接失败 · ', 'Handoff failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
+                }).catch(err => showFeedback(tr('交接失败 · ', 'Handoff failed · ') + errorText(err), 'warning'));
               },
             })),
             {
-              group: '当前窗口交接',
-              label: '在本窗口开新会话并预填交接摘要',
-              detail: '释放上下文',
+              group: tr('当前窗口交接', 'Current window'),
+              label: tr('在本窗口开新会话并预填交接摘要', 'Prefill a new session'),
+              detail: tr('释放上下文', 'Free context'),
               action: startLocalHandoff,
             },
-          ], '选择交接目标（上下文将精炼打包后传递）');
+          ], tr('选择交接目标（上下文将精炼打包后传递）', 'Choose target for summary'));
         }).catch(() => startLocalHandoff());
         return;
       }
       case '/notify': {
         const next = !uiSettings.notifications;
         updateUiSettings({notifications: next});
-        showFeedback(next ? '已开启完成与确认通知' : '已关闭桌面通知');
+        showFeedback(next ? tr('已开启完成与确认通知', 'Notifications enabled') : tr('已关闭桌面通知', 'Notifications off'));
         return;
       }
       case '/diff': {
@@ -2392,12 +2085,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         void gitDiffFiles(chat.options.cwd).then(diffFiles => {
           if (serial.current !== id) return;
           if (!diffFiles.length) {
-            setMenu({id, kind: 'diff', options: [], description: '工作区没有变更'});
+            setMenu({id, kind: 'diff', options: [], description: tr('工作区没有变更', 'No changes')});
             return;
           }
           const totalAdded = diffFiles.reduce((sum, f) => sum + f.added, 0);
           const totalDeleted = diffFiles.reduce((sum, f) => sum + f.deleted, 0);
-          const diffDesc = `${diffFiles.length} 个改动文件 · +${totalAdded} -${totalDeleted} · 回车展开单文件完整 Diff`;
+          const diffDesc = tr(`${diffFiles.length} 个改动文件 · +${totalAdded} -${totalDeleted} · 回车展开单文件完整 Diff`, `${diffFiles.length} files · +${totalAdded} -${totalDeleted} · Enter to expand`);
           const options: Choice[] = diffFiles.map((file, fileIdx) => {
             const statParts = [file.added ? `+${file.added}` : '', file.deleted ? `-${file.deleted}` : ''].filter(Boolean);
             const statLabel = statParts.join(' ') || (file.section === 'Untracked' ? 'new' : '0');
@@ -2416,7 +2109,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
                 setMenu({
                   id: ++serial.current,
                   kind: 'code',
-                  description: `${file.path} · ${file.section} · ${statLabel} · Esc 返回文件列表`,
+                  description: tr(`${file.path} · ${file.section} · ${statLabel} · Esc 返回文件列表`, `${file.path} · ${file.section} · ${statLabel} · Esc Back`),
                   back: () => {
                     setCodeOffset(0);
                     setQuery(draft());
@@ -2445,16 +2138,16 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         return;
       case '/name':
         if (!arg) {
-          showFeedback('用法: /name 新会话名称');
+          showFeedback(tr('用法: /name 新会话名称', 'Usage: /name TITLE'));
           return;
         }
-        void chat.renameSession(arg).then(ok => { if (ok) showFeedback('已重命名为 ' + arg); });
+        void chat.renameSession(arg).then(ok => { if (ok) showFeedback(tr('已重命名为 ', 'Renamed to ') + arg); });
         return;
       case '/export':
-        showFeedback('正在导出 HTML…');
+        showFeedback(tr('正在导出 HTML…', 'Exporting HTML…'));
         void chat.exportHtml().then(path => {
           if (!path) return;
-          showFeedback('已导出到 ' + path, 'success');
+          showFeedback(tr('已导出到 ', 'Exported to ') + path, 'success');
           if (workspace) void openInRex(workspace, path).catch(() => undefined);
         });
         return;
@@ -2470,7 +2163,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     const {cmd, arg} = splitCommand(text);
     if (BUILTIN_COMMANDS.has(cmd)) {
       const allowOfflineReload = cmd === '/reload' && chat.snapshot().phase === 'offline';
-      if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady('执行命令')) return;
+      if (!BUSY_SAFE_COMMANDS.has(cmd) && !allowOfflineReload && !guardReady(tr('执行命令', 'Run command'))) return;
       pushBoundedHistory(historyRef.current, rawText);
       historyIndex.current = -1;
       setValue(draft());
@@ -2482,11 +2175,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
     // Direct shell execution: !cmd / !!cmd — never send to steer/followUp while busy.
     if (text.startsWith('!')) {
-      if (!guardReady('执行 Shell 命令')) return;
+      if (!guardReady(tr('执行 Shell 命令', 'Run shell'))) return;
       const exclude = text.startsWith('!!');
       const shellCmd = text.slice(exclude ? 2 : 1).trim();
       if (!shellCmd) {
-        showFeedback('用法: !命令（写入上下文）或 !!命令（仅本地执行）');
+        showFeedback(tr('用法: !命令（写入上下文）或 !!命令（仅本地执行）', '!command includes output in context, !!command runs locally'));
         return;
       }
       pushBoundedHistory(historyRef.current, rawText);
@@ -2500,10 +2193,10 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
     const live = chat.snapshot();
     if (live.phase === 'stopping') {
-      showFeedback('正在停止，草稿已保留');
+      showFeedback(tr('正在停止，草稿已保留', 'Stopping. Draft saved'));
       return;
     }
-    if (live.phase !== 'working' && !guardReady('发送消息')) return;
+    if (live.phase !== 'working' && !guardReady(tr('发送消息', 'Send message'))) return;
 
     const targetSession = live.state?.sessionId;
     const prevDraftSeq = live.draft?.sequence ?? 0;
@@ -2516,7 +2209,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     if (live.phase === 'working') {
       const req = mode === 'followUp' ? chat.followUp(rawText) : chat.steer(rawText);
       void req.then(ok => {
-        if (ok) showFeedback(mode === 'followUp' ? '已加入跟进队列' : '已发送实时引导');
+        if (ok) showFeedback(mode === 'followUp' ? tr('已加入跟进队列', 'Queued') : tr('已发送实时引导', 'Steering sent'));
         else restoreRejected(saved, [], targetSession, prevDraftSeq);
       });
       return;
@@ -2535,22 +2228,22 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
-    if (picking.current) return showFeedback('正在添加附件…', 'input');
+    if (picking.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
     if (!files.length) return executeCommand(value.text, mode, value);
     const live = chat.snapshot();
     const liveSession = live.state?.sessionId;
     if (!liveSession || (live.phase !== 'ready' && live.phase !== 'working')) {
-      return showFeedback('请稍候，附件已保留', 'input');
+      return showFeedback(tr('请稍候，附件已保留', 'Please wait. Attachments retained'), 'input');
     }
     if (files.reduce((n, f) => n + f.size, 0) > maxBytes) {
-      return showFeedback('附件合计超过 16 MiB · Ctrl+G 移除附件', 'input');
+      return showFeedback(tr('附件合计超过 16 MiB · Ctrl+G 移除附件', 'Over 16 MiB · Ctrl+G to remove files'), 'input');
     }
     const liveModel = live.state?.model;
     if (files.some(f => 'image' in f) && liveModel?.input && !liveModel.input.includes('image')) {
-      return showFeedback('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留', 'input');
+      return showFeedback(tr('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留', 'Images unsupported · Ctrl+P to change model. Files retained'), 'input');
     }
     if (isBuiltinOrBash(value.text)) {
-      return showFeedback('附件请随普通消息或技能发送，或按 Ctrl+G 移除', 'input');
+      return showFeedback(tr('附件请随普通消息或技能发送，或按 Ctrl+G 移除', 'Send attachments with messages or skills. Ctrl+G to remove'), 'input');
     }
 
     const prevDraft = value;
@@ -2572,7 +2265,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
         setSubagentPanelOpen(false);
       }
-      const outgoing = planMode ? buildPlanPrompt(prevDraft.text || '请基于附件内容制定只读实施计划') : prevDraft.text;
+      const outgoing = planMode ? buildPlanPrompt(prevDraft.text || tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments')) : prevDraft.text;
       if (planMode) pendingPlanReviewRef.current = true;
       void chat.prompt(outgoing, prevFiles).then(ok => {
         if (ok === false) {
@@ -2582,12 +2275,12 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       });
     } else if (mode === 'followUp') {
       void chat.followUp(prevDraft.text, prevFiles).then(ok => {
-        if (ok) showFeedback('已加入跟进队列');
+        if (ok) showFeedback(tr('已加入跟进队列', 'Queued'));
         else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     } else {
       void chat.steer(prevDraft.text, prevFiles).then(ok => {
-        if (ok) showFeedback('已发送实时引导');
+        if (ok) showFeedback(tr('已发送实时引导', 'Steering sent'));
         else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     }
@@ -2603,7 +2296,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       return;
     }
     if (item.command === '/name') {
-      if (guardReady('重命名')) openMenu('rename');
+      if (guardReady(tr('重命名', 'Rename'))) openMenu('rename');
       setValue(saved);
       return;
     }
@@ -2675,25 +2368,25 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       setCodeOffset(0);
       setQuery(draft());
       setMenu({id: ++serial.current, kind: 'diff', turnReview: true, options,
-        description: files.length + ' 个文件 · 操作累计 ' + changeStats(files)});
+        description: files.length + tr(' 个文件 · 操作累计 ', ' files · actions ') + changeStats(files)});
     };
     const options: Choice[] = files.map((file, index) => {
       const lines = previews.get(file.path) ?? [];
       const label = oneLine(file.path);
       const openFile = () => void openProjectFile(chat.options.cwd, file.path)
-        .catch(() => showFeedback('无法打开 ' + label, 'warning'));
+        .catch(() => showFeedback(tr('无法打开 ', 'Cannot open ') + label, 'warning'));
       return {
         label, detail: changeStats([file]), openFile,
         preview: [label, ...lines],
         action: () => {
           setCodeOffset(0);
           setSelection(0);
-          setMenu({id: ++serial.current, kind: 'code', description: label + ' · Esc 返回本轮变更',
+          setMenu({id: ++serial.current, kind: 'code', description: label + tr(' · Esc 返回本轮变更', ' · Esc Back'),
             back: () => showList(index), options: diffChoices(lines)});
         },
       };
     });
-    options.push({label: '工作区 Diff', detail: '/diff', action: () => runBuiltin('/diff', '')});
+    options.push({label: tr('工作区 Diff', 'Workspace diff'), detail: '/diff', action: () => runBuiltin('/diff', '')});
     showList(0);
   }
 
@@ -2732,7 +2425,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       const now = Date.now();
       if (needsConfirm && now - quitArmedAtRef.current > 2000) {
         quitArmedAtRef.current = now;
-        showFeedback('仍有运行中任务或草稿 · 2 秒内再按 Ctrl+Q 确认退出', 'warning');
+        showFeedback(tr('仍有运行中任务或草稿 · 2 秒内再按 Ctrl+Q 确认退出', 'Work or drafts pending · Press Ctrl+Q again within 2s to quit'), 'warning');
         return;
       }
       exit();
@@ -2757,11 +2450,17 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       } else if (panel.codeOffset !== undefined && modal && (key.leftArrow || key.rightArrow)) {
         setCodeOffset(old => clamp(old + (key.leftArrow ? -8 : 8), 0, Math.max(0, longestCodeWidth - modal.bodyWidth)));
       } else if (panel.field && modal) {
-        if (menu?.kind === 'rename' && !extension) {
+        if (menu?.kind === 'peerName' && !extension) {
+          if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
+          else if (oneLine(field.text).replace(/^@+/, '').trim()) {
+            closeMenu();
+            renamePeer(field.text);
+          }
+        } else if (menu?.kind === 'rename' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
           else if (oneLine(field.text)) {
             closeMenu();
-            void chat.renameSession(oneLine(field.text)).then(ok => { if (ok) showFeedback('会话已重命名'); });
+            void chat.renameSession(oneLine(field.text)).then(ok => { if (ok) showFeedback(tr('会话已重命名', 'Session renamed')); });
           }
         } else if (menu?.kind === 'peerMessage' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
@@ -2770,34 +2469,34 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             const target = peerTargetRef.current;
             closeMenu();
             if (!target) return;
-            const selfName = peerServer?.getInfo().name ?? project;
-            showFeedback(`正在投递指令给 @${target.name}…`);
+            const selfName = peerName();
+            showFeedback(tr(`正在投递指令给 @${target.name}…`, `Sending to @${target.name}…`));
             void callPeer(target.socketPath, {
               type: 'prompt',
               message: msg,
               from: selfName,
               wait: false,
               steerIfBusy: true,
-            }, 15_000).then(res => {
-              if (res.ok) showFeedback(`已投递给 @${target.name}`, 'success');
-              else showFeedback(`投递失败 · ${res.error ?? '未知错误'}`, 'warning');
-            }).catch(err => showFeedback('投递失败 · ' + errorText(err), 'warning'));
+            }, 30_000).then(res => {
+              if (res.ok) showFeedback(tr(`已投递给 @${target.name}`, `Delivered to @${target.name}`), 'success');
+              else showFeedback(tr('投递失败 · ', 'Delivery failed · ') + (res.error ?? tr('未知错误', 'Unknown error')), 'warning');
+            }).catch(err => showFeedback(tr('投递失败 · ', 'Delivery failed · ') + errorText(err), 'warning'));
           }
         } else if (menu?.kind === 'worktreeAdd' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
           else if (oneLine(field.text)) {
             const name = oneLine(field.text);
             closeMenu();
-            showFeedback('正在创建 Worktree · ' + name + '…');
+            showFeedback(tr('正在创建 Worktree · ', 'Creating worktree · ') + name + '…');
             void addWorktree(chat.options.cwd, name).then(target => {
               if (workspace) {
                 void splitWorkspace(workspace, target, 'right')
-                  .then(() => showFeedback('已创建并在分屏打开 ' + basename(target), 'success'))
-                  .catch(() => copyText(target, () => showFeedback('已创建 Worktree · ' + target, 'success')));
+                  .then(() => showFeedback(tr('已创建并在分屏打开 ', 'Opened in split ') + basename(target), 'success'))
+                  .catch(() => copyText(target, () => showFeedback(tr('已创建 Worktree · ', 'Worktree created · ') + target, 'success')));
               } else {
-                copyText(target, () => showFeedback('已创建 Worktree · ' + target, 'success'));
+                copyText(target, () => showFeedback(tr('已创建 Worktree · ', 'Worktree created · ') + target, 'success'));
               }
-            }).catch(error => showFeedback('创建 Worktree 失败 · ' + errorText(error), 'warning'));
+            }).catch(error => showFeedback(tr('创建 Worktree 失败 · ', 'Worktree failed · ') + errorText(error), 'warning'));
           }
         } else if (key.return && !key.shift && !key.meta) chat.reply({value: field.text});
         else if (extension?.method !== 'input' || !key.return) setField(old => edit(old, input, key, modal.bodyWidth));
@@ -2909,13 +2608,13 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             pushBoundedHistory(historyRef.current, value.text);
             historyIndex.current = -1;
             setValue(draft());
-            showFeedback('已清空草稿（按 ↑ 可恢复）');
+            showFeedback(tr('已清空草稿（按 ↑ 可恢复）', 'Draft cleared (↑ restores)'));
           } else {
             openMenu('rewind');
           }
         } else {
           lastEscapeAtRef.current = now;
-          showFeedback(hasDraft ? '再按一次 Esc 清空草稿' : '再按一次 Esc 打开 Rewind 检查点');
+          showFeedback(hasDraft ? tr('再按一次 Esc 清空草稿', 'Esc again to clear draft') : tr('再按一次 Esc 打开 Rewind 检查点', 'Esc again to rewind'));
         }
       }
       return;
@@ -2931,7 +2630,10 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           break;
         case 'x': openExternalEditor(value.text); return;
         case ',': openMenu('settings'); return;
-        case 'v': void pickAttachment('clipboard'); return;
+        case 'v':
+          if (attachmentTools.clipboard) void pickAttachment('clipboard');
+          else showFeedback(tr('缺少图片剪贴板工具 · Ctrl+G 可引用项目路径', 'No clipboard tool · Ctrl+G to reference files'), 'input');
+          return;
         case 'g': manageAttachments(); return;
         case 'b': columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'); return;
         case 'k': openMenu('commands'); return;
@@ -2950,7 +2652,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
 
     // Shift+Tab cycles thinking level quickly (Codex / Claude Code ergonomics)
     if (key.tab && key.shift) {
-      if (guardReady('切换推理级别')) void chat.cycleLevel();
+      if (guardReady(tr('切换推理级别', 'Switch reasoning'))) void chat.cycleLevel();
       return;
     }
     if (key.tab) {
@@ -3008,22 +2710,22 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const targetAgent = phaseAgents[safeAgent];
         if (targetAgent) {
           const ref = targetAgent.runId ? ` (id: "${targetAgent.runId}")` : '';
-          setValue(draft(`请引导子代理 ${targetAgent.name}${ref}：`));
+          setValue(draft(tr(`请引导子代理 ${targetAgent.name}${ref}：`, `Steer agent ${targetAgent.name}${ref}: `)));
           setFocus('draft');
         }
       } else if (input.toLowerCase() === 'c') {
         const targetAgent = phaseAgents[safeAgent];
         const payload = targetAgent?.output || targetAgent?.error || targetAgent?.task || '';
-        if (payload) copyText(payload, () => showFeedback(`已复制 ${targetAgent!.name} 输出`, 'success'));
-        else showFeedback('该子代理暂无可复制的输出');
+        if (payload) copyText(payload, () => showFeedback(tr(`已复制 ${targetAgent!.name} 输出`, `Copied ${targetAgent!.name} output`), 'success'));
+        else showFeedback(tr('该子代理暂无可复制的输出', 'No output to copy'));
       } else if (input.toLowerCase() === 'o') {
         const targetAgent = phaseAgents[safeAgent];
         const filePath = targetAgent?.sessionFile || targetAgent?.transcriptPath;
-        if (!filePath) showFeedback('该子代理暂无本地轨迹文件');
+        if (!filePath) showFeedback(tr('该子代理暂无本地轨迹文件', 'Trace unavailable'));
         else if (workspace) {
-          void openInRex(workspace, filePath).catch(() => copyText(filePath, () => showFeedback('已复制轨迹路径', 'success')));
+          void openInRex(workspace, filePath).catch(() => copyText(filePath, () => showFeedback(tr('已复制轨迹路径', 'Trace path copied'), 'success')));
         } else {
-          copyText(filePath, () => showFeedback('已复制轨迹路径 · ' + basename(filePath), 'success'));
+          copyText(filePath, () => showFeedback(tr('已复制轨迹路径 · ', 'Trace path copied · ') + basename(filePath), 'success'));
         }
       } else if (input.toLowerCase() === 'x' && busy) {
         stop();
@@ -3083,7 +2785,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   useInput(keyInput);
   usePaste(text => {
     if (small) return;
-    if (panel?.field) setField(old => insert(old, extension?.method === 'input' || menu?.kind === 'rename' ? oneLine(text) : text));
+    if (panel?.field) setField(old => insert(old, extension?.method === 'input' || menu?.kind === 'rename' || menu?.kind === 'peerName' ? oneLine(text) : text));
     else if (panel?.search) {
       setQuery(old => insert(old, oneLine(text)));
       setSelection(0);
@@ -3110,7 +2812,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           if (!pasteSession) {
             historyIndex.current = -1;
             setValue(old => pasteDraft(old, text));
-            showFeedback('Pi 尚未就绪，图片暂以路径粘贴', 'input');
+            showFeedback(tr('Pi 尚未就绪，图片暂以路径粘贴', 'Pi not ready. Pasting the path'), 'input');
             return;
           }
           try {
@@ -3120,17 +2822,17 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
               const existing = attachmentsRef.current.get(pasteSession) ?? [];
               const merged = mergeAttachments(existing, added, 'append', maxBytes);
               if (merged.overflow) {
-                showFeedback('图片附件合计超过 16 MiB，未添加', 'warning');
+                showFeedback(tr('图片附件合计超过 16 MiB，未添加', 'Images exceed 16 MiB'), 'warning');
               } else {
                 const nextMap = setBoundedMap(attachmentsRef.current, pasteSession, merged.files, MAX_ATTACHMENT_SESSIONS);
                 attachmentsRef.current = nextMap;
                 setAttachments(nextMap);
-                notes.push(`已挂载 ${added.length} 张图片 (${added.map(f => f.name).join(', ')})`);
+                notes.push(tr(`已挂载 ${added.length} 张图片 (${added.map(f => f.name).join(', ')})`, `Attached ${added.length} images (${added.map(f => f.name).join(', ')})`));
               }
             }
           } catch (error) {
             if (chat.snapshot().state?.sessionId !== pasteSession) return;
-            showFeedback('挂载图片失败 · ' + errorText(error), 'warning');
+            showFeedback(tr('挂载图片失败 · ', 'Image failed · ') + errorText(error), 'warning');
           }
         }
         const mentionTokens = resolved.mentions.map(rel => '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel));
@@ -3150,7 +2852,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             return insert(old, lead + joined + trail);
           });
           if (mentionTokens.length > 0) {
-            notes.push(`已转为引用 ${mentionTokens.slice(0, 3).join(' ')}${mentionTokens.length > 3 ? ` +${mentionTokens.length - 3}` : ''}`);
+            notes.push(tr('已转为引用 ', 'Referenced ') + `${mentionTokens.slice(0, 3).join(' ')}${mentionTokens.length > 3 ? ` +${mentionTokens.length - 3}` : ''}`);
           }
         }
         if (notes.length > 0) showFeedback(notes.join(' · '), 'success');
@@ -3190,7 +2892,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
           else {
             const text = selectedText(content, layout.lane - 4, span);
             if (text) {
-              copyText(text, () => setFeedback({text: '已复制选中内容', kind: 'success', quote: text}));
+              copyText(text, () => setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}));
             }
             setHighlight(undefined);
           }
@@ -3307,8 +3009,8 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
     onNew: newSession,
     onCollapse: () => setSidebarOpen(false),
     onSelectSession: (session: Session) => {
-      if (session.id === sessionId) showFeedback('已在当前会话');
-      else if (session.path && guardReady('切换会话')) void chat.switchSession(session.path);
+      if (session.id === sessionId) showFeedback(tr('已在当前会话', 'Already active'));
+      else if (session.path && guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(session.path);
       setFocus('draft');
     },
     onChooseSlash: (index: number) => chooseSlash(index),
@@ -3374,7 +3076,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   );
   const dividerText = useMemo(() => height > 2 ? '│\n'.repeat(height - 3) + '│' : '', [height]);
 
-  if (small) return <Text color={color.secondary}>请放大窗格 · Ctrl+Q 退出</Text>;
+  if (small) return <Text color={color.secondary}>{tr('请放大窗格 · Ctrl+Q 退出', 'Enlarge pane · Ctrl+Q Quit')}</Text>;
 
   const w = layout.lane;
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
@@ -3382,17 +3084,17 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const offline = state.phase === 'offline';
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
   const statusIsLiveActivity = Boolean(animating && !nativeSelect && !inputWarning && state.activity);
-  const statusText = offline ? 'Pi 已断开 · Ctrl+Q 退出'
-    : nativeSelect ? '原生选择模式 · Ctrl+Y 恢复鼠标操作'
+  const statusText = offline ? tr('Pi 已断开 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+Q to quit')
+    : nativeSelect ? tr('原生选择模式 · Ctrl+Y 恢复鼠标操作', 'Native selection · Ctrl+Y to restore mouse')
     : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
-  const queueBadge = state.queuedCount > 0 ? `队列 ${state.queuedCount}` : '';
+  const queueBadge = state.queuedCount > 0 ? tr(`队列 ${state.queuedCount}`, `Queue ${state.queuedCount}`) : '';
   const subagentBadge = (() => {
     if (subagentDockHeight > 0 || !activeSubagentRun) return '';
     if (!isOrchestratedPanelRun(activeSubagentRun) && activeSubagentRun.status !== 'running') return '';
     const counts = runCounts(activeSubagentRun);
     const finished = counts.done + counts.failed + counts.stopped;
-    return `子代理 ${finished}/${counts.total}` + (counts.delivered ? ` · ${counts.delivered} 已投递` : '');
+    return tr(`子代理 ${finished}/${counts.total}`, `Agents ${finished}/${counts.total}`) + (counts.delivered ? tr(` · ${counts.delivered} 已投递`, ` · ${counts.delivered} delivered`) : '');
   })();
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
@@ -3407,11 +3109,11 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
   const idleHints = ready && (!value.text || focus === 'tools') && !modal ? guide : undefined;
 
   function retry(turn: number) {
-    if (!guardReady('重试')) return;
+    if (!guardReady(tr('重试', 'Retry'))) return;
     showOptions('retry', [
-      {label: '取消', action: () => {}},
-      {label: '分叉并重新发送', action: () => void chat.revisit(turn, true)},
-    ], '用当前模型重发，保留原会话。文件修改不会撤销，命令和工具可能再次执行。');
+      {label: tr('取消', 'Cancel'), action: () => {}},
+      {label: tr('分叉并重新发送', 'Fork and resend'), action: () => void chat.revisit(turn, true)},
+    ], tr('用当前模型重发，保留原会话。文件修改不会撤销，命令和工具可能再次执行。', 'Keeps the original session. Files remain changed. Tools may run again.'));
   }
 
   async function onRowAction(row: ChatRow, action: RowAction, x = 0) {
@@ -3422,7 +3124,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       });
     } else if (action === 'fork') {
       const turn = row.forkTurn;
-      if (turn === undefined || !guardReady('分叉会话')) return;
+      if (turn === undefined || !guardReady(tr('分叉会话', 'Fork session'))) return;
       if (!await chat.forkFromTurn(turn)) return;
       // Loading a fork rebuilds the transcript with new message IDs.
       const item = chat.snapshot().items.findLast(i => i.kind === 'assistant' && i.reply?.turnIndex === turn);
@@ -3433,18 +3135,18 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const item = items[row.anchor ?? -1];
         if (item?.kind !== 'user') return;
         const options: Choice[] = [
-          {label: '复制', action: () => copyText(item.text, () => showFeedback('已复制消息', 'success'))},
+          {label: tr('复制', 'Copy'), action: () => copyText(item.text, () => showFeedback(tr('已复制消息', 'Message copied'), 'success'))},
         ];
-        if (ready && !item.localOnly) options.unshift({label: '编辑', detail: '分叉并编辑', action: () => void chat.revisit(turn, false)});
-        if (!item.localOnly && item.failed) options.unshift({label: '重试', action: () => retry(turn)});
-        if (!item.localOnly && item.text.includes('[图片]') && item.id !== 'pending-prompt') {
-          options.push({label: '预览图片', action: () => {
+        if (ready && !item.localOnly) options.unshift({label: tr('编辑', 'Edit'), detail: tr('分叉并编辑', 'Fork and edit'), action: () => void chat.revisit(turn, false)});
+        if (!item.localOnly && item.failed) options.unshift({label: tr('重试', 'Retry'), action: () => retry(turn)});
+        if (attachmentTools.preview && !item.localOnly && item.text.includes('[图片]') && item.id !== 'pending-prompt') {
+          options.push({label: tr('预览图片', 'Preview image'), action: () => {
             const reqId = ++serial.current;
             const reqSession = chat.snapshot().state?.sessionId;
             void chat.forkMessages().then(messages => {
               if (serial.current !== reqId || chat.snapshot().state?.sessionId !== reqSession) return;
               const pictures = recoverPrompt(messages[turn]?.content).files.filter(f => 'image' in f);
-              if (!pictures.length) return showFeedback('没有可预览的图片');
+              if (!pictures.length) return showFeedback(tr('没有可预览的图片', 'No images'));
               if (pictures.length === 1) return previewImage(pictures[0]!);
               showOptions('message', pictures.map(file => ({
                 label: file.name, action: () => void previewImage(file).catch(e => showFeedback(errorText(e), 'warning')),
@@ -3461,14 +3163,14 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
         const parentSession = sessions.find(s => s.path === parentPath);
         const options: Choice[] = [{
           label: parentSession?.title || basename(parentPath),
-          detail: '原会话',
-          action: () => { if (guardReady('切换会话')) void chat.switchSession(parentPath); },
+          detail: tr('原会话', 'Parent session'),
+          action: () => { if (guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(parentPath); },
         }];
         return showOptions('related', options);
       }
       if (row.code) {
         setCodeOffset(0);
-        const subtitle = (row.code.language || 'text') + ' · ' + row.code.lines + ' 行';
+        const subtitle = (row.code.language || 'text') + ' · ' + row.code.lines + tr(' 行', ' lines');
         return showOptions('code', row.code.source.split('\n').map(label => ({label})), subtitle);
       }
     } else if (action === 'press') {
@@ -3490,7 +3192,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
       const opening = /^https?:/.test(target)
         ? workspace ? openInRex(workspace, target) : undefined
         : openProjectFile(chat.options.cwd, target);
-      if (opening) void opening.catch(() => showFeedback('无法打开 ' + target, 'warning'));
+      if (opening) void opening.catch(() => showFeedback(tr('无法打开 ', 'Cannot open ') + target, 'warning'));
     }
   }
 
@@ -3524,6 +3226,7 @@ export function App({chat, terminal, peerServer, onBindPeerNotice, onRedraw}: {
             content={content} top={top} items={items} check={check} selectionSpan={selectionSpan}
             focusedTool={focusedTool} ready={ready} theme={palette}
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
+            setupHint={ready && !hasSelectedModel(activeModel)} listenStatus={listenStatus}
             onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
             project={project + (state.branch ? ' · ' + state.branch.name : '')} recent={recent}
             onWorktree={state.branch && ready ? ui.onWorktree : undefined} onSelect={ui.onSelectSession}

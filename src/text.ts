@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import stringWidth from 'string-width';
 import stripAnsi from 'strip-ansi';
 import wrapAnsi from 'wrap-ansi';
@@ -141,7 +142,7 @@ export function oneLine(value: string): string {
 
 export function promptTitle(value: string): string {
   const line = oneLine(value.split('\n').find(line => line.trim()) ?? '');
-  if (!line) return '新会话';
+  if (!line) return tr('新会话', 'New session');
   const subject = line.replace(/^(?:你好[，,！! ]+|请问|(?:请|麻烦)你?|帮我|帮忙|能否|可以帮我)+\s*/, '')
     .replace(/^.{1,18}[，,]\s*(?=(?:怎么|如何|能否).{4})/, '')
     .replace(/^(?:应该)?(?:怎么|如何)(?=.{4})/, '').replace(/[。？！?!]+$/, '');
@@ -687,7 +688,7 @@ function unwrapErrorPayload(raw: string, depth = 0): {code?: string | number; st
 export function parseError(raw: string): ParsedError {
   const cleaned = cleanText(raw).trim();
   const unwrapped = unwrapErrorPayload(cleaned);
-  const message = redactError(unwrapped.message || cleaned || '发生未知错误');
+  const message = redactError(unwrapped.message || cleaned || tr('发生未知错误', 'Unknown error'));
   const tags = [
     unwrapped.code !== undefined ? String(unwrapped.code) : '',
     unwrapped.reason || unwrapped.status || '',
@@ -695,16 +696,16 @@ export function parseError(raw: string): ParsedError {
   const lower = (message + ' ' + tags.join(' ')).toLowerCase();
   let hint: string | undefined;
   if (lower.includes('api_key') || lower.includes('api key') || lower.includes('unauthorized') || lower.includes('401') || lower.includes('invalid_api_key')) {
-    hint = '请检查当前 Provider 的 API Key / 登录状态，或输入 /model 切换可用模型。';
+    hint = tr('请检查当前 Provider 的 API Key / 登录状态，或输入 /model 切换可用模型。', 'Check credentials or switch with /model.');
   } else if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota') || lower.includes('resource_exhausted')) {
-    hint = '请求触发限流或配额不足，可稍后重试或用 /model 切换模型。';
+    hint = tr('请求触发限流或配额不足，可稍后重试或用 /model 切换模型。', 'Rate limit or quota exceeded. Retry or switch with /model.');
   } else if (lower.includes('context') && (lower.includes('length') || lower.includes('limit') || lower.includes('too long'))) {
-    hint = '上下文已超出限制，可输入 /compact 压缩历史上下文。';
+    hint = tr('上下文已超出限制，可输入 /compact 压缩历史上下文。', 'Context limit reached. Try /compact.');
   } else if (lower.includes('econnrefused') || lower.includes('fetch failed') || lower.includes('network') || lower.includes('timeout')) {
-    hint = '网络连接或代理超时，请检查网络设置后重试。';
+    hint = tr('网络连接或代理超时，请检查网络设置后重试。', 'Connection timed out. Check your network.');
   }
   return {
-    title: tags.length ? `请求失败 · ${tags.join(' ')}` : '执行出错',
+    title: tags.length ? tr(`请求失败 · ${tags.join(' ')}`, `Request failed · ${tags.join(' ')}`) : tr('执行出错', 'Execution failed'),
     message,
     hint,
   };
@@ -713,13 +714,13 @@ export function parseError(raw: string): ParsedError {
 export function relativeTime(timestampMs: number, now = Date.now()): string {
   if (!timestampMs || timestampMs <= 0) return '';
   const diff = Math.max(0, Math.floor((now - timestampMs) / 1000));
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 60) return tr('刚刚', 'Just now');
+  if (diff < 3600) return tr(`${Math.floor(diff / 60)} 分钟前`, `${Math.floor(diff / 60)}m ago`);
+  if (diff < 86400) return tr(`${Math.floor(diff / 3600)} 小时前`, `${Math.floor(diff / 3600)}h ago`);
   const days = Math.floor(diff / 86400);
-  if (days === 1) return '昨天';
-  if (days < 30) return `${days} 天前`;
-  return `${Math.floor(days / 30)} 月前`;
+  if (days === 1) return tr('昨天', 'Yesterday');
+  if (days < 30) return tr(`${days} 天前`, `${days}d ago`);
+  return tr(`${Math.floor(days / 30)} 月前`, `${Math.floor(days / 30)}mo ago`);
 }
 
 export function formatDuration(ms: number): string {
@@ -747,8 +748,12 @@ export function thinkingName(value: string | undefined): string {
   } as Record<string, string>)[value ?? ''] ?? value ?? '—';
 }
 
+export function hasSelectedModel(model: {id: string} | undefined): boolean {
+  return !!model?.id && model.id !== 'unknown';
+}
+
 export function modelName(model: {id: string; name?: string} | undefined): string {
-  return model && model.id !== 'unknown' ? oneLine(model.name || model.id) : '选择模型';
+  return model && hasSelectedModel(model) ? oneLine(model.name || model.id) : tr('选择模型', 'Choose model');
 }
 
 export type PromptToken = {text: string; kind: 'plain' | 'command' | 'mention' | 'shell'};

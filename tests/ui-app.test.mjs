@@ -22,7 +22,7 @@ import {LAYER, Pointer} from '../dist/pointer.js';
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
 import {listSessions, readLocal, readSessionOrigin, searchHistory} from '../dist/sessions.js';
 import {ActivityLine, Spinner} from '../dist/spinner.js';
-import {cleanText, clip, widthOf} from '../dist/text.js';
+import {cleanText, clip, hasSelectedModel, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {Transcript} from '../dist/transcript.js';
 import {writeLocalAsync} from '../dist/use-drafts.js';
@@ -97,6 +97,27 @@ test('center the welcome panel and keep its actions visible on short or narrow s
   }
   assert.ok(BUILTIN_COMMANDS.has('/changelog') && BUSY_SAFE_COMMANDS.has('/changelog'));
   assert.ok(CHANGELOG.every(entry => widthOf(entry.label) <= 22));
+});
+
+test('welcome distinguishes Pi placeholder models and reports inbound collaboration status', () => {
+  assert.equal(hasSelectedModel(undefined), false);
+  assert.equal(hasSelectedModel({id: 'unknown'}), false);
+  assert.equal(hasSelectedModel({id: 'real-model'}), true);
+  const view = (listenStatus, setupHint, width = 100, height = 24) =>
+    cleanText(renderToString(createElement(Welcome, {
+      width, height, setupHint, listenStatus, project: 'project', onWorktree() {}, onSelect() {},
+      recent: [1, 2, 3].map(id => ({id: String(id), modified: Date.now(), title: 'session ' + id})),
+    }), {columns: width}));
+  assert.match(view('online', true), /pi-chat pi.*\/login/);
+  assert.match(view('online', true), /--no-listen/);
+  assert.doesNotMatch(view('disabled', false), /\/login|--no-listen/);
+  assert.match(view('disabled', false), /已关闭本窗口监听/);
+  assert.match(view('failed', true), /窗口监听失败/);
+  for (const [width, height] of [[28, 12], [48, 16], [56, 17], [80, 24]]) {
+    const lines = view('online', true, width, height).split('\n');
+    assert.ok(lines.length <= height && lines.every(line => widthOf(line) <= width));
+    assert.match(lines.join('\n'), /Ctrl\+Q/);
+  }
 });
 
 const mockNode = (left, top, width, height, parentNode) => ({

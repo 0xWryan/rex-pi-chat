@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {Box, Text} from 'ink';
 import {memo} from 'react';
 
@@ -101,15 +102,15 @@ function phaseProgress(phase: SubagentPhase): string {
 }
 
 function agentPreviewLines(agent: SubagentAgent | undefined, width: number, maxLines: number): Array<{text: string; tone: string; bold?: boolean}> {
-  if (!agent) return [{text: '选择一个子代理查看实时进度', tone: color.muted}];
+  if (!agent) return [{text: tr('选择一个子代理查看实时进度', 'Select an agent to follow progress'), tone: color.muted}];
   const lines: Array<{text: string; tone: string; bold?: boolean}> = [];
 
   if (agent.task && lines.length < maxLines) {
-    lines.push({text: clip('任务  ' + oneLine(agent.task), width), tone: color.secondary});
+    lines.push({text: clip(tr('任务  ', 'Task  ') + oneLine(agent.task), width), tone: color.secondary});
   }
 
   if (agent.error && lines.length < maxLines) {
-    lines.push({text: clip('错误  ' + oneLine(agent.error), width), tone: color.error});
+    lines.push({text: clip(tr('错误  ', 'Error  ') + oneLine(agent.error), width), tone: color.error});
   }
 
   const remainingForSteps = Math.max(0, maxLines - lines.length - (agent.output ? 1 : 0));
@@ -126,13 +127,13 @@ function agentPreviewLines(agent: SubagentAgent | undefined, width: number, maxL
     if (agent.output) {
       const lastNonEmpty = agent.output.split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? '';
       if (lastNonEmpty) {
-        lines.push({text: clip('输出  ' + oneLine(lastNonEmpty), width), tone: color.text});
+        lines.push({text: clip(tr('输出  ', 'Output  ') + oneLine(lastNonEmpty), width), tone: color.text});
       }
     } else if (agent.activities.length === 0) {
-      const fallback = agent.status === 'running' ? '正在执行中…'
-        : agent.status === 'pending' ? '等待调度…'
-        : agent.status === 'stopped' ? '已停止'
-        : '暂无输出';
+      const fallback = agent.status === 'running' ? tr('正在执行中…', 'Running…')
+        : agent.status === 'pending' ? tr('等待调度…', 'Waiting…')
+        : agent.status === 'stopped' ? tr('已停止', 'Stopped')
+        : tr('暂无输出', 'No output');
       lines.push({text: clip(fallback, width), tone: color.muted});
     }
   }
@@ -180,7 +181,7 @@ export const SubagentPanel = memo(function SubagentPanel({
     : '';
   const progressText = [
     `${finished}/${counts.total} agents`,
-    counts.delivered ? `${counts.delivered} 已投递` : '',
+    counts.delivered ? tr(`${counts.delivered} 已投递`, `${counts.delivered} delivered`) : '',
     tokenSummary,
   ].filter(Boolean).join(' · ');
 
@@ -237,7 +238,7 @@ export const SubagentPanel = memo(function SubagentPanel({
           <Text> </Text>
           <Cut text={label} width={nameBudget} tone={needsDecision ? color.warning : selected ? color.accent : agent.status === 'failed' ? color.error : color.text} bold={selected || needsDecision}/>
         </Box>}
-        right={needsDecision ? <Box marginLeft={1}><Text color={color.warning} bold>待决策</Text></Box>
+        right={needsDecision ? <Box marginLeft={1}><Text color={color.warning} bold>{tr('待决策', 'Decision needed')}</Text></Box>
           : showDur ? <Box marginLeft={1}>
             <Elapsed startedAt={agent.startedAt} durationMs={agent.durationMs} running={agent.status === 'running'} tone={color.muted}/>
           </Box> : undefined}/>
@@ -271,12 +272,12 @@ export const SubagentPanel = memo(function SubagentPanel({
     leftNodes = agentWin.slice.map((agent, idx) => renderAgentRow(agent, agentWin.start + idx, leftWidth, focused));
     if (twoCol) {
       const usage = currentAgent ? formatAgentUsage(currentAgent) : '';
-      rightHeader = currentAgent ? [currentAgent.name, usage || '实时详情'].join(' · ') : '实时详情';
+      rightHeader = currentAgent ? [currentAgent.name, usage || tr('实时详情', 'Live details')].join(' · ') : tr('实时详情', 'Live details');
       const preview = agentPreviewLines(currentAgent, rightWidth, listCapacity);
       rightNodes = preview.map((line, idx) => (
         <HitBox key={'preview:' + idx} width={rightWidth} height={1} flexShrink={0} overflow="hidden"
           onPress={() => { onFocus(); if (currentAgent) onInspectAgent(currentAgent); }}
-          aria-role="button" aria-label="查看子代理完整输出">
+          aria-role="button" aria-label={tr('查看子代理完整输出', 'Agent output')}>
           <Cut text={line.text} width={rightWidth} tone={line.tone} bold={line.bold}/>
         </HitBox>
       ));
@@ -309,14 +310,14 @@ export const SubagentPanel = memo(function SubagentPanel({
       {navControls && <>
         <Text color={borderColor}> </Text>
         <Action label="‹" padding={0} tone={runIndex > 0 ? color.secondary : color.faint}
-          disabled={runIndex <= 0} onPress={onPrevRun} ariaLabel="上一个子代理批次"/>
+          disabled={runIndex <= 0} onPress={onPrevRun} ariaLabel={tr('上一个子代理批次', 'Previous run')}/>
         <Text color={borderColor}> </Text>
         <Action label="›" padding={0} tone={runIndex < runCount - 1 ? color.secondary : color.faint}
-          disabled={runIndex >= runCount - 1} onPress={onNextRun} ariaLabel="下一个子代理批次"/>
+          disabled={runIndex >= runCount - 1} onPress={onNextRun} ariaLabel={tr('下一个子代理批次', 'Next run')}/>
         <Text color={borderColor}> ─</Text>
       </>}
       <Text color={borderColor}> </Text>
-      <Action label="[×]" padding={0} tone={color.muted} onPress={onClose} ariaLabel="收起子代理面板"/>
+      <Action label="[×]" padding={0} tone={color.muted} onPress={onClose} ariaLabel={tr('收起子代理面板', 'Hide agents')}/>
       <Text color={borderColor}> ─╮</Text>
     </Row>
 
@@ -370,7 +371,7 @@ export const SubagentPanel = memo(function SubagentPanel({
             left={<Cut text={rightHeader} width={Math.max(4, rightWidth - (currentAgent && !multiPhase ? 7 : 0))}
               tone={focused && column === 'right' ? color.text : color.muted} bold={focused && column === 'right'}/>}
             right={currentAgent && !multiPhase ? <Action label="[view]" padding={0} tone={color.secondary}
-              onPress={() => { onFocus(); onInspectAgent(currentAgent); }} ariaLabel="查看完整输出"/> : undefined}/>
+              onPress={() => { onFocus(); onInspectAgent(currentAgent); }} ariaLabel={tr('查看完整输出', 'Full output')}/> : undefined}/>
         </Box>
       </>}
       <Text color={borderColor}> │</Text>

@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {appendFileSync, createWriteStream, type WriteStream} from 'node:fs';
@@ -261,7 +262,7 @@ export function createClaudeStreamState(): ClaudeStreamState {
     turnCount: 0,
     toolCount: 0,
     activeTools: new Map(),
-    progressText: '正在启动 Claude Code…',
+    progressText: tr('正在启动 Claude Code…', 'Starting Claude Code…'),
     output: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -297,7 +298,7 @@ export function applyClaudeStreamEvent(
   if (type === 'system') {
     state.stage = 'Waiting';
     if (typeof event.model === 'string' && event.model) state.model = event.model;
-    state.progressText = state.model ? `Claude 已就绪 (${state.model})` : 'Claude 已就绪';
+    state.progressText = state.model ? tr(`Claude 已就绪 (${state.model})`, `Claude ready (${state.model})`) : tr('Claude 已就绪', 'Claude ready');
     return true;
   }
 
@@ -325,7 +326,7 @@ export function applyClaudeStreamEvent(
         state.stage = 'Thinking';
         traceBlocks.push({type: 'thinking', thinking: b.thinking});
         const preview = oneLine(b.thinking).slice(0, 80);
-        if (preview) state.progressText = `思考: ${preview}`;
+        if (preview) state.progressText = tr(`思考: ${preview}`, `Reasoning: ${preview}`);
       } else if (b.type === 'tool_use' && typeof b.name === 'string') {
         const id = typeof b.id === 'string' ? b.id : 'ct-' + (state.toolCount + 1);
         startTool(state, id, summarizeToolCall(b.name, b.input));
@@ -465,7 +466,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
         exitCode: 1,
         durationMs: Date.now() - startedAt,
         output: '',
-        error: '创建 Worktree 失败: ' + errorText(error),
+        error: tr('创建 Worktree 失败: ', 'Worktree creation failed: ') + errorText(error),
       };
     }
   }
@@ -562,7 +563,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
         : (err || streamState.isError || exitCode !== 0 || !streamState.receivedResult)
           ? 'failed'
           : 'done';
-      const errorMsg = err || streamState.error || (status === 'failed' ? (stderrText.trim() || `${label} 退出码 ${exitCode}`) : undefined);
+      const errorMsg = err || streamState.error || (status === 'failed' ? (stderrText.trim() || tr(`${label} 退出码 ${exitCode}`, `${label} exited with ${exitCode}`)) : undefined);
       const result: CliTaskResult = {
         runId,
         target,
@@ -590,10 +591,10 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
 
     if (options.signal?.aborted) {
       aborted = true;
-      return finish(null, '已取消');
+      return finish(null, tr('已取消', 'Cancelled'));
     }
     const spawnError = (error: unknown) => finish(1, (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? `找不到 ${label} CLI (${executable})，请确认已安装并在 PATH 中`
+      ? tr(`找不到 ${label} CLI (${executable})，请确认已安装并在 PATH 中`, `Cannot find ${label} CLI (${executable}). Check PATH`)
       : errorText(error));
     const launch = () => spawn(executable, args, {cwd: execCwd, stdio: 'pipe'});
     let child: ReturnType<typeof launch>;
@@ -608,7 +609,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
     const timeoutMs = options.timeoutMs ?? 15 * 60_000;
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        streamState.error = `${label} 执行超时 (${Math.round(timeoutMs / 1000)}s)`;
+        streamState.error = tr(`${label} 执行超时 (${Math.round(timeoutMs / 1000)}s)`, `${label} timeout (${Math.round(timeoutMs / 1000)}s)`);
         onAbort();
       }, timeoutMs);
       timer.unref();
@@ -627,7 +628,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       if (partialLength + length <= MAX_CLI_LINE_LENGTH) return false;
       partialChunks.length = 0;
       partialLength = 0;
-      overflowError = `${label} 单行事件超过 ${MAX_CLI_LINE_LENGTH} 个字符，已终止任务，输出不完整`;
+      overflowError = tr(`${label} 单行事件超过 ${MAX_CLI_LINE_LENGTH} 个字符，已终止任务，输出不完整`, `${label} exceeded ${MAX_CLI_LINE_LENGTH} characters per event. Output truncated`);
       killChild();
       return true;
     }
@@ -688,8 +689,8 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
           trailing = '';
         }
       }
-      const reason = signal ? `${label} 被信号 ${signal} 终止`
-        : code === 0 && !streamState.receivedResult ? `${label} 退出时未返回最终 ${target === 'claude' ? 'result' : 'turn.completed'} 事件` : undefined;
+      const reason = signal ? tr(`${label} 被信号 ${signal} 终止`, `${label} killed by signal ${signal}`)
+        : code === 0 && !streamState.receivedResult ? tr(`${label} 退出时未返回最终 ${target === 'claude' ? 'result' : 'turn.completed'} 事件`, `${label} exited without final ${target === 'claude' ? 'result' : 'turn.completed'} event`) : undefined;
       finish(code, aborted ? undefined : reason, trailing);
     });
   });
@@ -701,7 +702,7 @@ export function createCodexStreamState(): ClaudeStreamState {
     turnCount: 0,
     toolCount: 0,
     activeTools: new Map(),
-    progressText: '正在启动 Codex…',
+    progressText: tr('正在启动 Codex…', 'Starting Codex…'),
     output: '',
     inputTokens: 0,
     outputTokens: 0,
@@ -733,13 +734,13 @@ export function applyCodexStreamEvent(
   if (type === 'thread.started') {
     state.stage = 'Waiting';
     if (typeof event.thread_id === 'string' && event.thread_id) state.sessionId = event.thread_id;
-    state.progressText = state.model ? `Codex 已就绪 (${state.model})` : 'Codex 已就绪';
+    state.progressText = state.model ? tr(`Codex 已就绪 (${state.model})`, `Codex ready (${state.model})`) : tr('Codex 已就绪', 'Codex ready');
     return true;
   }
   if (type === 'turn.started') {
     state.stage = 'Thinking';
     state.turnCount++;
-    state.progressText = 'Codex 正在思考…';
+    state.progressText = tr('Codex 正在思考…', 'Codex thinking…');
     return true;
   }
   if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
@@ -751,7 +752,7 @@ export function applyCodexStreamEvent(
       state.stage = 'Thinking';
       const text = typeof item.text === 'string' ? item.text : '';
       const preview = oneLine(text).slice(0, 80);
-      if (preview) state.progressText = `思考: ${preview}`;
+      if (preview) state.progressText = tr(`思考: ${preview}`, `Reasoning: ${preview}`);
       if (type === 'item.completed' && text.trim()) {
         appendTraceLine(tracePath, {
           type: 'message',
@@ -916,7 +917,7 @@ export function applyCodexStreamEvent(
       ? errObj.message
       : typeof event.message === 'string'
         ? event.message
-        : 'Codex 执行失败';
+        : tr('Codex 执行失败', 'Codex failed');
     state.error = msg;
     state.progressText = oneLine(msg).slice(0, 90);
     return true;
@@ -950,7 +951,7 @@ export async function runPeerTask(options: {
       exitCode: 130,
       durationMs: Date.now() - startedAt,
       output: '',
-      error: '已取消',
+      error: tr('已取消', 'Cancelled'),
     };
   }
   let peer: PeerInfo | undefined;
@@ -973,7 +974,7 @@ export async function runPeerTask(options: {
       durationMs: Date.now() - startedAt,
       model: peer?.model,
       output: '',
-      error: '已取消',
+      error: tr('已取消', 'Cancelled'),
       peerId: peer?.id,
       peerName: peer?.name,
     };
@@ -982,7 +983,7 @@ export async function runPeerTask(options: {
     const available = await listPeers({peersDir: options.peersDir, excludeId: options.excludePeerId, verifySocket: true});
     const hint = available.length
       ? `当前在线伙伴：${available.map(p => `@${p.name} (${p.id})`).join(', ')}`
-      : '当前没有其他在线的 Pi Chat 窗口';
+      : tr('当前没有其他在线的 Pi Chat 窗口', 'No peers online');
     return {
       runId,
       target: 'peer',
@@ -992,12 +993,12 @@ export async function runPeerTask(options: {
       exitCode: 1,
       durationMs: Date.now() - startedAt,
       output: '',
-      error: `找不到 Pi Chat 伙伴 "${options.peerRef}"。${hint}`,
+      error: tr(`找不到 Pi Chat 伙伴 "${options.peerRef}"。${hint}`, `Peer "${options.peerRef}" not found. ${hint}`),
     };
   }
   options.onPeerResolved?.(peer);
   const wait = options.wait !== false;
-  const timeoutMs = options.timeoutMs ?? (wait ? 15 * 60_000 : 15_000);
+  const timeoutMs = options.timeoutMs ?? (wait ? 15 * 60_000 : 30_000);
   try {
     const res = await callPeer(peer.socketPath, {
       type: 'prompt',
@@ -1018,7 +1019,7 @@ export async function runPeerTask(options: {
         durationMs: Date.now() - startedAt,
         model: peer.model,
         output: '',
-        error: res.error || '伙伴执行失败',
+        error: res.error || tr('伙伴执行失败', 'Peer task failed'),
         peerId: peer.id,
         peerName: peer.name,
       };
@@ -1032,7 +1033,7 @@ export async function runPeerTask(options: {
       exitCode: 0,
       durationMs: res.durationMs ?? (Date.now() - startedAt),
       model: res.peer?.model ?? peer.model,
-      output: wait ? (res.reply ?? '(伙伴已完成但未返回文本)') : `已投递给 @${peer.name} 异步执行`,
+      output: wait ? (res.reply ?? tr('(伙伴已完成但未返回文本)', '(completed with no text)')) : tr(`已投递给 @${peer.name} 异步执行`, `Delivered to @${peer.name} asynchronously`),
       peerId: peer.id,
       peerName: peer.name,
     };
@@ -1048,7 +1049,7 @@ export async function runPeerTask(options: {
       durationMs: Date.now() - startedAt,
       model: peer.model,
       output: '',
-      error: aborted ? '已取消' : errorText(error),
+      error: aborted ? tr('已取消', 'Cancelled') : errorText(error),
       peerId: peer.id,
       peerName: peer.name,
     };
@@ -1095,10 +1096,10 @@ export class OrchestratorWidgetTracker {
         startedAt: now,
         updatedAt: now,
         progressText: child.kind === 'claude'
-          ? '正在启动 Claude Code…'
+          ? tr('正在启动 Claude Code…', 'Starting Claude Code…')
           : child.kind === 'codex'
-            ? '正在启动 Codex…'
-            : '正在连接 Pi Chat 伙伴…',
+            ? tr('正在启动 Codex…', 'Starting Codex…')
+            : tr('正在连接 Pi Chat 伙伴…', 'Connecting to peer…'),
         activity: {state: 'running', turnCount: 0, toolCount: 0},
       })),
     });

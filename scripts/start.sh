@@ -31,11 +31,46 @@ if [ "${1:-}" = update ]; then
     echo "当前命令不属于此 npm 全局安装。源码版请在 $root 中运行 git pull --ff-only && npm ci && npm run build。" >&2
     exit 1
   fi
-  exec sh "$root/scripts/install.sh" update
+  channel=$(node -p 'require(process.argv[1]).piChatChannel || "main"' "$root/package.json") || exit 1
+  case "$channel" in
+    main) exec sh "$root/scripts/install.sh" update ;;
+    stable) exec npm install --global --ignore-scripts --no-audit --no-fund rex-pi-chat@latest ;;
+    *) echo '无法识别更新渠道，请检查安装来源。' >&2; exit 1 ;;
+  esac
 fi
 
 # Use the same Pi as npm start, even from a different project.
 export PATH="$root/node_modules/.bin:$PATH"
+if [ "${1:-}" = login ]; then
+  shift
+  usage='pi-chat login PROVIDER [--api-key|--no-browser] [--lang en|zh-CN]'
+  case "${1:-}" in
+    -h|--help|'') echo "$usage"; exit 0 ;;
+    -*|*[!a-zA-Z0-9._-]*) echo 'Invalid provider name' >&2; exit 1 ;;
+  esac
+  provider=$1
+  shift
+  auth_flag=
+  language=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --api-key|--no-browser)
+        [ -z "$auth_flag" ] || { echo "$usage" >&2; exit 1; }
+        auth_flag=$1 ;;
+      --lang|--lang=*)
+        [ -z "$language" ] || { echo "$usage" >&2; exit 1; }
+        if [ "$1" = --lang ]; then shift; language=${1:-}; else language=${1#--lang=}; fi
+        case "$language" in en|zh-CN) ;; *) echo "$usage" >&2; exit 1 ;; esac ;;
+      *) echo "$usage" >&2; exit 1 ;;
+    esac
+    shift
+  done
+  set -- "$provider"
+  if [ -n "$auth_flag" ]; then set -- "$@" "$auth_flag"; fi
+  pi auth login "$@" || exit 1
+  set --
+  if [ -n "$language" ]; then set -- --lang "$language"; fi
+fi
 if [ "${1:-}" = pi ]; then
   shift
   exec pi "$@"

@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {existsSync} from 'node:fs';
 import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -32,10 +33,10 @@ export function contextBreakdown(items: readonly Item[], totalTokens?: number): 
   if (totalChars <= 0) return [];
   const tokenPool = totalTokens && totalTokens > 0 ? totalTokens : Math.max(1, Math.round(totalChars / 3.5));
   const specs: Array<{id: ContextSegment['id']; label: string; tone: ContextSegment['tone']}> = [
-    {id: 'user', label: '提问', tone: 'brand'},
-    {id: 'assistant', label: '回复', tone: 'text'},
-    {id: 'thinking', label: '思考', tone: 'codeKeyword'},
-    {id: 'tool', label: '工具', tone: 'warning'},
+    {id: 'user', label: tr('提问', 'Prompt'), tone: 'brand'},
+    {id: 'assistant', label: tr('回复', 'Reply'), tone: 'text'},
+    {id: 'thinking', label: tr('思考', 'Thinking'), tone: 'codeKeyword'},
+    {id: 'tool', label: tr('工具', 'Tools'), tone: 'warning'},
   ];
   return specs
     .filter(s => buckets[s.id] > 0)
@@ -129,16 +130,16 @@ export async function collectEnvironmentChoices(
 
   const state = snapshot.state;
   const choices: Choice[] = [
-    {group: '会话状态', label: 'Session ID', detail: state?.sessionId || '(未连接)'},
-    {group: '会话状态', label: '模型与推理', detail: `${modelName(state?.model)} · ${thinkingName(state?.thinkingLevel)}`},
-    {group: '会话状态', label: '消息 / 队列', detail: `${state?.messageCount ?? 0} 条 · steering=${state?.steeringMode ?? 'all'} · followUp=${state?.followUpMode ?? 'all'}`},
-    {group: '会话状态', label: '自动压缩', detail: state?.autoCompactionEnabled ? '开启' : '关闭'},
+    {group: tr('会话状态', 'Session'), label: 'Session ID', detail: state?.sessionId || tr('(未连接)', '(disconnected)')},
+    {group: tr('会话状态', 'Session'), label: tr('模型与推理', 'Model and reasoning'), detail: `${modelName(state?.model)} · ${thinkingName(state?.thinkingLevel)}`},
+    {group: tr('会话状态', 'Session'), label: tr('消息 / 队列', 'Messages / queue'), detail: tr(`${state?.messageCount ?? 0} 条 · steering=${state?.steeringMode ?? 'all'} · followUp=${state?.followUpMode ?? 'all'}`, `${state?.messageCount ?? 0} msgs · steering=${state?.steeringMode ?? 'all'} · followUp=${state?.followUpMode ?? 'all'}`)},
+    {group: tr('会话状态', 'Session'), label: tr('自动压缩', 'Auto-compact'), detail: state?.autoCompactionEnabled ? tr('开启', 'On') : tr('关闭', 'Off')},
   ];
 
   if (snapshot.stats) {
     const tokens = shortTokens(snapshot.stats.tokens.total);
     const cost = '$' + Number(snapshot.stats.cost.toPrecision(4));
-    choices.push({group: '会话状态', label: '会话用量', detail: `${tokens} tok · ${cost}`});
+    choices.push({group: tr('会话状态', 'Session'), label: tr('会话用量', 'Usage'), detail: `${tokens} tok · ${cost}`});
   }
 
   const extCmds = commands.filter(c => c.source === 'extension').map(c => '/' + c.name);
@@ -146,10 +147,10 @@ export async function collectEnvironmentChoices(
   const promptCmds = commands.filter(c => c.source === 'prompt').map(c => '/' + c.name);
 
   choices.push(
-    {group: '扩展与能力', label: '已发现扩展文件', detail: extensions.length ? extensions.slice(0, 6).join(', ') + (extensions.length > 6 ? ` +${extensions.length - 6}` : '') : '无'},
-    {group: '扩展与能力', label: '扩展命令', detail: extCmds.length ? `${extCmds.length} 个 (${extCmds.slice(0, 4).join(', ')})` : '0 个'},
-    {group: '扩展与能力', label: 'Skills', detail: skillCmds.length ? `${skillCmds.length} 个 (${skillCmds.slice(0, 4).join(', ')})` : '0 个'},
-    {group: '扩展与能力', label: 'Prompt 模板', detail: promptCmds.length ? `${promptCmds.length} 个` : '0 个'},
+    {group: tr('扩展与能力', 'Extensions'), label: tr('已发现扩展文件', 'Extension files'), detail: extensions.length ? extensions.slice(0, 6).join(', ') + (extensions.length > 6 ? ` +${extensions.length - 6}` : '') : tr('无', 'None')},
+    {group: tr('扩展与能力', 'Extensions'), label: tr('扩展命令', 'Commands'), detail: extCmds.length ? tr(`${extCmds.length} 个 (${extCmds.slice(0, 4).join(', ')})`, `${extCmds.length} (${extCmds.slice(0, 4).join(', ')})`) : tr('0 个', '0')},
+    {group: tr('扩展与能力', 'Extensions'), label: 'Skills', detail: skillCmds.length ? tr(`${skillCmds.length} 个 (${skillCmds.slice(0, 4).join(', ')})`, `${skillCmds.length} (${skillCmds.slice(0, 4).join(', ')})`) : tr('0 个', '0')},
+    {group: tr('扩展与能力', 'Extensions'), label: tr('Prompt 模板', 'Prompt templates'), detail: promptCmds.length ? tr(`${promptCmds.length} 个`, `${promptCmds.length}`) : tr('0 个', '0')},
   );
 
   const allAgents = [
@@ -157,18 +158,18 @@ export async function collectEnvironmentChoices(
     ...projectAgents.map(a => `${a} (project)`),
   ];
   choices.push({
-    group: '子代理与规则',
-    label: 'Agent 定义',
-    detail: allAgents.length ? allAgents.slice(0, 6).join(', ') + (allAgents.length > 6 ? ` +${allAgents.length - 6}` : '') : '未配置 (~/.pi/agent/agents)',
+    group: tr('子代理与规则', 'Agents and rules'),
+    label: tr('Agent 定义', 'Agent definitions'),
+    detail: allAgents.length ? allAgents.slice(0, 6).join(', ') + (allAgents.length > 6 ? ` +${allAgents.length - 6}` : '') : tr('未配置 (~/.pi/agent/agents)', 'None (~/.pi/agent/agents)'),
   });
   choices.push({
-    group: '子代理与规则',
-    label: '项目规则文件',
-    detail: ruleFiles.length ? ruleFiles.join(', ') : '无 (未发现 AGENTS.md)',
+    group: tr('子代理与规则', 'Agents and rules'),
+    label: tr('项目规则文件', 'Project rules'),
+    detail: ruleFiles.length ? ruleFiles.join(', ') : tr('无 (未发现 AGENTS.md)', 'None (no AGENTS.md)'),
   });
   choices.push({
-    group: '子代理与规则',
-    label: '工作目录',
+    group: tr('子代理与规则', 'Agents and rules'),
+    label: tr('工作目录', 'Directory'),
     detail: oneLine(cwd),
   });
   return choices;
@@ -303,11 +304,11 @@ export function latestTurnAssistantText(items: readonly Item[]): string | undefi
 
 export function buildPlanPrompt(task: string): string {
   return [
-    '[Plan Mode — 只读规划阶段]',
-    '请先调研相关代码，不要修改任何文件、不要执行有副作用的写命令。',
-    '输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。',
+    tr('[Plan Mode — 只读规划阶段]', '[Plan mode — read only]'),
+    tr('请先调研相关代码，不要修改任何文件、不要执行有副作用的写命令。', 'Inspect the relevant code without making any changes or running commands with side effects.'),
+    tr('输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。', 'Write a Markdown plan with goals, files, steps and validation. Wait for my approval before making changes.'),
     '',
-    '需求：',
+    tr('需求：', 'Task: '),
     task.trim(),
   ].join('\n');
 }

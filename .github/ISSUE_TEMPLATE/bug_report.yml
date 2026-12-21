@@ -1,0 +1,35 @@
+name: Bug report · 问题反馈
+description: Report unexpected behavior in Pi Chat · 报告异常行为
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security issues, see [SECURITY.md](https://github.com/0xWryan/rex-pi-chat/blob/main/SECURITY.md).
+        请勿公开凭证、私人路径、对话内容或安全漏洞细节。Remove sensitive information before posting.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 复现步骤
+      description: Include commands and key sequences. 请附命令和按键顺序。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior · 预期与实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment · 运行环境
+      description: OS, terminal, installation method and version. 请注明系统、终端、安装方式和版本。
+      placeholder: macOS, iTerm2, npm start, v0.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional diagnostics · 可选诊断信息
+      description: If available, review and paste pi-chat doctor --json output. 如可用，请检查后粘贴诊断结果。
+      render: json

@@ -1,3 +1,5 @@
+import {tr} from './locale.js';
+import {randomUUID} from 'node:crypto';
 import type {
   RpcExtensionUIRequest, RpcExtensionUIResponse, RpcSessionState,
 } from '@earendil-works/pi-coding-agent';
@@ -66,6 +68,7 @@ export class Chat {
   private readonly transcript = new Transcript();
   private rpc: PiProcess;
   private readonly dialogs: Dialog[] = [];
+  private localApproval?: {dialog: Dialog; finish: (ok: boolean) => void};
   private readonly dialogTimers = new Map<string, NodeJS.Timeout>();
   private readonly statuses = new Map<string, string>();
   private readonly asyncWidgets = new Map<string, AsyncStatusSnapshot>();
@@ -127,6 +130,7 @@ export class Chat {
 
   async close(): Promise<void> {
     this.disposed = true;
+    this.localApproval?.finish(false);
     this.activeWorkerAbort?.abort();
     this.activeWorkerAbort = undefined;
     clearTimeout(this.legacyTimer);
@@ -212,10 +216,10 @@ export class Chat {
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
         this.activeWork === 'bash'
-          ? 'Shell 命令执行期间无法发送引导，请等待完成或按 Esc 停止'
+          ? tr('Shell 命令执行期间无法发送引导，请等待完成或按 Esc 停止', 'Cannot steer shell commands · Esc to stop')
           : this.activeWork === 'worker'
-            ? '直连 CLI 任务运行期间无法发送引导，请等待完成或按 Esc 停止'
-            : '上下文压缩期间无法发送引导，请等待完成或按 Esc 停止',
+            ? tr('直连 CLI 任务运行期间无法发送引导，请等待完成或按 Esc 停止', 'Cannot steer a direct CLI task · Esc to stop')
+            : tr('上下文压缩期间无法发送引导，请等待完成或按 Esc 停止', 'Cannot steer during compaction · Esc to stop'),
         true,
       );
       return false;
@@ -230,7 +234,7 @@ export class Chat {
     } catch (error) {
       if (source === 'peer') throw error;
       this.setDraft(text, 'prepend', files);
-      this.notice('引导发送失败 · ' + errorText(error), true);
+      this.notice(tr('引导发送失败 · ', 'Steering failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -240,10 +244,10 @@ export class Chat {
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
         this.activeWork === 'bash'
-          ? 'Shell 命令执行期间无法排队跟进，请等待完成或按 Esc 停止'
+          ? tr('Shell 命令执行期间无法排队跟进，请等待完成或按 Esc 停止', 'Cannot queue during shell commands')
           : this.activeWork === 'worker'
-            ? '直连 CLI 任务运行期间无法排队跟进，请等待完成或按 Esc 停止'
-            : '上下文压缩期间无法排队跟进，请等待完成或按 Esc 停止',
+            ? tr('直连 CLI 任务运行期间无法排队跟进，请等待完成或按 Esc 停止', 'Cannot queue during CLI tasks')
+            : tr('上下文压缩期间无法排队跟进，请等待完成或按 Esc 停止', 'Cannot queue during compaction'),
         true,
       );
       return false;
@@ -257,7 +261,7 @@ export class Chat {
       return true;
     } catch (error) {
       this.setDraft(text, 'prepend', files);
-      this.notice('排队发送失败 · ' + errorText(error), true);
+      this.notice(tr('排队发送失败 · ', 'Queue failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -439,7 +443,7 @@ export class Chat {
     this.directTracker.updateChild(toolId, childId, {
       state: res.status === 'done' ? 'completed' : res.status,
       model: res.model,
-      progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || '执行失败'),
+      progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
       endedAt: Date.now(),
     });
     this.directTracker.finishRun(toolId, res.status === 'failed');
@@ -448,7 +452,7 @@ export class Chat {
     this.transcript.tool(toolId, {
       name: 'orchestrate_agents',
       status: res.status,
-      output: res.status === 'done' ? (res.output || '(无文本输出)') : (res.error || '执行失败'),
+      output: res.status === 'done' ? (res.output || tr('(无文本输出)', '(no text)')) : (res.error || tr('执行失败', 'Failed')),
       duration: res.durationMs,
       details: orchestration,
     });
@@ -461,7 +465,7 @@ export class Chat {
     const metaFooter = [sessionTag, worktreeTag].filter(Boolean).join(' · ');
 
     if (res.status === 'done') {
-      const body = [res.output.trim() || '(已完成，无文本输出)', metaFooter ? `\n\n> ${metaFooter}` : ''].join('');
+      const body = [res.output.trim() || tr('(已完成，无文本输出)', '(completed with no text)'), metaFooter ? `\n\n> ${metaFooter}` : ''].join('');
       const replyItem = this.transcript.add('assistant', body);
       if (replyItem) {
         replyItem.timestamp = Date.now();
@@ -475,8 +479,8 @@ export class Chat {
       }
     } else {
       const errMsg = res.status === 'stopped'
-        ? `${agentLabel} 已停止${res.error ? ` · ${res.error}` : ''}`
-        : `${agentLabel} 执行失败 · ${res.error || '未知错误'}`;
+        ? tr(`${agentLabel} 已停止`, `${agentLabel} stopped`) + (res.error ? ` · ${res.error}` : '')
+        : tr(`${agentLabel} 执行失败 · ${res.error || '未知错误'}`, `${agentLabel} failed · ${res.error || 'Unknown error'}`);
       this.transcript.add('error', errMsg);
     }
 
@@ -490,7 +494,7 @@ export class Chat {
       // Unknown slash commands are ordinary model prompts in Pi. Verify before sending.
       const {commands} = await this.rpc.call({type: 'get_commands'}, 5_000);
       if (!commands.some(cmd => cmd.source === 'extension' && cmd.name === '__orch_record')) {
-        throw new Error('未加载直连记录扩展');
+        throw new Error(tr('未加载直连记录扩展', 'Recording extension unavailable'));
       }
       const excerpt = (res.output || res.error || '').trim().slice(0, 6000);
       const recordPayload = {
@@ -519,7 +523,7 @@ export class Chat {
       const result = await this.rpc.call({
         type: 'prompt', message: '/__orch_record ' + JSON.stringify(recordPayload),
       }, 5_000);
-      if (result?.disposition !== 'handled') throw new Error('Pi 未处理直连记录命令');
+      if (result?.disposition !== 'handled') throw new Error(tr('Pi 未处理直连记录命令', 'Pi did not handle the recording command'));
       // message_end normally confirms the record before the RPC response. Older
       // runtimes may only expose the saved entry through get_entries.
       const pending = this.transcript.snapshot().some(item =>
@@ -531,12 +535,12 @@ export class Chat {
           && typeof entry.details === 'object' && 'toolId' in entry.details && entry.details.toolId === toolId);
         const user = entries.find(entry => entry.id === record?.parentId);
         if (user?.type !== 'message' || user.message.role !== 'user' || !this.transcript.confirmDirectUser(toolId)) {
-          throw new Error('未找到对应的 Pi 会话记录');
+          throw new Error(tr('未找到对应的 Pi 会话记录', 'Pi session entry not found'));
         }
       }
     } catch (error) {
       if (!this.disposed && this.version === sessionEpoch && this.workEpoch === runEpoch) {
-        this.notice('直连结果未确认保存到 Pi 会话 · ' + errorText(error), true);
+        this.notice(tr('直连结果未确认保存到 Pi 会话 · ', 'Could not confirm recording · ') + errorText(error), true);
       }
     } finally {
       if (!this.disposed && this.version === sessionEpoch && this.workEpoch === runEpoch) {
@@ -614,7 +618,7 @@ export class Chat {
       await this.rpc.call({type: 'compact', ...(customInstructions ? {customInstructions} : {})}, 0);
       if (this.workEpoch === runEpoch) this.activeWork = undefined;
       await this.loadHistory();
-      this.notice('上下文已压缩');
+      this.notice(tr('上下文已压缩', 'Context compacted'));
       return true;
     } catch (error) {
       if (this.workEpoch === runEpoch) {
@@ -623,7 +627,7 @@ export class Chat {
           this.set({phase: 'ready', activity: this.statusLine(), turnStartedAt: undefined});
         }
       }
-      this.notice('压缩失败 · ' + errorText(error), true);
+      this.notice(tr('压缩失败 · ', 'Compaction failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -637,7 +641,7 @@ export class Chat {
       void this.refreshSessions();
       return true;
     } catch (error) {
-      this.notice('重命名失败 · ' + errorText(error), true);
+      this.notice(tr('重命名失败 · ', 'Rename failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -666,10 +670,10 @@ export class Chat {
     this.set({phase: 'switching', activity: 'Loading messages…', notice: undefined});
     try {
       const user = (await this.forkMessages())[turn];
-      if (!user || this.value.state?.sessionId !== state.sessionId) throw new Error('找不到原始消息');
+      if (!user || this.value.state?.sessionId !== state.sessionId) throw new Error(tr('找不到原始消息', 'Original message missing'));
       const {text, files} = recoverPrompt(user.content);
       if (retry && files.some(f => 'image' in f) && state.model && !state.model.input.includes('image')) {
-        throw new Error('请先切换到支持图片的模型');
+        throw new Error(tr('请先切换到支持图片的模型', 'Choose a model with image support'));
       }
       if (!await this.forkEntry(user.entryId)) return;
       if (!retry) return this.setDraft(text, 'replace', files);
@@ -677,7 +681,7 @@ export class Chat {
         await this.setModel(state.model.provider, state.model.id);
         if (this.value.state?.model?.id !== state.model.id || this.value.state?.model?.provider !== state.model.provider) {
           this.setDraft(text, 'replace', files);
-          return this.notice('未能切换模型，请检查草稿后重新发送', true);
+          return this.notice(tr('未能切换模型，请检查草稿后重新发送', 'Model switch failed. Review the draft before sending.'), true);
         }
       }
       await this.prompt(text, files);
@@ -694,7 +698,7 @@ export class Chat {
       this.set({queuedCount: 0, queue: undefined});
       const lines = [...res.steering, ...res.followUp];
       if (restore && lines.length) this.restoreQueuedDraft(lines);
-      this.notice(lines.length ? '已移出队列 · ' + lines.length : '队列已空');
+      this.notice(lines.length ? tr('已移出队列 · ', 'Removed from queue · ') + lines.length : tr('队列已空', 'Queue empty'));
     } catch (error) { this.notice(errorText(error), true); }
   }
 
@@ -704,14 +708,14 @@ export class Chat {
       const result = await this.rpc.call({type: 'fork', entryId}, 0);
       if (result.cancelled) {
         this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice('Pi 取消了会话分叉');
+        this.notice(tr('Pi 取消了会话分叉', 'Fork cancelled'));
         return false;
       }
       await this.loadHistory();
       return this.snapshot().phase === 'ready';
     } catch (error) {
       if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice('分叉失败 · ' + errorText(error), true);
+      this.notice(tr('分叉失败 · ', 'Fork failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -722,24 +726,24 @@ export class Chat {
     try {
       const original = this.value.state?.sessionId;
       const messages = await this.forkMessages();
-      if (!messages[turnIndex]) throw new Error('找不到原始消息');
+      if (!messages[turnIndex]) throw new Error(tr('找不到原始消息', 'Original message missing'));
       const nextUser = messages[turnIndex + 1];
       const result = nextUser
         ? await this.rpc.call({type: 'fork', entryId: nextUser.entryId}, 0)
         : await this.rpc.call({type: 'clone'}, 0);
       if (result.cancelled) {
         this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice('Pi 取消了会话分叉');
+        this.notice(tr('Pi 取消了会话分叉', 'Fork cancelled'));
         return false;
       }
       await this.loadHistory();
       if (!this.value.state?.sessionId || this.value.state.sessionId === original) {
-        throw new Error('未能打开分叉会话');
+        throw new Error(tr('未能打开分叉会话', 'Cannot open fork'));
       }
       return true;
     } catch (error) {
       if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice('分叉失败 · ' + errorText(error), true);
+      this.notice(tr('分叉失败 · ', 'Fork failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -750,7 +754,7 @@ export class Chat {
       const result = await this.rpc.call({type: 'export_html'});
       return result.path;
     } catch (error) {
-      this.notice('导出失败 · ' + errorText(error), true);
+      this.notice(tr('导出失败 · ', 'Export failed · ') + errorText(error), true);
       return undefined;
     }
   }
@@ -762,14 +766,14 @@ export class Chat {
       const result = await this.rpc.call({type: 'clone'}, 0);
       if (result?.cancelled) {
         this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice('Pi 取消了会话克隆');
+        this.notice(tr('Pi 取消了会话克隆', 'Clone cancelled'));
         return false;
       }
       await this.loadHistory();
       return this.snapshot().phase === 'ready';
     } catch (error) {
       if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice('克隆失败 · ' + errorText(error), true);
+      this.notice(tr('克隆失败 · ', 'Clone failed · ') + errorText(error), true);
       return false;
     }
   }
@@ -795,6 +799,7 @@ export class Chat {
     this.runStarted = false;
     this.promptPreflight = false;
     this.preflightStopRequested = false;
+    this.localApproval?.finish(false);
     this.dialogs.length = 0;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
@@ -836,7 +841,7 @@ export class Chat {
         : await this.rpc.call({type: 'new_session'}, 0);
       if (result?.cancelled) {
         this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice('Pi 取消了会话切换');
+        this.notice(tr('Pi 取消了会话切换', 'Switch cancelled'));
         return false;
       }
       await this.loadHistory();
@@ -956,7 +961,7 @@ export class Chat {
     } catch (error) {
       const detail = error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
         ? error.stderr.split('\n').find(line => line.trim()) : undefined;
-      this.notice('切换分支失败 · ' + (detail || errorText(error)), true);
+      this.notice(tr('切换分支失败 · ', 'Branch switch failed · ') + (detail || errorText(error)), true);
       return false;
     } finally {
       const {branch, git} = await gitSummary(this.options.cwd);
@@ -974,10 +979,40 @@ export class Chat {
     this.setDraft(text, mode);
   }
 
+  // Reuse the confirmation UI without sending a local decision to Pi RPC.
+  confirmIncoming(title: string, message: string, signal?: AbortSignal): Promise<boolean> {
+    if (this.disposed || this.dialogs.length || signal?.aborted) return Promise.resolve(false);
+    const dialog: Dialog = {type: 'extension_ui_request', id: randomUUID(), method: 'confirm', title, message};
+    const session = this.version;
+    const turn = this.workEpoch;
+    const phase = this.value.phase;
+    return new Promise(resolve => {
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 25_000);
+      const finish = (ok: boolean) => {
+        if (this.localApproval?.dialog !== dialog) return;
+        this.localApproval = undefined;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        this.removeDialog(dialog.id);
+        resolve(ok && !signal?.aborted && !this.disposed && this.version === session &&
+          this.workEpoch === turn && this.value.phase === phase);
+      };
+      this.localApproval = {dialog, finish};
+      signal?.addEventListener('abort', cancel, {once: true});
+      this.dialogs.push(dialog);
+      this.set({dialog});
+    });
+  }
+
   reply(result: Omit<Extract<RpcExtensionUIResponse, {value: string}>, 'type' | 'id'>
     | {confirmed: boolean} | {cancelled: true}): void {
     const dialog = this.dialogs[0];
     if (!dialog) return;
+    if (this.localApproval?.dialog === dialog) {
+      this.localApproval.finish('confirmed' in result && result.confirmed);
+      return;
+    }
     this.rpc.respond({type: 'extension_ui_response', id: dialog.id, ...result});
     this.removeDialog(dialog.id);
   }
@@ -998,7 +1033,7 @@ export class Chat {
     } catch (error) {
       this.sessionRead++;
       this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, pinned: !pinned} : s)});
-      this.notice('无法更新置顶 · ' + errorText(error), true);
+      this.notice(tr('无法更新置顶 · ', 'Pin update failed · ') + errorText(error), true);
     }
   }
 
@@ -1009,7 +1044,7 @@ export class Chat {
       const sessions = await listSessions(this.options.cwd, this.value.state?.sessionFile);
       if (epoch === this.version && read === this.sessionRead) this.set({sessions});
     } catch (error) {
-      if (epoch === this.version && read === this.sessionRead) this.notice('无法读取会话列表 · ' + errorText(error), true);
+      if (epoch === this.version && read === this.sessionRead) this.notice(tr('无法读取会话列表 · ', 'Cannot read sessions · ') + errorText(error), true);
     }
   }
 
@@ -1030,6 +1065,7 @@ export class Chat {
   }
 
   private async loadHistory(): Promise<void> {
+    this.localApproval?.finish(false);
     const epoch = ++this.version;
     const state = await this.rpc.call({type: 'get_state'});
     const [history, stats, commands, forkOrigin, availableModels] = await Promise.all([
@@ -1398,7 +1434,7 @@ export class Chat {
       queuedCount: 0,
       queue: undefined,
       turnStartedAt: undefined,
-      ...(aborted ? {notice: {text: '已停止', error: false}} : {}),
+      ...(aborted ? {notice: {text: tr('已停止', 'Stopped'), error: false}} : {}),
       ...(sessions ? {sessions} : {}),
     });
     if (!active) void this.refreshSessions();
@@ -1423,6 +1459,7 @@ export class Chat {
     this.preflightStopRequested = false;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
+    this.localApproval?.finish(false);
     this.dialogs.length = 0;
     this.transcript.finish(true);
     this.transcript.add('error', errorText(error));

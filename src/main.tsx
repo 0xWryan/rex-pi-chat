@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {render} from 'ink';
 import {stat} from 'node:fs/promises';
 import {basename, resolve, sep} from 'node:path';
@@ -7,12 +8,14 @@ import {useLayoutEffect, type ReactNode} from 'react';
 import pkg from '../package.json' with {type: 'json'};
 
 import {App} from './app.js';
+import {diagnose, formatDiagnosis} from './doctor.js';
 import {IconContext, IconLayer} from './icons.js';
-import {createChatPeerServer, makePeerId, peersDir} from './peer-bus.js';
+import {startPeerListener} from './peer-listener.js';
+import {makePeerId, peersDir} from './peer-bus.js';
 import {rexContext} from './workspace.js';
 import {Chat} from './chat.js';
 import {frameRate, mouseOff, mouseOn, schemeOff, TerminalInput} from './terminal.js';
-import {errorText} from './text.js';
+import {errorText, oneLine} from './text.js';
 
 const SIGNAL_EXIT_CODE: Record<'SIGINT' | 'SIGHUP' | 'SIGTERM', number> = {
   SIGINT: 130,
@@ -36,16 +39,43 @@ function IconTeardown({icons, onUnmount, children}: {icons?: IconLayer; onUnmoun
 }
 
 async function main(): Promise<void> {
+  const validateLanguage = (lang?: string) => {
+    if (lang !== undefined && lang !== 'en' && lang !== 'zh-CN') throw new Error('--lang: en | zh-CN');
+  };
+  if (process.argv[2] === 'doctor') {
+    const {values} = parseArgs({
+      args: process.argv.slice(3),
+      options: {
+        json: {type: 'boolean'},
+        lang: {type: 'string'},
+        pi: {type: 'string', default: 'pi'},
+        help: {type: 'boolean', short: 'h'},
+      },
+    });
+    validateLanguage(values.lang);
+    if (values.help) {
+      console.log(tr('用法  pi-chat doctor [--json] [--pi PATH]', 'Usage  pi-chat doctor [--json] [--pi PATH]'));
+      return;
+    }
+    const report = diagnose(values.pi);
+    console.log(values.json ? JSON.stringify(report, null, 2) : formatDiagnosis(report));
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
   const {values} = parseArgs({
     options: {
       cwd: {type: 'string', default: '.'},
+      lang: {type: 'string'},
       pi: {type: 'string', default: 'pi'},
       session: {type: 'string'},
       name: {type: 'string', short: 'n'},
+      'no-listen': {type: 'boolean'},
+      'peer-policy': {type: 'string'},
       help: {type: 'boolean', short: 'h'},
       version: {type: 'boolean', short: 'v'},
     },
   });
+  validateLanguage(values.lang);
   if (values.version) {
     const revision = 'gitHead' in pkg && typeof pkg.gitHead === 'string' ? ' (' + pkg.gitHead.slice(0, 8) + ')' : '';
     process.stdout.write('pi-chat ' + pkg.version + revision + '\n');
@@ -53,27 +83,34 @@ async function main(): Promise<void> {
   }
   if (values.help) {
     process.stdout.write([
-      '用法  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID] [--name ROLE]',
-      '      pi-chat update    更新 npm 全局安装到 GitHub main',
-      '      pi-chat pi        打开随附的 Pi，可输入 /login 登录',
+      tr('用法  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID] [--name ROLE] [--no-listen]', 'Usage  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID] [--name ROLE] [--no-listen]'),
+      tr('      pi-chat doctor [--json] [--pi PATH]    检查本地运行环境', '       pi-chat doctor [--json] [--pi PATH]    Check local tools'),
+      tr('      pi-chat update    按原安装渠道更新全局客户端', '       pi-chat update    Update via the original channel'),
+      tr('      pi-chat pi        打开随附的 Pi，可输入 /login 登录', '       pi-chat pi        Open Pi for /login'),
+      tr('      pi-chat login PROVIDER [--api-key|--no-browser] [--lang en|zh-CN]    通过 Pi 登录后启动', '       pi-chat login PROVIDER [--api-key|--no-browser] [--lang en|zh-CN]    Sign in via Pi and start'),
       '',
-      '  --cwd          Pi 的工作目录，默认为当前目录',
-      '  --pi           Pi 可执行文件的名称或路径，默认使用随附版本',
-      '  --session      启动时恢复的 Pi 会话文件或 ID',
-      '  -n, --name     当前窗口在 Peer 总线中的角色名（如 architect、coder）',
-      '  -h, --help     查看帮助信息',
-      '  -v, --version  查看 Pi Chat 版本',
+      tr('  --cwd          Pi 的工作目录，默认为当前目录', '  --cwd          Working directory (defaults to current directory)'),
+      tr('  --pi           Pi 可执行文件的名称或路径，默认使用随附版本', '  --pi           Pi executable (defaults to bundled Pi)'),
+      tr('  --session      启动时恢复的 Pi 会话文件或 ID', '  --session      Session file or ID'),
+      tr('  --lang         界面语言 zh-CN 或 en', '  --lang         UI language en or zh-CN'),
+      tr('  -n, --name     当前窗口在 Peer 总线中的角色名（如 architect、coder）', '  -n, --name     Window role name'),
+      tr('  --no-listen    本窗口不注册监听，仍可主动向其他窗口发送任务', '  --no-listen    Disable inbound peer requests'),
+      tr('  --peer-policy  本次使用 confirm 逐次确认或 auto 自动接收', '  --peer-policy  Override saved policy with confirm or auto'),
+      tr('  -h, --help     查看帮助信息', '  -h, --help     Show help'),
+      tr('  -v, --version  查看 Pi Chat 版本', '  -v, --version  Print version'),
       '',
     ].join('\n'));
     return;
   }
+  const policy = values['peer-policy'];
+  if (policy !== undefined && policy !== 'confirm' && policy !== 'auto') throw new Error(tr('--peer-policy 仅支持 confirm 或 auto', '--peer-policy must be confirm or auto'));
   const cwd = resolve(values.cwd);
-  if (!(await stat(cwd)).isDirectory()) throw new Error('工作目录无效 · ' + cwd);
-  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('请在 Rex 或其他交互式终端中启动。');
+  if (!(await stat(cwd)).isDirectory()) throw new Error(tr('工作目录无效 · ', 'Invalid working directory · ') + cwd);
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(tr('请在 Rex 或其他交互式终端中启动。', 'Run in an interactive terminal.'));
   const executable = values.pi.includes(sep) || values.pi.includes('/') ? resolve(values.pi) : values.pi;
   const terminal = new TerminalInput(process.stdin);
   const peerId = makePeerId();
-  const peerName = values.name?.trim() || basename(cwd) || peerId;
+  const peerName = oneLine(values.name ?? '').replace(/^@+/, '').trim() || basename(cwd).replace(/^@+/, '') || peerId;
   const orchestratorExt = fileURLToPath(new URL('./orchestrator-extension.js', import.meta.url));
   const chat = new Chat({
     cwd,
@@ -87,13 +124,10 @@ async function main(): Promise<void> {
     },
   });
   let onPeerNotice: ((note: string) => void) | undefined;
-  const peer = createChatPeerServer(chat, {
-    id: peerId,
-    name: peerName,
-    cwd,
+  const listener = await startPeerListener(chat, {
+    id: peerId, name: peerName, override: values['no-listen'] ? 'off' : policy,
     onIncoming: note => onPeerNotice?.(note),
   });
-  await peer.server.start().catch(() => undefined);
   // Ink probes the keyboard during render. Disable TTY echo before the reply
   // arrives so it cannot leave visible control codes on the transparent top row.
   const icons = rexContext() ? new IconLayer() : undefined;
@@ -133,7 +167,7 @@ async function main(): Promise<void> {
     let clearScreen = () => {};
     const app = render(
       <IconTeardown icons={icons} onUnmount={closeIcons}>
-        <App chat={chat} terminal={terminal} peerServer={peer.server}
+        <App chat={chat} terminal={terminal} listener={listener}
           onBindPeerNotice={fn => { onPeerNotice = fn; }}
           onRedraw={() => { clearScreen(); safeStdoutWrite('\x1b[H\x1b[2J'); }}/>
       </IconTeardown>,
@@ -195,7 +229,7 @@ async function main(): Promise<void> {
   } finally {
     restoreTerminal();
     process.off('exit', restoreTerminal);
-    await peer.dispose().catch(() => undefined);
+    await listener.dispose().catch(() => undefined);
     await chat.close();
     process.stdout.off('error', ignoreStdoutError);
   }

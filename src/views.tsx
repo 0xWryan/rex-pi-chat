@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {Box, Text} from 'ink';
 import {memo, type ReactNode} from 'react';
 
@@ -115,7 +116,7 @@ export const Toast = memo(function Toast({feedback, width, onQuote}: {
   return <Box height={1} paddingX={1} backgroundColor={color.surfaceAlt} flexShrink={0}>
     <Text color={tone}>{icon} </Text>
     <Cut text={oneLine(text)} width={Math.max(1, width - 4 - (quote ? 6 : 0))} tone={color.text}/>
-    {quote && <Action label="引用" onPress={() => onQuote(quote)}/>}
+    {quote && <Action label={tr('引用', 'Quote')} onPress={() => onQuote(quote)}/>}
   </Box>;
 });
 
@@ -144,7 +145,7 @@ export type ChatRow = RenderedRow & {
 const MAX_TOOL_OUTPUT_LINES = 80;
 
 const BLANK_ROW: ChatRow = {text: ''};
-const FORK_BANNER_ROW: ChatRow = {text: '从对话分叉', forkBanner: true, skipSelection: true, continued: false};
+const FORK_BANNER_ROW: ChatRow = {text: tr('从对话分叉', 'Forked from'), forkBanner: true, skipSelection: true, continued: false};
 
 const markdownCache = new WeakMap<Item, {width: number; anchor: number; expandKey: string; palette: typeof color; rows: ChatRow[]}>();
 const replyCache = new WeakMap<Item, {width: number; anchor: number; model?: ActiveModel; modelNames?: ModelNames; row: ChatRow}>();
@@ -227,12 +228,12 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, anchor: 
   }
   const lines = item.text.split('\n');
   const rows: ChatRow[] = [{
-    text: '已思考' + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
+    text: tr('已思考', 'Thought') + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
     tone: color.muted,
     italic: false,
     marker: open ? '▾' : '▸',
     markerTone: color.muted,
-    status: open ? {text: lines.length + ' 行', tone: color.faint} : undefined,
+    status: open ? {text: lines.length + tr(' 行', ' lines'), tone: color.faint} : undefined,
     tool: item.id,
     continued: false,
     anchor,
@@ -253,7 +254,7 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, anchor: 
     }
     if (lines.length > MAX_TOOL_OUTPUT_LINES) {
       rows.push({
-        text: `… 已省略其余 ${lines.length - MAX_TOOL_OUTPUT_LINES} 行`,
+        text: tr(`… 已省略其余 ${lines.length - MAX_TOOL_OUTPUT_LINES} 行`, `… ${lines.length - MAX_TOOL_OUTPUT_LINES} lines omitted`),
         tone: color.muted,
         surface: color.tool,
         marker: '│',
@@ -268,27 +269,27 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, anchor: 
 }
 
 const TOOL_LABELS: Record<string, string> = {
-  bash: '命令',
-  read: '读取',
-  edit: '编辑',
-  write: '写入',
-  grep: '搜索',
-  find: '查找',
-  ls: '目录',
-  subagent: '子代理',
+  bash: tr('命令', 'Shell'),
+  read: tr('读取', 'Read'),
+  edit: tr('编辑', 'Edit'),
+  write: tr('写入', 'Write'),
+  grep: tr('搜索', 'Search'),
+  find: tr('查找', 'Find'),
+  ls: tr('目录', 'Directory'),
+  subagent: tr('子代理', 'Agents'),
 };
 
 function toolStatus(tool: ToolItem, spinner: string): NonNullable<ChatRow['status']> {
   switch (tool.status) {
-    case 'failed': return {text: '✗ 失败', tone: color.error};
-    case 'running': return {text: spinner + ' 运行中', tone: color.secondary};
+    case 'failed': return {text: tr('✗ 失败', '✗ Failed'), tone: color.error};
+    case 'running': return {text: spinner + tr(' 运行中', ' Running'), tone: color.secondary};
     case 'done': return {
-      text: tool.duration && tool.duration >= 100 ? '✓ ' + formatDuration(tool.duration) : '✓ 完成',
+      text: tool.duration && tool.duration >= 100 ? '✓ ' + formatDuration(tool.duration) : tr('✓ 完成', '✓ Done'),
       tone: color.success,
     };
-    case 'stopped': return {text: '已停止', tone: color.muted};
-    case 'incomplete': return {text: '未完成', tone: color.muted};
-    default: return {text: '准备中', tone: color.muted};
+    case 'stopped': return {text: tr('已停止', 'Stopped'), tone: color.muted};
+    case 'incomplete': return {text: tr('未完成', 'Incomplete'), tone: color.muted};
+    default: return {text: tr('准备中', 'Starting'), tone: color.muted};
   }
 }
 
@@ -302,7 +303,7 @@ function pushDiffSection(rows: ChatRow[], diffText: string, width: number, overf
   }
   if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
     rows.push({
-      text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} ${overflowLabel}`,
+      text: tr(`… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} ${overflowLabel}`, `… ${allLines.length - MAX_TOOL_OUTPUT_LINES} ${overflowLabel} omitted`),
       tone: color.muted,
       surface: color.tool,
       marker: '│',
@@ -361,13 +362,13 @@ function toolRows(
   const {summary, detail, diff: fallback} = toolArguments(item.args);
   const patch = recordedPatch(item);
   const diff = open && patch && !patch.writes && !patch.unknown
-    ? patch.lines.slice(patch.lines[0] === '@@ 编辑片段 @@' ? 1 : 0).join('\n')
+    ? patch.lines.slice(patch.lines[0] === tr('@@ 编辑片段 @@', '@@ Edits @@') ? 1 : 0).join('\n')
     : fallback;
   const writePreview = !diff ? extractWritePreview(item) : undefined;
-  const label = TOOL_LABELS[item.name] ?? (oneLine(item.name) || '工具');
+  const label = TOOL_LABELS[item.name] ?? (oneLine(item.name) || tr('工具', 'Tools'));
   const running = item.status === 'running' || item.status === 'waiting';
   const failed = item.status === 'failed';
-  const verb = running ? '正在' + (item.name === 'bash' ? '运行' : label) : label;
+  const verb = running ? tr('正在', 'Running ') + (item.name === 'bash' ? tr('运行', 'Run') : label) : label;
   const title = verb + (summary ? (running ? ' ' : '  ') + redactError(oneLine(summary)) : '');
   const local = /^(local-bash-|shell-)/.test(item.id);
   const status = patch ? {text: clip(changeStats([patch]), Math.max(7, width - 20)), tone: color.muted, delta: true}
@@ -401,9 +402,9 @@ function toolRows(
   }
   if (open) {
     if (childTools?.length) {
-      rows.push({text: `子步骤 (${childTools.length})`, tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      rows.push({text: tr(`子步骤 (${childTools.length})`, `Steps (${childTools.length})`), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const child of childTools.slice(-MAX_TOOL_OUTPUT_LINES)) {
-        const childLabel = TOOL_LABELS[child.name] ?? (oneLine(child.name) || '工具');
+        const childLabel = TOOL_LABELS[child.name] ?? (oneLine(child.name) || tr('工具', 'Tools'));
         const childSummary = toolArguments(child.args).summary;
         const icon = child.status === 'failed' ? '✗' : child.status === 'running' ? spinner : child.status === 'done' ? '✓' : '→';
         const line = `${icon} ${childLabel}${childSummary ? ' ' + childSummary : ''}`;
@@ -419,14 +420,14 @@ function toolRows(
       }
     }
     if (diff) {
-      rows.push({text: '变更预览', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
-      pushDiffSection(rows, diff, width, '行变更', anchor);
+      rows.push({text: tr('变更预览', 'Changes'), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      pushDiffSection(rows, diff, width, tr('行变更', 'changed lines'), anchor);
     } else if (writePreview) {
       const allLines = writePreview.content.split('\n');
       const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
       const numWidth = String(shown.length).length;
       rows.push({
-        text: `写入预览 (${allLines.length} 行)`,
+        text: tr(`写入预览 (${allLines.length} 行)`, `Write preview (${allLines.length} lines)`),
         tone: color.muted,
         surface: color.tool,
         marker: '│',
@@ -450,7 +451,7 @@ function toolRows(
       }
       if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
         rows.push({
-          text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行内容`,
+          text: tr(`… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行内容`, `… ${allLines.length - MAX_TOOL_OUTPUT_LINES} lines omitted`),
           tone: color.muted,
           surface: color.tool,
           marker: '│',
@@ -463,9 +464,9 @@ function toolRows(
     const outputText = (item.status === 'failed' ? redactError(item.output) : item.output).trimEnd();
     const hasUnifiedDiff = !diff && /(?:^|\n)[+-](?!\+\+|--)/.test(outputText) && outputText.includes('@@');
     if (outputText) {
-      rows.push({text: '输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      rows.push({text: tr('输出', 'Output'), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       if (hasUnifiedDiff) {
-        pushDiffSection(rows, outputText, width, '行输出', anchor);
+        pushDiffSection(rows, outputText, width, tr('行输出', 'output lines'), anchor);
       } else {
         const allLines = outputText.split('\n');
         const shown = allLines.slice(0, MAX_TOOL_OUTPUT_LINES);
@@ -477,7 +478,7 @@ function toolRows(
         }
         if (allLines.length > MAX_TOOL_OUTPUT_LINES) {
           rows.push({
-            text: `… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行输出`,
+            text: tr(`… 已省略其余 ${allLines.length - MAX_TOOL_OUTPUT_LINES} 行输出`, `… ${allLines.length - MAX_TOOL_OUTPUT_LINES} output lines omitted`),
             tone: color.muted,
             surface: color.tool,
             marker: '│',
@@ -488,12 +489,12 @@ function toolRows(
         }
       }
     } else if (!diff && !writePreview && !hasChildren) {
-      rows.push({text: '暂无输出', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      rows.push({text: tr('暂无输出', 'No output'), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
     }
     const argumentsVisible = !detail.includes('\n') && oneLine(detail) === summary
       && widthOf(title) <= width - 7 - widthOf(status?.text ?? '');
     if (detail && !writePreview && (patch?.unknown || (!diff && !argumentsVisible))) {
-      rows.push({text: '参数', tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
+      rows.push({text: tr('参数', 'Arguments'), tone: color.muted, surface: color.tool, marker: '│', markerTone: color.border, continued: false, anchor});
       for (const rawLine of detail.split('\n')) {
         const wrapped = wrap(rawLine, Math.max(8, width - 4), true);
         wrapped.forEach((text, idx) => {
@@ -508,13 +509,13 @@ function toolRows(
 
 function subagentAgentStatus(agent: SubagentAgent, spinner: string): NonNullable<ChatRow['status']> {
   switch (agent.status) {
-    case 'failed': return {text: '✗ 失败', tone: color.error};
-    case 'running': return {text: spinner + ' 运行中', tone: color.codeKeyword};
-    case 'pending': return {text: '○ 等待', tone: color.faint};
-    case 'stopped': return {text: '已停止', tone: color.warning};
-    case 'delivered': return {text: '↗ 已投递', tone: color.secondary};
+    case 'failed': return {text: tr('✗ 失败', '✗ Failed'), tone: color.error};
+    case 'running': return {text: spinner + tr(' 运行中', ' Running'), tone: color.codeKeyword};
+    case 'pending': return {text: tr('○ 等待', '○ Waiting'), tone: color.faint};
+    case 'stopped': return {text: tr('已停止', 'Stopped'), tone: color.warning};
+    case 'delivered': return {text: tr('↗ 已投递', '↗ Delivered'), tone: color.secondary};
     case 'done': return {
-      text: agent.durationMs && agent.durationMs >= 100 ? '✓ ' + formatDuration(agent.durationMs) : '✓ 完成',
+      text: agent.durationMs && agent.durationMs >= 100 ? '✓ ' + formatDuration(agent.durationMs) : tr('✓ 完成', '✓ Done'),
       tone: color.success,
     };
   }
@@ -531,15 +532,15 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
   const failed = counts.failed > 0;
   const headerTone = failed ? color.error : running ? color.secondary : color.muted;
   const status: NonNullable<ChatRow['status']> = running
-    ? {text: spinner + ' 运行中', tone: color.codeKeyword}
+    ? {text: spinner + tr(' 运行中', ' Running'), tone: color.codeKeyword}
     : failed
-      ? {text: `✗ ${counts.failed} 失败`, tone: color.error}
+      ? {text: tr(`✗ ${counts.failed} 失败`, `✗ ${counts.failed} failed`), tone: color.error}
       : run.status === 'stopped'
-        ? {text: '已停止', tone: color.warning}
+        ? {text: tr('已停止', 'Stopped'), tone: color.warning}
         : run.status === 'delivered'
-          ? {text: '↗ 已投递', tone: color.secondary}
+          ? {text: tr('↗ 已投递', '↗ Delivered'), tone: color.secondary}
           : {
-            text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : '✓ 完成',
+            text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : tr('✓ 完成', '✓ Done'),
             tone: color.success,
           };
 
@@ -564,7 +565,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
     for (const phase of run.phases) {
       if (showPhases) {
         rows.push({
-          text: `阶段 ${phase.index} · ${phase.title}`,
+          text: tr(`阶段 ${phase.index} · ${phase.title}`, `Phase ${phase.index} · ${phase.title}`),
           tone: color.muted,
           surface: color.tool,
           marker: '│',
@@ -602,7 +603,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
     }
     if (width >= 36) {
       rows.push({
-        text: '点击子代理查看完整输出 · Ctrl+A 打开子代理面板',
+        text: tr('点击子代理查看完整输出 · Ctrl+A 打开子代理面板', 'Select for details · Ctrl+A Agents'),
         tone: color.faint,
         surface: color.tool,
         marker: '│',
@@ -622,12 +623,12 @@ function errorRows(item: Item & {text: string}, width: number, open: boolean, an
   if (cached?.width === width && cached.anchor === anchor && cached.open === open && cached.palette === color) return cached.rows;
   const parsed = parseError(item.text);
   const auth = /API[_ ]?KEY|401|unauthorized/i.test(parsed.title + parsed.message);
-  const summary = auth ? '模型认证失败' : parsed.title;
-  const detail = auth ? '请检查 API 密钥或切换模型。' : parsed.hint || clip(oneLine(parsed.message), width - 5);
+  const summary = auth ? tr('模型认证失败', 'Model authentication failed') : parsed.title;
+  const detail = auth ? tr('请检查 API 密钥或切换模型。', 'Check your API key or switch models.') : parsed.hint || clip(oneLine(parsed.message), width - 5);
   const style = {surface: color.errorBg, marker: '│', markerTone: color.error, anchor};
   const rows: ChatRow[] = [{...style, text: summary, tone: color.error, bold: true, continued: false}];
   for (const row of wrapRows(detail, Math.max(8, width - 4))) rows.push({...style, ...row, tone: color.secondary});
-  rows.push({text: open ? '收起' : '详情', tool: item.id, errorAction: true, continued: false, anchor});
+  rows.push({text: open ? tr('收起', 'Hide') : tr('详情', 'Details'), tool: item.id, errorAction: true, continued: false, anchor});
   if (open) {
     for (const row of wrapRows(parsed.title + '\n' + parsed.message, Math.max(8, width - 4))) {
       rows.push({...style, ...row, tone: color.secondary});
@@ -659,8 +660,8 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
   const accent = resolved ? color.success : color.warning;
   const meta = {requestId: item.requestId, runId: item.runId, agent: item.agent, resolved};
   const headerText = resolved
-    ? `已回复子代理 · ${item.agent}`
-    : `子代理请求决策 · ${item.agent}`;
+    ? tr(`已回复子代理 · ${item.agent}`, `Agent answered · ${item.agent}`)
+    : tr(`子代理请求决策 · ${item.agent}`, `Agent decision · ${item.agent}`);
   const rows: ChatRow[] = [{
     text: headerText,
     tone: resolved ? color.muted : color.warning,
@@ -668,7 +669,7 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
     surface: color.tool,
     marker: resolved ? '✓' : '!',
     markerTone: accent,
-    status: resolved ? {text: '已处理', tone: color.success} : {text: '点击回复', tone: color.warning},
+    status: resolved ? {text: tr('已处理', 'Resolved'), tone: color.success} : {text: tr('点击回复', 'Reply'), tone: color.warning},
     tool: resolved ? undefined : item.id,
     supervisor: meta,
     continued: false,
@@ -690,7 +691,7 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
   }
   if (resolved && item.replyText) {
     rows.push({
-      text: '回复  ' + oneLine(item.replyText),
+      text: tr('回复  ', 'Reply  ') + oneLine(item.replyText),
       tone: color.secondary,
       surface: color.tool,
       marker: '│',
@@ -700,7 +701,7 @@ function supervisorRows(item: SupervisorRequestItem, width: number, anchor: numb
     });
   } else if (!resolved) {
     rows.push({
-      text: '点击选择：批准执行 / 继续待命 / 改派任务',
+      text: tr('点击选择：批准执行 / 继续待命 / 改派任务', 'Approve / wait / reassign'),
       tone: color.faint,
       surface: color.tool,
       marker: '│',
@@ -733,9 +734,9 @@ function turnChangesRow(item: Item, changes: TurnFileChange[], anchor: number, i
     return cached.row;
   }
   const stats = changeStats(changes);
-  const text = (width < 32 ? '本轮 ' : '本轮变更 ') + changes.length + ' 个文件';
+  const text = (width < 32 ? tr('本轮 ', 'Turn ') : tr('本轮变更 ', 'Changes ')) + changes.length + tr(' 个文件', ' files');
   const room = width - widthOf(text) - 7;
-  const detail = [stats + '  查看变更', stats, '查看'].find(label => widthOf(label) <= room);
+  const detail = [stats + tr('  查看变更', '  Review changes'), stats, tr('查看', 'View')].find(label => widthOf(label) <= room);
   const row: ChatRow = {
     text, tone: color.secondary, marker: '▸', markerTone: color.muted,
     status: detail ? {text: detail, tone: color.muted, delta: true} : undefined,
@@ -884,9 +885,9 @@ function explorationSummary(tools: ToolItem[], width: number): string {
     const args = tool.args as {path?: string; file_path?: string} | undefined;
     read.add(args?.path || args?.file_path || tool.id);
   }
-  const full = [read.size && '读取 ' + read.size + ' 个文件', searches && '检索 ' + searches + ' 次'].filter(Boolean).join('，');
+  const full = [read.size && tr('读取 ', 'Read ') + read.size + tr(' 个文件', ' files'), searches && tr('检索 ', 'Search ') + searches + tr(' 次', ' times')].filter(Boolean).join('，');
   return widthOf(full) <= width - 3 ? full
-    : [read.size && '读取 ' + read.size, searches && '检索 ' + searches].filter(Boolean).join(' · ');
+    : [read.size && tr('读取 ', 'Read ') + read.size, searches && tr('检索 ', 'Search ') + searches].filter(Boolean).join(' · ');
 }
 
 function commandKey(item: ToolItem): string | undefined {
@@ -1150,7 +1151,7 @@ function chatRowsAt(
           } else if (item.status === 'done' && failedCommands.has(key)) {
             for (const index of failedCommands.get(key)!) {
               const failed = rows[index]!;
-              rows[index] = {...failed, tone: color.muted, markerTone: color.muted, status: {text: '重试成功', tone: color.muted}};
+              rows[index] = {...failed, tone: color.muted, markerTone: color.muted, status: {text: tr('重试成功', 'Retry succeeded'), tone: color.muted}};
               if (rows[index + 1]?.anchor === failed.anchor) rows[index + 1] = {...rows[index + 1]!, tone: color.faint};
             }
             failedCommands.delete(key);
@@ -1211,7 +1212,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
     </Row>;
   }
   if (row.forkBanner) {
-    const label = '从对话分叉';
+    const label = tr('从对话分叉', 'Forked from');
     const centerWidth = widthOf(label);
     if (width < centerWidth + 6) {
       return <HitBox width={width} height={1} onPress={onInfo} aria-role="button" aria-label={label}>
@@ -1231,10 +1232,10 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   }
   if (row.bubble) {
     if (row.bubble.edge) return <HitBox width={width} height={1} backgroundColor={color.bubble}
-      onPress={onInfo} aria-role="button" aria-label="消息操作"/>;
+      onPress={onInfo} aria-role="button" aria-label={tr('消息操作', 'Message actions')}/>;
     const {textWidth, first, time} = row.bubble;
     return <HitBox width={width} height={1} backgroundColor={color.bubble}
-      onPress={onInfo} aria-role="button" aria-label="消息操作">
+      onPress={onInfo} aria-role="button" aria-label={tr('消息操作', 'Message actions')}>
       <Text color={color.brand}>{first ? '  ❯ ' : '    '}</Text>
       <Box flexGrow={1}>{highlighted ?? <PromptText text={row.text} width={textWidth} isFirstLine={Boolean(first)} bold={row.bold}/>}</Box>
       {first && time && <Text color={color.muted}>{time}  </Text>}
@@ -1252,9 +1253,9 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       <Text color={border}>{lang ? '╭─ ' : '╭'}</Text>
       {lang && <Text color={color.muted}>{lang}</Text>}
       <Text color={border}>{(lang ? ' ' : '') + '─'.repeat(fill) + ' '}</Text>
-      {showView && <Action label="查看" padding={0} tone={color.muted} onPress={onInfo} ariaLabel="查看完整代码"/>}
+      {showView && <Action label={tr('查看', 'View')} padding={0} tone={color.muted} onPress={onInfo} ariaLabel={tr('查看完整代码', 'View code')}/>}
       <HitBox width={showView ? 5 : 3} height={1} paddingLeft={showView ? 2 : 0} paddingRight={1}
-        onPress={onCopy} aria-role="button" aria-label="复制代码">
+        onPress={onCopy} aria-role="button" aria-label={tr('复制代码', 'Copy code')}>
         <Icon name="copy" done={done === 'copy'}/>
       </HitBox>
       <Text color={border}>─╮</Text>
@@ -1289,16 +1290,16 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   }
   if (row.errorAction) {
     return <Row width={width} background={surface || color.errorBg} padding={1}>
-      {onModel && <Action label="切换模型" onPress={onModel}/>}
+      {onModel && <Action label={tr('切换模型', 'Switch model')} onPress={onModel}/>}
       <Action label={row.text} padding={0} onPress={() => onPress?.({x: 0, y: 0})}/>
     </Row>;
   }
   if (row.copy) {
     return <Row width={width}>
-      <HitBox width={4} height={1} aria-role="button" aria-label="复制回复" onPress={onCopy}>
+      <HitBox width={4} height={1} aria-role="button" aria-label={tr('复制回复', 'Copy reply')} onPress={onCopy}>
         <Icon name="copy" done={done === 'copy'}/>
       </HitBox>
-      {row.forkTurn !== undefined && <HitBox width={4} height={1} aria-role="button" aria-label="从此回复分叉会话" onPress={onFork}>
+      {row.forkTurn !== undefined && <HitBox width={4} height={1} aria-role="button" aria-label={tr('从此回复分叉会话', 'Fork here')} onPress={onFork}>
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
       <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
@@ -1318,7 +1319,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       : <Text color={row.markerTone ?? row.status?.tone ?? color.border}> {row.marker} </Text>)}
     <Between left={highlighted ?? <Cut text={row.text} width={Math.max(1, width - prefix - suffix)} tone={row.tone} bold={row.bold} italic={row.italic}/>}
       right={row.status && (row.spinStatus
-        ? <Spinner tone={row.status.tone} prefix="  " suffix=" 运行中  "/>
+        ? <Spinner tone={row.status.tone} prefix="  " suffix={tr(' 运行中  ', ' Running  ')}/>
         : <Text color={row.status.tone}>  {row.status.delta ? row.status.text.split(/([+-]\d+)/).map((part, i) =>
           <Text key={i} color={part.startsWith('+') ? color.success : part.startsWith('-') ? color.error : row.status?.tone}>{part}</Text>) : row.status.text}  </Text>)}/>
   </HitBox>;

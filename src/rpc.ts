@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import type {
   JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse,
@@ -76,7 +77,7 @@ export class PiProcess {
       clearTimeout(this.stdinErrorTimer);
       this.stdinErrorTimer = setTimeout(() => {
         if (this.stopped || this.exited || this.closed) return;
-        this.fail(new Error(['Pi 输入管道异常 (' + errorText(error) + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
+        this.fail(new Error([tr('Pi 输入管道异常 (', 'Pi input error (') + errorText(error) + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
       }, 150);
       this.stdinErrorTimer.unref();
     });
@@ -86,7 +87,7 @@ export class PiProcess {
       this.exited = true;
       this.closed = true;
       this.fail(error.code === 'ENOENT'
-        ? new Error('找不到 Pi，请确认 pi 在 PATH 中，或用 --pi 指定可执行文件。')
+        ? new Error(tr('找不到 Pi，请确认 pi 在 PATH 中，或用 --pi 指定可执行文件。', 'Pi not found. Check PATH or use --pi.'))
         : error);
     });
     const finishExit = (code: number | null, signal: NodeJS.Signals | null) => {
@@ -95,7 +96,7 @@ export class PiProcess {
       this.exited = true;
       this.closed = true;
       this.flushPartial();
-      this.fail(new Error(['Pi 进程已退出 (' + (code ?? signal ?? 'unknown') + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
+      this.fail(new Error([tr('Pi 进程已退出 (', 'Pi exited (') + (code ?? signal ?? 'unknown') + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
     };
     child.once('exit', (code, signal) => {
       this.exited = true;
@@ -120,7 +121,7 @@ export class PiProcess {
     return new Promise((resolve, reject) => {
       const stdin = this.child?.stdin;
       if (!this.child || !stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
-        reject(new Error('Pi 未连接'));
+        reject(new Error(tr('Pi 未连接', 'Pi disconnected')));
         return;
       }
       const id = String(++this.sequence);
@@ -133,7 +134,7 @@ export class PiProcess {
       }
       const timer = timeout > 0 ? setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error('Pi 响应超时 · ' + command.type));
+        reject(new Error(tr('Pi 响应超时 · ', 'Pi timed out · ') + command.type));
       }, timeout) : undefined;
       this.pending.set(id, {command: command.type, resolve: data => resolve(data as Data<C['type']>), reject, timer});
       try {
@@ -166,7 +167,7 @@ export class PiProcess {
     this.writeQueue.length = 0;
     this.draining = false;
     this.child?.stdin.off('drain', this.flushWrites);
-    this.fail(new Error('Pi 已关闭'));
+    this.fail(new Error(tr('Pi 已关闭', 'Pi closed')));
     const child = this.child;
     if (!child || this.exited || this.closed || child.exitCode !== null || child.signalCode !== null) {
       this.exited = true;
@@ -222,7 +223,7 @@ export class PiProcess {
   private enqueueWrite(line: string): void {
     const stdin = this.child?.stdin;
     if (!stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
-      throw new Error('Pi 未连接');
+      throw new Error(tr('Pi 未连接', 'Pi disconnected'));
     }
     if (this.draining) {
       this.writeQueue.push(line);
@@ -319,7 +320,7 @@ export class PiProcess {
       this.pending.delete(record.id);
       clearTimeout(request.timer);
       if (record.success) request.resolve('data' in record ? record.data : undefined);
-      else request.reject(new Error(record.error || 'Pi RPC 错误'));
+      else request.reject(new Error(record.error || tr('Pi RPC 错误', 'Pi RPC error')));
     } else if (!this.stopped) {
       try {
         this.onEvent(record);

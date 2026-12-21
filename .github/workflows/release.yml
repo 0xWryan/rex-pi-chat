@@ -1,0 +1,104 @@
+name: Prepare Pi Chat release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the selected stable version tag to npm and GitHub
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pi-chat-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check lockfile version
+        run: |
+          node -e '
+            const {version} = require("./package.json");
+            const lock = require("./package-lock.json");
+            if (lock.version !== version || lock.packages?.[""]?.version !== version)
+              throw new Error("Synchronize package-lock.json with package.json before releasing");
+          '
+      - name: Check stable version and tag
+        if: inputs.publish
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$GITHUB_REF" = "refs/tags/v$version"
+      - name: Build and verify the exact release archive
+        id: build
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm pkg delete private
+          npm pkg set piChatChannel=stable
+          cp package-lock.json npm-shrinkwrap.json
+          archive=$(npm pack --silent --ignore-scripts)
+          test "$archive" = "rex-pi-chat-$(node -p 'require("./package.json").version').tgz"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          tar -tf "$archive" | grep -Fx package/npm-shrinkwrap.json
+          npm publish --dry-run --ignore-scripts --access public "./$archive"
+          export npm_config_prefix="$RUNNER_TEMP/pi-chat"
+          export PATH="$npm_config_prefix/bin:$PATH"
+          npm install --global --ignore-scripts "./$archive"
+          sha256sum "$archive" > SHA256SUMS
+          cd "$RUNNER_TEMP"
+          pi-chat --version
+          pi-chat doctor --json
+          pi-chat pi --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-package
+          path: |
+            ${{ steps.build.outputs.archive }}
+            SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-package
+      - name: Publish the verified tarball via npm trusted publishing
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="rex-pi-chat-${GITHUB_REF_NAME#v}.tgz"
+          test -f "$archive" && test ! -L "$archive" || exit 1
+          sha256sum "$archive" | cmp - SHA256SUMS
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          npm publish "./$archive" --ignore-scripts --access public --provenance --registry=https://registry.npmjs.org/
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "$ARCHIVE" SHA256SUMS

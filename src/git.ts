@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {lstat, open, realpath} from 'node:fs/promises';
@@ -296,21 +297,21 @@ async function readUntrackedPreview(cwd: string, relPath: string): Promise<{adde
   try {
     const fullPath = join(cwd, relPath);
     const info = await lstat(fullPath);
-    if (!info.isFile()) return {added: 0, lines: ['(非普通文件)']};
+    if (!info.isFile()) return {added: 0, lines: [tr('(非普通文件)', '(not a regular file)')]};
     fh = await open(fullPath, 'r');
     const buf = Buffer.alloc(32 * 1024);
     const {bytesRead} = await fh.read(buf, 0, buf.length, 0);
     const slice = buf.subarray(0, bytesRead);
-    if (slice.includes(0)) return {added: 0, lines: ['(二进制新文件)']};
+    if (slice.includes(0)) return {added: 0, lines: [tr('(二进制新文件)', '(new binary file)')]};
     const text = slice.toString('utf8').replace(/\r\n?/g, '\n');
     const rawLines = text.split('\n');
     if (rawLines.length > 1 && rawLines.at(-1) === '') rawLines.pop();
     const preview = rawLines.slice(0, 160).map(line => '+' + line);
-    if (info.size > buf.length) preview.push('… 文件较大，仅预览前 32 KiB');
-    else if (rawLines.length > 160) preview.push(`… 其余 ${rawLines.length - 160} 行已省略`);
+    if (info.size > buf.length) preview.push(tr('… 文件较大，仅预览前 32 KiB', '… First 32 KiB only'));
+    else if (rawLines.length > 160) preview.push(tr(`… 其余 ${rawLines.length - 160} 行已省略`, `… ${rawLines.length - 160} lines omitted`));
     return {added: rawLines.length, lines: [`diff --git a/${relPath} b/${relPath}`, 'new file (untracked)', ...preview]};
   } catch {
-    return {added: 0, lines: ['(无法读取文件内容)']};
+    return {added: 0, lines: [tr('(无法读取文件内容)', '(cannot read)')]};
   } finally {
     await fh?.close().catch(() => undefined);
   }
@@ -324,7 +325,7 @@ export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
   ]);
   // Outside a repository, diff --cached can report an option error before ls-files fails.
   if (results.some(r => r.status === 'rejected' && /not a git repository/i.test(r.reason?.stderr ?? ''))) {
-    throw new Error('当前目录不是 Git 仓库');
+    throw new Error(tr('当前目录不是 Git 仓库', 'Not a Git repository'));
   }
   const [unstagedDiff, stagedDiff, untrackedRaw] = results.map(result => {
     if (result.status === 'rejected') throw result.reason;
@@ -421,13 +422,13 @@ export function isValidWorktreeBranchName(name: string): boolean {
 export async function addWorktree(cwd: string, rawName: string): Promise<string> {
   const name = rawName.trim();
   if (!isValidWorktreeBranchName(name)) {
-    throw new Error('分支/Worktree 名称不合法');
+    throw new Error(tr('分支/Worktree 名称不合法', 'Invalid branch or worktree name'));
   }
   const top = await git(cwd, [...SAFE_READ_FLAGS, 'rev-parse', '--show-toplevel']);
   const safeSlug = name.replace(/\//g, '-');
   const target = join(dirname(top), `${basename(top)}-${safeSlug}`);
   if (existsSync(target)) {
-    throw new Error(`目标目录已存在: ${target}`);
+    throw new Error(tr(`目标目录已存在: ${target}`, `Directory exists: ${target}`));
   }
   const branches = await localBranches(cwd).catch((): string[] => []);
   if (branches.includes(name)) {

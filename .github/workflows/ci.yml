@@ -1,6 +1,7 @@
 name: Pi Chat CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -20,10 +21,10 @@ jobs:
           - os: macos-latest
             node: '22.19.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -37,11 +38,14 @@ jobs:
           export PATH="$npm_config_prefix/bin:$PATH"
           cp package-lock.json npm-shrinkwrap.json
           archive=$(npm pack --silent --ignore-scripts)
+          test "$archive" = "rex-pi-chat-$(node -p 'require("./package.json").version').tgz"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
           tar -tf "$archive" | grep -Fx package/npm-shrinkwrap.json
           npm install -g --ignore-scripts "./$archive"
           cd "$RUNNER_TEMP"
           pi-chat --version
           pi-chat --help
+          pi-chat doctor --json
           pi-chat pi --version
           npm uninstall -g rex-pi-chat
           test ! -e "$npm_config_prefix/bin/pi-chat"

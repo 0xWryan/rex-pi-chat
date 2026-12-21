@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {cleanText} from './text.js';
 import type {Item, ToolItem} from './transcript.js';
 
@@ -42,7 +43,7 @@ export function recordedPatch(tool: ToolItem): Patch | undefined {
     }
   } else if (tool.name === 'write' && typeof args.content === 'string') {
     writes = 1;
-    lines.push('@@ 写入内容 · 未记录原文件 @@');
+    lines.push(tr('@@ 写入内容 · 未记录原文件 @@', '@@ Write · original unavailable @@'));
     for (const line of linesOf(args.content)) lines.push('  ' + line);
   } else {
     for (const edit of Array.isArray(args.edits) ? args.edits : [args]) {
@@ -50,7 +51,7 @@ export function recordedPatch(tool: ToolItem): Patch | undefined {
       const after = edit?.newText ?? edit?.new_string;
       if (typeof before !== 'string' || typeof after !== 'string') {
         unknown = true;
-        lines.push('未记录此次变更的差异');
+        lines.push(tr('未记录此次变更的差异', 'No diff recorded'));
         continue;
       }
       const a = linesOf(before), b = linesOf(after);
@@ -58,12 +59,12 @@ export function recordedPatch(tool: ToolItem): Patch | undefined {
       const limit = Math.min(a.length, b.length);
       while (start < limit && a[start] === b[start]) start++;
       while (end < limit - start && a.at(-end - 1) === b.at(-end - 1)) end++;
-      lines.push('@@ 编辑片段 @@');
+      lines.push(tr('@@ 编辑片段 @@', '@@ Edits @@'));
       for (const line of a.slice(0, start)) lines.push('  ' + line);
       for (const line of a.slice(start, a.length - end)) lines.push('- ' + line);
       for (const line of b.slice(start, b.length - end)) lines.push('+ ' + line);
       for (const line of a.slice(a.length - end)) lines.push('  ' + line);
-      if (before.endsWith('\n') !== after.endsWith('\n')) lines.push(after.endsWith('\n') ? '增加末尾换行' : '删除末尾换行');
+      if (before.endsWith('\n') !== after.endsWith('\n')) lines.push(after.endsWith('\n') ? tr('增加末尾换行', 'Added final newline') : tr('删除末尾换行', 'Removed final newline'));
     }
   }
   const patch = {
@@ -112,6 +113,6 @@ export function changeStats(files: TurnFileChange[]): string {
   const added = files.reduce((sum, f) => sum + f.added, 0);
   const removed = files.reduce((sum, f) => sum + f.removed, 0);
   const writes = files.reduce((sum, f) => sum + (f.writes ?? 0), 0);
-  return [added && '+' + added, removed && '-' + removed, writes && '写入 ' + writes + ' 次',
-    files.some(f => f.unknown) && '缺少差异'].filter(Boolean).join(' ') || '无行差异';
+  return [added && '+' + added, removed && '-' + removed, writes && tr('写入 ', 'Writes ') + writes + tr(' 次', ' times'),
+    files.some(f => f.unknown) && tr('缺少差异', 'Missing diff')].filter(Boolean).join(' ') || tr('无行差异', 'No line changes');
 }

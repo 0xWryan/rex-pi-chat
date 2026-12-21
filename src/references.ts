@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
 import {access, readdir, realpath, stat} from 'node:fs/promises';
@@ -207,7 +208,7 @@ export async function openProjectFile(cwd: string, target: string): Promise<void
   const file = await realpath(resolve(cwd, target.slice(0, target.length - suffix.length)));
   const path = relative(await realpath(cwd), file);
   if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path) || !(await stat(file)).isFile()) {
-    throw new Error('仅可打开项目内的文件');
+    throw new Error(tr('仅可打开项目内的文件', 'Only project files can be opened'));
   }
 
   const gotoArgs = gotoLine ? ['--goto', file + gotoLine] : [file];

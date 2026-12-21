@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {open, readFile, realpath, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {isAbsolute, relative} from 'node:path';
@@ -579,7 +580,7 @@ function buildAgentFromTool(
       durationMs,
       activities: childActivities,
       output,
-      error: status === 'failed' ? (oneLine(output) || '执行失败') : undefined,
+      error: status === 'failed' ? (oneLine(output) || tr('执行失败', 'Failed')) : undefined,
       ...(asyncDone?.sessionFile ? {sessionFile: asyncDone.sessionFile} : {}),
     };
   }
@@ -1062,25 +1063,25 @@ export function runCounts(run: SubagentRun): Record<SubagentStatus | 'total', nu
 export function formatRunSummary(run: SubagentRun): string {
   const {total, done, delivered, running, pending, failed, stopped} = runCounts(run);
   const finished = done + failed + stopped;
-  const label = run.mode === 'chain' ? '子代理流水线' : total > 1 ? '并行子代理' : `子代理 ${run.agents[0]?.name ?? ''}`.trim();
-  if (delivered === total && total > 0) return `${label} · 已投递`;
+  const label = run.mode === 'chain' ? tr('子代理流水线', 'Agent pipeline') : total > 1 ? tr('并行子代理', 'Parallel agents') : tr(`子代理 ${run.agents[0]?.name ?? ''}`, `Agent ${run.agents[0]?.name ?? ''}`).trim();
+  if (delivered === total && total > 0) return tr(`${label} · 已投递`, `${label} · Delivered`);
   if (running > 0 || pending > 0 || delivered > 0) {
-    const parts = [`${finished}/${total} 完成`];
-    if (delivered > 0) parts.push(`${delivered} 已投递`);
-    if (running > 0) parts.push(`${running} 运行中`);
-    if (pending > 0) parts.push(`${pending} 等待`);
-    if (failed > 0) parts.push(`${failed} 失败`);
+    const parts = [tr(`${finished}/${total} 完成`, `${finished}/${total} done`)];
+    if (delivered > 0) parts.push(tr(`${delivered} 已投递`, `${delivered} delivered`));
+    if (running > 0) parts.push(tr(`${running} 运行中`, `${running} running`));
+    if (pending > 0) parts.push(tr(`${pending} 等待`, `${pending} waiting`));
+    if (failed > 0) parts.push(tr(`${failed} 失败`, `${failed} failed`));
     return `${label} · ${parts.join(' · ')}`;
   }
   if (failed > 0) {
-    return `${label} · ${done}/${total} 完成 · ${failed} 失败`;
+    return tr(`${label} · ${done}/${total} 完成 · ${failed} 失败`, `${label} · ${done}/${total} done · ${failed} failed`);
   }
   if (stopped > 0) {
-    return `${label} · ${done}/${total} 完成 · ${stopped} 已停止`;
+    return tr(`${label} · ${done}/${total} 完成 · ${stopped} 已停止`, `${label} · ${done}/${total} done · ${stopped} stopped`);
   }
   const names = run.agents.map(a => a.name).slice(0, 3).join(', ');
   const suffix = run.agents.length > 3 ? `${names} +${run.agents.length - 3}` : names;
-  return suffix ? `${label} · ${done}/${total} 完成 (${suffix})` : `${label} · ${done}/${total} 完成`;
+  return suffix ? tr(`${label} · ${done}/${total} 完成 (${suffix})`, `${label} · ${done}/${total} done (${suffix})`) : tr(`${label} · ${done}/${total} 完成`, `${label} · ${done}/${total} done`);
 }
 
 export function formatAgentUsage(agent: SubagentAgent): string {
@@ -1100,12 +1101,12 @@ export type SubagentModalLine = {
 
 export function formatAgentModalLines(agent: SubagentAgent): SubagentModalLine[] {
   const lines: Array<{label: string; tone?: 'text' | 'secondary' | 'muted' | 'success' | 'error' | 'warning'}> = [];
-  const statusLabel = agent.status === 'done' ? '✓ 完成'
-    : agent.status === 'delivered' ? '↗ 已投递'
-    : agent.status === 'running' ? '● 运行中'
-    : agent.status === 'pending' ? '○ 等待中'
-    : agent.status === 'failed' ? '✗ 失败'
-    : '■ 已停止';
+  const statusLabel = agent.status === 'done' ? tr('✓ 完成', '✓ Done')
+    : agent.status === 'delivered' ? tr('↗ 已投递', '↗ Delivered')
+    : agent.status === 'running' ? tr('● 运行中', '● Running')
+    : agent.status === 'pending' ? tr('○ 等待中', '○ Waiting')
+    : agent.status === 'failed' ? tr('✗ 失败', '✗ Failed')
+    : tr('■ 已停止', '■ Stopped');
   const statusTone = agent.status === 'done' ? 'success'
     : agent.status === 'failed' ? 'error'
     : agent.status === 'running' ? 'warning'
@@ -1154,7 +1155,7 @@ export function formatAgentModalLines(agent: SubagentAgent): SubagentModalLine[]
     }
   } else {
     lines.push({
-      label: agent.status === 'running' ? '(运行中，暂无输出…)' : agent.status === 'pending' ? '(等待启动…)' : '(暂无输出)',
+      label: agent.status === 'running' ? tr('(运行中，暂无输出…)', '(running…)') : agent.status === 'pending' ? tr('(等待启动…)', '(waiting…)') : tr('(暂无输出)', '(no output)'),
       tone: 'muted',
     });
   }
@@ -1246,7 +1247,7 @@ export async function readSubagentTrace(agent: SubagentAgent): Promise<SubagentM
           if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
             const lineCount = cleanText(block.thinking).split('\n').length;
             const preview = oneLine(block.thinking).slice(0, 72);
-            steps.push({kind: 'thinking', label: `思考 (${lineCount} 行) · ${preview}`});
+            steps.push({kind: 'thinking', label: tr(`思考 (${lineCount} 行) · ${preview}`, `Reasoning (${lineCount} lines) · ${preview}`)});
           } else if (block.type === 'toolCall') {
             const id = asString(block.id);
             const name = asString(block.name) || 'tool';
@@ -1287,8 +1288,8 @@ export async function readSubagentTrace(agent: SubagentAgent): Promise<SubagentM
   const shown = steps.slice(-MAX_TRACE_STEPS);
   const traceBlock: SubagentModalLine[] = [
     {label: `─── Trace (${steps.length} steps${truncatedFile ? ', tail' : ''}) ───`, tone: 'muted'},
-    ...(truncatedFile ? [{label: '… 文件较大，仅显示末尾 512 KiB 轨迹', tone: 'muted' as const}] : []),
-    ...(steps.length > MAX_TRACE_STEPS ? [{label: `… 已省略前 ${steps.length - MAX_TRACE_STEPS} 步`, tone: 'muted' as const}] : []),
+    ...(truncatedFile ? [{label: tr('… 文件较大，仅显示末尾 512 KiB 轨迹', '… Last 512 KiB only'), tone: 'muted' as const}] : []),
+    ...(steps.length > MAX_TRACE_STEPS ? [{label: tr(`… 已省略前 ${steps.length - MAX_TRACE_STEPS} 步`, `… ${steps.length - MAX_TRACE_STEPS} earlier steps omitted`), tone: 'muted' as const}] : []),
     ...shown.map<SubagentModalLine>(s => ({
       label: s.kind === 'thinking' ? `◌ ${s.label}` : `${s.isError ? '✗' : '→'} ${s.label}`,
       tone: s.isError ? 'error' : s.kind === 'thinking' ? 'secondary' : 'muted',

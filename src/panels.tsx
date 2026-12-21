@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {Box, Text} from 'ink';
 import {homedir} from 'node:os';
 import {sep} from 'node:path';
@@ -20,22 +21,33 @@ const IS_REX = Boolean(rexContext());
 // Four logical pixels across, with half blocks to compensate for tall terminal cells.
 const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
 
-export const Welcome = memo(function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree}: {
+export const Welcome = memo(function Welcome({width, height, onResume, onChangelog, onQuit, project, recent, onSelect, onWorktree, setupHint, listenStatus}: {
   width: number; height: number; onResume: () => void; onChangelog: () => void; onQuit: () => void;
   project?: string; recent?: Session[]; onSelect?: (session: Session) => void; onWorktree?: () => void;
+  setupHint?: boolean; listenStatus?: 'online' | 'auto' | 'disabled' | 'failed';
   theme?: typeof color;
 }) {
   const card = Math.min(68, width);
-  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, 3) : undefined;
+  const hints: string[] = [];
+  if (setupHint) {
+    hints.push(width >= 56 ? tr('未选择模型 · Ctrl+P 选择模型', 'No model selected · Ctrl+P to choose') : tr('Ctrl+P 选择模型', 'Ctrl+P Choose model'));
+    hints.push(width >= 56 ? tr('首次登录？退出后运行 pi-chat pi，再输入 /login', 'Sign in with pi-chat pi, then enter /login') : 'pi-chat pi → /login');
+  }
+  if (listenStatus === 'failed') hints.push(tr('窗口监听失败 · /peer 查看提示', 'Listener failed · /peer'));
+  if (listenStatus === 'disabled') hints.push(tr('已关闭本窗口监听', 'Incoming tasks off'));
+  if (listenStatus === 'online' && width >= 56) hints.push(tr('接收任务前确认 · --no-listen 关闭监听', 'Ask before running tasks · --no-listen to disable'));
+  if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
+  const visibleHints = width >= 24 && height >= 12 ? hints.slice(0, height - 11) : [];
+  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, Math.min(3, height - 13 - visibleHints.length)) : undefined;
   const frame = height >= 8;
   const logo = height >= 10 && width >= 52;
   const gap = height >= 9;
   const actions: [string, string, () => void][] = [
-    ['恢复会话', 'Ctrl+R', onResume],
-    ['更新日志', '', onChangelog],
-    ['退出', 'Ctrl+Q', onQuit],
+    [tr('恢复会话', 'Resume session'), 'Ctrl+R', onResume],
+    [tr('更新日志', 'Release notes'), '', onChangelog],
+    [tr('退出', 'Quit'), 'Ctrl+Q', onQuit],
   ];
-  if (onWorktree && height >= 10) actions.splice(1, 0, ['新建工作树', '', onWorktree]);
+  if (onWorktree && height >= 10) actions.splice(1, 0, [tr('新建工作树', 'New worktree'), '', onWorktree]);
   return <Box width={width} height={height} flexDirection="column" justifyContent="center" alignItems="center">
     {height >= 4 && <Box width={Math.min(68, width)} alignItems="center"
       borderStyle={frame ? 'round' : undefined} borderColor={color.border}
@@ -54,8 +66,11 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
           </HitBox>)}
       </Box>
     </Box>}
+    {!!visibleHints.length && <Box flexDirection="column" width={card} alignItems="center" marginTop={1}>
+      {visibleHints.map(hint => <Cut key={hint} text={hint} width={Math.min(card, widthOf(hint))} tone={color.muted}/>)}
+    </Box>}
     {!!history?.length && <Box flexDirection="column" width={card} paddingX={2} marginTop={1}>
-      <Text color={color.muted}>最近会话</Text>
+      <Text color={color.muted}>{tr('最近会话', 'Recent sessions')}</Text>
       {history.map(session => {
         const time = relativeTime(session.modified);
         return <HitBox key={session.id} height={1} onPress={() => onSelect?.(session)} aria-role="button" aria-label={session.title}>
@@ -69,17 +84,17 @@ export const Welcome = memo(function Welcome({width, height, onResume, onChangel
 
 export const CHANGELOG = [
   {label: 'Pi Chat v' + pkg.version},
-  {label: '工具分组与本轮变更'},
-  {label: '分屏提示与状态栏预设'},
-  {label: '多 Agent 协作中心菜单'},
-  {label: '/claude /codex 秒启'},
-  {label: '双窗口 Peer 互通交接'},
-  {label: '行内 @ 补全伙伴与 CLI'},
-  {label: '新增启动页与更新记录'},
-  {label: '底栏显示分支和用量'},
-  {label: '弹窗沿用终端底色'},
-  {label: '回复显示耗时和速率'},
-  {label: '支持中文后输入 / 补全'},
+  {label: tr('工具分组与本轮变更', 'Tools and changes')},
+  {label: tr('分屏提示与状态栏预设', 'Split and status bar')},
+  {label: tr('多 Agent 协作中心菜单', 'Agent collaboration')},
+  {label: tr('/claude /codex 秒启', '/claude and /codex')},
+  {label: tr('双窗口 Peer 互通交接', 'Window handoff')},
+  {label: tr('行内 @ 补全伙伴与 CLI', 'Inline @ completion')},
+  {label: tr('新增启动页与更新记录', 'Welcome screen')},
+  {label: tr('底栏显示分支和用量', 'Branch and usage')},
+  {label: tr('弹窗沿用终端底色', 'Terminal backgrounds')},
+  {label: tr('回复显示耗时和速率', 'Timing and speed')},
+  {label: tr('支持中文后输入 / 补全', 'CJK slash completion')},
 ];
 
 export type Choice = {
@@ -140,10 +155,10 @@ export function WorkspaceLabel({width, cwd, branch, git, onBranch, onProject}: {
   const folder = workspacePath(cwd, width - (name ? widthOf(branchLabel) + 3 : 0));
   return <Box>
     {name && <>
-      <Action label={branchLabel} ariaLabel="切换 Git 分支" padding={0} tone={color.secondary} onPress={onBranch}/>
+      <Action label={branchLabel} ariaLabel={tr('切换 Git 分支', 'Switch Git branch')} padding={0} tone={color.secondary} onPress={onBranch}/>
       <Text color={color.faint}> · </Text>
     </>}
-    {onProject ? <Action label={folder} ariaLabel="切换 Rex 工作区" padding={0} tone={color.muted} onPress={onProject}/>
+    {onProject ? <Action label={folder} ariaLabel={tr('切换 Rex 工作区', 'Switch Rex workspace')} padding={0} tone={color.muted} onPress={onProject}/>
       : <Text color={color.muted}>{folder}</Text>}
   </Box>;
 }
@@ -158,7 +173,7 @@ export function composerTriggerLayout(width: number, model: string, thinking: st
   return {modelLabel, levelLabel, levelOffset, modelOffset};
 }
 
-const INLINE_GUIDE_LABEL_WIDTH = widthOf('Enter 引导 · Alt+Enter 排队') + 6;
+const INLINE_GUIDE_LABEL_WIDTH = widthOf(tr('Enter 引导 · Alt+Enter 排队', 'Enter Steer · Alt+Enter Queue')) + 6;
 
 export const Composer = memo(function Composer({
   layout, value, view, model, thinking, busy, canGuide = busy, stopping = false, ready, offline, focused = true, planMode = false,
@@ -191,15 +206,15 @@ export const Composer = memo(function Composer({
   const isShell = !isLocalShell && trimmedStart.startsWith('!');
   const blocked = busy && !canGuide;
   const modeBadge = blocked
-    ? {labels: stopping ? ['正在停止', '停止中'] : ['任务运行中', '运行中'], glyph: '·', tone: color.muted}
+    ? {labels: stopping ? [tr('正在停止', 'Stopping'), tr('停止中', 'Stop')] : [tr('任务运行中', 'Task running'), tr('运行中', 'Running')], glyph: '·', tone: color.muted}
     : isLocalShell
-    ? {labels: ['仅本地执行', '仅本地'], glyph: '$', tone: color.warning}
+    ? {labels: [tr('仅本地执行', 'Local only'), tr('仅本地', 'Local')], glyph: '$', tone: color.warning}
     : isShell
-      ? {labels: ['! Shell · 写入上下文', '写入上下文'], glyph: '$', tone: color.warning}
+      ? {labels: [tr('! Shell · 写入上下文', '! Shell · Add to context'), tr('写入上下文', 'To context')], glyph: '$', tone: color.warning}
       : planMode
-        ? {labels: ['◇ Plan 只读', '只读'], glyph: '◇', tone: color.codeKeyword}
+        ? {labels: [tr('◇ Plan 只读', '◇ Plan read-only'), tr('只读', 'Read-only')], glyph: '◇', tone: color.codeKeyword}
         : busy
-          ? {labels: ['Enter 引导 · Alt+Enter 排队', 'Enter 引导', '引导'], glyph: '▸', tone: color.inlineCode}
+          ? {labels: [tr('Enter 引导 · Alt+Enter 排队', 'Enter Steer · Alt+Enter Queue'), tr('Enter 引导', 'Enter Steer'), tr('引导', 'Steer')], glyph: '▸', tone: color.inlineCode}
           : undefined;
   const baseTrigger = canGuide && !value && !planMode && !filenames.length
     ? composerTriggerLayout(width, model, thinking)
@@ -218,23 +233,23 @@ export const Composer = memo(function Composer({
   const glyph = modeBadge ? modeBadge.glyph : '❯';
   const glyphTone = modeBadge ? modeBadge.tone : (focused ? color.brand : color.muted);
   const statusHint = offline
-    ? '可继续编辑草稿'
-    : stopping ? '正在停止任务…'
-    : blocked ? '任务运行中 · Esc 停止'
+    ? tr('可继续编辑草稿', 'Edit draft')
+    : stopping ? tr('正在停止任务…', 'Stopping…')
+    : blocked ? tr('任务运行中 · Esc 停止', 'Running · Esc Stop')
     : !ready && !busy
-      ? '可继续编辑草稿'
+      ? tr('可继续编辑草稿', 'Edit draft')
       : filenames.length
-        ? '添加说明或直接发送…'
+        ? tr('添加说明或直接发送…', 'Add a note or send…')
         : planMode
-          ? 'Plan 模式 · 输入需求生成只读方案…'
-          : inlineGuide ? (width < 30 ? '↵ 引导 · Alt+↵ 排队' : 'Enter 引导 · Alt+↵ 排队')
-          : busy ? '输入补充要求…' : '';
+          ? tr('Plan 模式 · 输入需求生成只读方案…', 'Plan · Describe a task…')
+          : inlineGuide ? (width < 30 ? tr('↵ 引导 · Alt+↵ 排队', '↵ Steer · Alt+↵ Queue') : tr('Enter 引导 · Alt+↵ 排队', 'Enter Steer · Alt+↵ Queue'))
+          : busy ? tr('输入补充要求…', 'Add instructions…') : '';
   // The terminal draws IME preedit at the cursor before Ink receives any text.
-  const shortcuts = '/ 命令 · @ 文件';
+  const shortcuts = tr('/ 命令 · @ 文件', '/ Commands · @ Files');
   const hint = value ? '' : statusHint || (textWidth >= widthOf(shortcuts) + 20 ? shortcuts : '');
   const side = <Text color={rule}>│</Text>;
   const draftCounter = value && (view.lineCount > 1 || value.length >= 120)
-    ? `${view.lineCount} 行 · ${value.length} 字`
+    ? tr(`${view.lineCount} 行 · ${value.length} 字`, `${view.lineCount} lines · ${value.length} chars`)
     : '';
   const badge = hideBadge ? undefined
     : modeBadge?.labels.find(label => widthOf(label) + 6 <= modelOffset);
@@ -248,7 +263,7 @@ export const Composer = memo(function Composer({
     <Box height={layout.inputRows}>
       <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
       <HitBox width={inner} height={layout.inputRows} flexDirection="column" onPress={onEdit}
-        aria-role="textbox" aria-label="消息" aria-state={{multiline: true}}>
+        aria-role="textbox" aria-label={tr('消息', 'Message')} aria-state={{multiline: true}}>
         {Array.from({length: layout.inputRows}, (_, index) => <Row key={index} width={inner}>
           <Text color={glyphTone}>{index === 0 ? ` ${glyph} ` : '   '}</Text>
           {index === 0 && hint
@@ -263,9 +278,9 @@ export const Composer = memo(function Composer({
     {filenames.length > 0 && <Row width={width}>
       {side}
       <Row width={inner} padding={2}>
-        <Action label={clip(filenames.length + ' 个附件 · ' + filenames.join('  '), textWidth - 7)}
+        <Action label={clip(filenames.length + tr(' 个附件 · ', ' attachments · ') + filenames.join('  '), textWidth - 7)}
           padding={0} onPress={onManage} tone={color.text}/>
-        <Action label="管理" onPress={onManage}/>
+        <Action label={tr('管理', 'Manage')} onPress={onManage}/>
       </Row>
       {side}
     </Row>}
@@ -277,10 +292,10 @@ export const Composer = memo(function Composer({
           <Text color={rule}>{' ' + '─'.repeat(Math.max(0, modelOffset - 5 - widthOf(leftLabel))) + ' '}</Text>
         </>
         : <Text color={rule}>{'╰' + '─'.repeat(Math.max(0, modelOffset - 2)) + ' '}</Text>}
-      <Action label={modelLabel} ariaLabel="选择模型" padding={0} disabled={!ready}
+      <Action label={modelLabel} ariaLabel={tr('选择模型', 'Choose model')} padding={0} disabled={!ready}
         tone={ready ? color.secondary : color.muted} onPress={onModel}/>
       <Text color={color.faint}> · </Text>
-      <Action label={levelLabel} ariaLabel="推理级别" padding={0} disabled={!ready} tone={color.muted} onPress={onThinking}/>
+      <Action label={levelLabel} ariaLabel={tr('推理级别', 'Reasoning')} padding={0} disabled={!ready} tone={color.muted} onPress={onThinking}/>
       <Text color={rule}> ──╯</Text>
     </Row>
   </Box>;
@@ -296,7 +311,7 @@ export function sidebarLines(sessions: Session[], activeId?: string, now = new D
   let previous = '';
   const lines: SidebarLine[] = [];
   for (const session of visible) {
-    const group = session.pinned ? '置顶' : sessionGroup(session.modified, now);
+    const group = session.pinned ? tr('置顶', 'Pinned') : sessionGroup(session.modified, now);
     if (group !== previous) {
       if (previous) lines.push({});
       lines.push({group});
@@ -325,8 +340,8 @@ export const Sidebar = memo(function Sidebar({
   return <Box width={width} height={height} flexDirection="column" overflow="hidden">
     {topPad > 0 && <Row width={width}/>}
     <Row width={width} padding={1}>
-      <Between left={<Action label="+ 新建会话" tone={ready ? color.text : color.muted} onPress={onNew}/>}
-        right={<Action label="«" ariaLabel="收起侧边栏" tone={color.muted} onPress={onCollapse}/>}/>
+      <Between left={<Action label={tr('+ 新建会话', '+ New session')} tone={ready ? color.text : color.muted} onPress={onNew}/>}
+        right={<Action label="«" ariaLabel={tr('收起侧边栏', 'Hide sidebar')} tone={color.muted} onPress={onCollapse}/>}/>
     </Row>
     <Row width={width}/>
     <Box flexDirection="column" flexGrow={1} overflow="hidden" paddingX={1}>
@@ -346,14 +361,14 @@ export const Sidebar = memo(function Sidebar({
             <Between left={<Cut text={session.title} width={titleWidth} tone={active ? color.text : color.secondary} bold={active}/>}
               right={suffix && <Text color={color.muted}>{suffix}</Text>}/>
           </HitBox>
-          {active && <Action label="···" padding={0} ariaLabel="会话操作" tone={color.secondary} onPress={onActions}/>}
+          {active && <Action label="···" padding={0} ariaLabel={tr('会话操作', 'Session actions')} tone={color.secondary} onPress={onActions}/>}
         </Row>;
       })}
-      {!slice.length && <Row width={inner} padding={1}><Text color={color.muted}>暂无会话</Text></Row>}
+      {!slice.length && <Row width={inner} padding={1}><Text color={color.muted}>{tr('暂无会话', 'No sessions')}</Text></Row>}
     </Box>
     <Row width={width} padding={1}>
-      <Between left={<Action label="搜索会话" onPress={onSearch} tone={color.secondary}/>}
-        right={<Action label="已归档" onPress={onArchive} tone={color.muted}/>}/>
+      <Between left={<Action label={tr('搜索会话', 'Search sessions')} onPress={onSearch} tone={color.secondary}/>}
+        right={<Action label={tr('已归档', 'Archived')} onPress={onArchive} tone={color.muted}/>}/>
     </Row>
     <Row width={width}/>
   </Box>;
@@ -378,8 +393,8 @@ export const SlashPopup = memo(function SlashPopup({
   if (!items.length) return null;
   const safeSelected = Math.max(0, Math.min(selected, items.length - 1));
   const {x, width, height, y: top} = slashBounds(layout, items.length);
-  const hint = layout.formY < 6 ? '' : width >= 47 ? '↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭'
-    : width >= 36 ? 'Tab 补全 · Enter 确认 · Esc 关闭' : 'Tab 补全 · Enter 确认';
+  const hint = layout.formY < 6 ? '' : width >= 47 ? tr('↑↓ 选择 · Tab 补全 · Enter 确认 · Esc 关闭', '↑↓ Move · Tab Complete · Enter Select · Esc Close')
+    : width >= 36 ? tr('Tab 补全 · Enter 确认 · Esc 关闭', 'Tab Complete · Enter Select · Esc Close') : tr('Tab 补全 · Enter 确认', 'Tab Complete · Enter Select');
   const visible = height - 2 - Number(Boolean(hint));
   const first = Math.max(0, Math.min(safeSelected - Math.floor(visible / 2), items.length - visible));
   const slice = items.slice(first, first + visible);
@@ -651,13 +666,13 @@ export const DialogPanel = memo(function DialogPanel({
     ? Math.min(Math.floor((listWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
     : Math.max(4, listWidth - checkReserve);
   const blank = <Row width={bodyWidth}/>;
-  const hints = panel.codeOffset !== undefined ? [['←→','横移'],['↑↓','滚动'],['Esc','关闭']]
-    : planView ? [['a','批准'],['s','修改'],['v','全文'],['c','复制'],['Esc','关闭']]
-    : diffView && panel.options?.some(o => o.openFile) ? [['Enter','查看'],['O','打开文件'],['Esc','关闭']]
-    : diffView ? [['↑↓','文件'],['Enter','展开 Diff'],['Esc','关闭']]
-    : panel.readonly ? [['↑↓','滚动'],['Esc','关闭']]
-    : panel.field ? [['Enter','确认'],['Esc','取消']]
-    : [['↑↓','移动'],['Enter','选择'],['Esc','关闭']];
+  const hints = panel.codeOffset !== undefined ? [['←→',tr('横移', 'Pan')],['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
+    : planView ? [['a',tr('批准', 'Approve')],['s',tr('修改', 'Edit')],['v',tr('全文', 'Full')],['c',tr('复制', 'Copy')],['Esc',tr('关闭', 'Close')]]
+    : diffView && panel.options?.some(o => o.openFile) ? [['Enter',tr('查看', 'View')],['O',tr('打开文件', 'Open file')],['Esc',tr('关闭', 'Close')]]
+    : diffView ? [['↑↓',tr('文件', 'File')],['Enter',tr('展开 Diff', 'Expand diff')],['Esc',tr('关闭', 'Close')]]
+    : panel.readonly ? [['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
+    : panel.field ? [['Enter',tr('确认', 'Confirm')],['Esc',tr('取消', 'Cancel')]]
+    : [['↑↓',tr('移动', 'Move')],['Enter',tr('选择', 'Select')],['Esc',tr('关闭', 'Close')]];
   const short = bodyWidth < 32;
   const compactReview = short && diffView && panel.options?.some(o => o.openFile);
 
@@ -669,12 +684,12 @@ export const DialogPanel = memo(function DialogPanel({
       <Text color={color.borderActive}> {rule}</Text>
       {pageBadge && <Text color={color.muted}>{pageBadge} </Text>}
       {paged && <>
-        <Action label="↑" ariaLabel="上一页" scope="dialog" layer={LAYER.dialog} disabled={first === 0}
+        <Action label="↑" ariaLabel={tr('上一页', 'Previous')} scope="dialog" layer={LAYER.dialog} disabled={first === 0}
           onPress={() => onNavigate(Math.max(0, first - (metrics.scrollOnly ? count : 1)))}/>
-        <Action label="↓" ariaLabel="下一页" scope="dialog" layer={LAYER.dialog} disabled={first + count >= totalOptions}
+        <Action label="↓" ariaLabel={tr('下一页', 'Next')} scope="dialog" layer={LAYER.dialog} disabled={first + count >= totalOptions}
           onPress={() => onNavigate(Math.min(maxSelect, first + count))}/>
       </>}
-      <Action label="[×]" ariaLabel="关闭" scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted}/>
+      <Action label="[×]" ariaLabel={tr('关闭', 'Close')} scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted}/>
       <Text color={color.borderActive}>─┐</Text>
     </Row>
     <Box width={width} height={height - 2} borderStyle="single" borderTop={false} borderBottom={false}
@@ -682,9 +697,9 @@ export const DialogPanel = memo(function DialogPanel({
       {topPad > 0 && blank}
       {panel.search && <>
         <HitBox scope="dialog" layer={LAYER.dialog} onPress={onSearch} width={bodyWidth} height={1}
-          aria-role="textbox" aria-label={panel.placeholder ?? '搜索'}>
+          aria-role="textbox" aria-label={panel.placeholder ?? tr('搜索', 'Search')}>
           <Text color={color.muted}>⌕ </Text>
-          <Cut text={search ?? panel.placeholder ?? '搜索…'} width={bodyWidth - 2}
+          <Cut text={search ?? panel.placeholder ?? tr('搜索…', 'Search…')} width={bodyWidth - 2}
             tone={panel.search.text ? color.text : color.muted}/>
         </HitBox>
         {topPad > 0 && blank}
@@ -783,12 +798,12 @@ export const DialogPanel = memo(function DialogPanel({
         </Box>;
       })}
       {!field && !options.length && <Row width={bodyWidth}>
-        <Cut text={panel.options ? '没有匹配项' : '正在读取…'} width={bodyWidth} tone={color.muted}/>
+        <Cut text={panel.options ? tr('没有匹配项', 'No matches') : tr('正在读取…', 'Loading…')} width={bodyWidth} tone={color.muted}/>
       </Row>}
       {hasFooter && <>
         {blank}
         <Box width={bodyWidth} height={1} justifyContent="center" columnGap={short ? 1 : 3}>
-          {compactReview ? <Text color={color.secondary}>Enter 查看 · O 打开</Text> : hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
+          {compactReview ? <Text color={color.secondary}>{tr('Enter 查看 · O 打开', 'Enter View · O Open')}</Text> : hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
             {!short && <Text color={color.muted} bold={false}> {label}</Text>}
           </Text>)}
         </Box>
@@ -818,7 +833,7 @@ export const TodoDock = memo(function TodoDock({
   const badge = `${doneAll ? '✓' : '◌'} ${summary.done}/${summary.total}`;
   const headline = summary.active
     ? `${badge} · ${summary.active.status === 'in_progress' ? '● ' : ''}${summary.active.text}`
-    : `${badge} · 全部任务已完成`;
+    : tr(`${badge} · 全部任务已完成`, `${badge} · All tasks done`);
   let visible: typeof summary.items = [];
   if (expanded) {
     const total = summary.items.length;
@@ -831,12 +846,12 @@ export const TodoDock = memo(function TodoDock({
     }
   }
   const hiddenCount = expanded ? Math.max(0, summary.items.length - visible.length) : 0;
-  const toggleLabel = expanded ? (hiddenCount > 0 ? `+${hiddenCount} [收起]` : '[收起]') : '[展开]';
+  const toggleLabel = expanded ? (hiddenCount > 0 ? tr(`+${hiddenCount} [收起]`, `+${hiddenCount} [Hide]`) : tr('[收起]', '[Hide]')) : tr('[展开]', '[Show]');
   return <Box width={width} flexDirection="column" paddingX={2} flexShrink={0}>
     <Row width={inner} background={color.surface}>
       <Between
         left={<Cut text={' ' + headline} width={Math.max(4, inner - widthOf(toggleLabel) - 2)} tone={doneAll ? color.success : color.secondary}/>}
-        right={<Action label={toggleLabel} padding={0} tone={color.muted} onPress={onToggle} ariaLabel="展开或收起任务清单"/>}
+        right={<Action label={toggleLabel} padding={0} tone={color.muted} onPress={onToggle} ariaLabel={tr('展开或收起任务清单', 'Toggle tasks')}/>}
       />
     </Row>
     {visible.map((entry, idx) => {

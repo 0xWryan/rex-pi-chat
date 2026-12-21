@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {marked, type Token, type Tokens} from 'marked';
 
 import {cleanText, oneLine, widthOf, wrap, wrapRows} from './text.js';
@@ -353,7 +354,7 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
       }
       case 'image':
-        return wrapStyle(style, {fg: ansi.fgMuted}, () => '[图片] ' + decodeEntities(cleanText((token as Tokens.Image).text ?? '')));
+        return wrapStyle(style, {fg: ansi.fgMuted}, () => tr('[图片] ', '[Image] ') + decodeEntities(cleanText((token as Tokens.Image).text ?? '')));
       case 'escape':
         return cleanText((token as Tokens.Escape).text);
       default:
@@ -500,7 +501,7 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
     codeLineCache.set(id, {lang: rawLang, innerWidth, palette: color, lines: visible, rendered});
   }
   if (long && !ctx.expanded?.has('search:code')) output.push({
-    text: open ? '收起代码' : '展开其余 ' + (lines.length - 6) + ' 行',
+    text: open ? tr('收起代码', 'Collapse code') : tr('展开其余 ', 'Show remaining ') + (lines.length - 6) + tr(' 行', ' lines'),
     tool: id, marker: open ? '▾' : '▸', codeEnd: true, skipSelection: true,
   });
   else output.push({text: '', codeEnd: true, skipSelection: true});
@@ -864,7 +865,7 @@ export function renderDiffLines(text: string, width: number, maxLines?: number, 
   }
   if (capped) {
     rows.push({
-      text: `… 已省略其余 ${allLines.length - maxLines} 行变更`,
+      text: tr(`… 已省略其余 ${allLines.length - maxLines} 行变更`, `… ${allLines.length - maxLines} more lines omitted`),
       tone: color.muted,
       surface: color.tool,
       marker: '│',

@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
@@ -152,7 +153,7 @@ export async function archiveSession(id: string, archived: boolean): Promise<voi
 export function sessionGroup(modified: number, now = new Date()): string {
   const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   const age = (day(now) - day(new Date(modified))) / 86400000;
-  return age <= 0 ? '今天' : age === 1 ? '昨天' : age < 7 ? '最近 7 天' : '更早';
+  return age <= 0 ? tr('今天', 'Today') : age === 1 ? tr('昨天', 'Yesterday') : age < 7 ? tr('最近 7 天', 'Last 7 days') : tr('更早', 'Earlier');
 }
 
 export function activeEntries(history: Data<'get_entries'>) {
@@ -394,7 +395,7 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
         id: header.id,
         cwd: headerCwd,
         canonicalCwd,
-        title: title || first || '新会话',
+        title: title || first || tr('新会话', 'New session'),
         preview,
         parent: parentRaw ? resolve(directory, parentRaw) : undefined,
         messages,
@@ -407,7 +408,7 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
     const session: Session = {
       id: meta.id,
       path,
-      title: meta.title || '新会话',
+      title: meta.title || tr('新会话', 'New session'),
       preview: meta.preview || '',
       parent: meta.parent,
       pinned: pins.size > 0 && pins.has(hash),

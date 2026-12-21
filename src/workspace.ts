@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 
@@ -24,7 +25,7 @@ export async function openWorkspace(context: RexContext, run: WorkspaceCommand =
     if (typeof size?.owner === 'string') client = size.owner;
   }
   if (!client) {
-    if (!context.session && !context.block) throw new Error('当前终端未连接到 Rex 工作区。');
+    if (!context.session && !context.block) throw new Error(tr('当前终端未连接到 Rex 工作区。', 'Outside Rex'));
     const lsArgs = context.session
       ? ['client', 'ls', '-s', context.session, '--json']
       : ['client', 'ls', '--json'];
@@ -32,7 +33,7 @@ export async function openWorkspace(context: RexContext, run: WorkspaceCommand =
     const apps = data.clients?.filter(item => item.info?.kind === 'app' && item.client_id) ?? [];
     if (apps.length === 1) client = apps[0]?.client_id;
   }
-  if (!client) throw new Error('在 Rex 的窗口中按 ⌘K 切换工作区。');
+  if (!client) throw new Error(tr('在 Rex 的窗口中按 ⌘K 切换工作区。', 'Use ⌘K in Rex to switch workspace.'));
   const target = context.block ? ['-b', context.block] : context.session ? ['-s', context.session] : [];
   await run(['-C', client, 'do', 'session.switch', ...target]);
 }

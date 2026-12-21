@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import type {PiEvent} from './rpc.js';
 import type {activeEntries, PiMessage} from './sessions.js';
 import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js';
@@ -42,7 +43,7 @@ const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
 function capToolOutput(output: string): string {
   if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
   const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
-  return output.slice(0, MAX_TOOL_OUTPUT_CHARS) + `\n… (输出已截断，省略 ${omitted} 字符)`;
+  return output.slice(0, MAX_TOOL_OUTPUT_CHARS) + tr(`\n… (输出已截断，省略 ${omitted} 字符)`, `\n… (${omitted} characters omitted)`);
 }
 
 type StreamBuffer = {
@@ -279,15 +280,15 @@ export class Transcript {
         ? partialObj.content[part.contentIndex] as {type?: unknown; id?: unknown; name?: unknown; arguments?: unknown} | undefined
         : undefined;
       let id: string | undefined;
-      let name = '工具';
+      let name = tr('工具', 'Tool');
       let args: unknown;
       if (partialBlock && partialBlock.type === 'toolCall' && typeof partialBlock.id === 'string') {
         id = partialBlock.id;
-        name = typeof partialBlock.name === 'string' && partialBlock.name ? partialBlock.name : '工具';
+        name = typeof partialBlock.name === 'string' && partialBlock.name ? partialBlock.name : tr('工具', 'Tool');
         args = partialBlock.arguments;
       } else if ('id' in part && typeof part.id === 'string') {
         id = part.id;
-        name = 'toolName' in part && typeof part.toolName === 'string' && part.toolName ? part.toolName : '工具';
+        name = 'toolName' in part && typeof part.toolName === 'string' && part.toolName ? part.toolName : tr('工具', 'Tool');
       }
       if (id) {
         if (this.tools.has(id)) {
@@ -302,11 +303,11 @@ export class Transcript {
     } else if (part.type === 'toolcall_end' && 'toolCall' in part && part.toolCall && typeof part.toolCall.id === 'string') {
       const {id, name, arguments: args} = part.toolCall;
       if (this.tools.has(id)) {
-        this.tool(id, {name: name || '工具', args});
+        this.tool(id, {name: name || tr('工具', 'Tool'), args});
       } else {
         const prev = this.partialTools.get(id)?.item;
         this.partialTools.set(id, {index: part.contentIndex, item: {
-          kind: 'tool', id, name: name || prev?.name || '工具', args, status: prev?.status ?? 'waiting', output: prev?.output ?? '',
+          kind: 'tool', id, name: name || prev?.name || tr('工具', 'Tool'), args, status: prev?.status ?? 'waiting', output: prev?.output ?? '',
         }});
       }
     }
@@ -377,7 +378,7 @@ export class Transcript {
         if (user?.kind === 'user' && Boolean(user.failed) !== failed) {
           this.entries[this.lastUser] = {...user, failed};
         }
-        if (failed) this.add('error', message.errorMessage || '本次请求失败');
+        if (failed) this.add('error', message.errorMessage || tr('本次请求失败', 'Request failed'));
         break;
       }
       case 'toolResult':
@@ -430,7 +431,7 @@ export class Transcript {
     const startedAt = prevTool?.startedAt ?? cleanUpdate.startedAt;
     const entry: ToolItem = prevTool
       ? {...prevTool, ...cleanUpdate, ...(startedAt !== undefined ? {startedAt} : {})}
-      : {kind: 'tool', id, name: '工具', status: 'waiting', output: '', ...cleanUpdate};
+      : {kind: 'tool', id, name: tr('工具', 'Tool'), status: 'waiting', output: '', ...cleanUpdate};
     this.partialTools.delete(id);
     if (position === undefined) {
       this.tools.set(id, this.entries.length);
@@ -546,7 +547,7 @@ export class Transcript {
         };
       }
     } else if (status !== 'done') {
-      this.add('error', errText || (status === 'stopped' ? '任务已停止' : '任务执行失败'));
+      this.add('error', errText || (status === 'stopped' ? tr('任务已停止', 'Stopped') : tr('任务执行失败', 'Failed')));
     }
   }
 
@@ -610,7 +611,7 @@ export class Transcript {
 
 export function titleOf(items: Item[]): string {
   const first = items.find(item => item.kind === 'user');
-  return first?.kind === 'user' ? promptTitle(first.text) : '新会话';
+  return first?.kind === 'user' ? promptTitle(first.text) : tr('新会话', 'New session');
 }
 
 export function toolArguments(args: unknown): {summary: string; detail: string; diff?: string} {

@@ -391,7 +391,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             type: 'steer',
             message: params.message,
             from: await selfPeerName(),
-          }, 15_000, signal);
+          }, 30_000, signal);
           return {
             content: [{type: 'text', text: res.ok ? `已向 @${peer.name} 发送实时引导` : `引导失败: ${res.error}`}],
             details: res,

@@ -1,0 +1,21 @@
+name: Feature request · 功能建议
+description: Describe a workflow Pi Chat could improve · 描述希望改善的工作流程
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? · 你希望完成什么任务？
+      description: Describe where the current workflow breaks down. 请说明当前遇到的困难。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior · 期望的交互
+      description: Include an example command or user action. 可以举一个命令或操作示例。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives tried · 已尝试的替代方案

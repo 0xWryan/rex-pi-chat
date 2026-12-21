@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import {randomBytes} from 'node:crypto';
 import {chmodSync, mkdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
@@ -45,6 +46,7 @@ export type PeerResponse = {
 };
 
 export type PeerHandlers = {
+  authorize?: (req: Exclude<PeerRequest, {type: 'ping'}>, signal?: AbortSignal) => Promise<boolean>;
   getInfo: () => PeerInfo;
   getLastReply: () => string | undefined;
   getItemsCount: () => number;
@@ -54,7 +56,7 @@ export type PeerHandlers = {
 };
 
 function makeAbortError(): Error {
-  const err = new Error('Peer 请求已取消');
+  const err = new Error(tr('Peer 请求已取消', 'Peer request cancelled'));
   err.name = 'AbortError';
   return err;
 }
@@ -111,7 +113,7 @@ export class PeerServer {
     private readonly handlers: PeerHandlers,
   ) {
     this.id = options.id ?? makePeerId();
-    if (!/^[\w-]+$/.test(this.id)) throw new Error('无效的 Peer ID');
+    if (!/^[\w-]+$/.test(this.id)) throw new Error(tr('无效的 Peer ID', 'Invalid peer ID'));
     this.dir = peersDir(options.peersDir);
     this.socketPath = chooseSocketPath(this.dir, this.id);
     this.metaPath = join(this.dir, `${this.id}.json`);
@@ -241,7 +243,7 @@ export class PeerServer {
       if (bufBytes > MAX_SOCKET_MSG_BYTES) {
         handled = true;
         buf = '';
-        reply({ok: false, error: '消息超过 4 MiB 上限'});
+        reply({ok: false, error: tr('消息超过 4 MiB 上限', 'Message exceeds 4 MiB')});
         return;
       }
       const nlInChunk = chunk.indexOf('\n');
@@ -257,7 +259,7 @@ export class PeerServer {
       try {
         req = JSON.parse(line) as PeerRequest;
       } catch {
-        reply({ok: false, error: '无效的 Peer JSON 请求'});
+        reply({ok: false, error: tr('无效的 Peer JSON 请求', 'Invalid peer JSON')});
         return;
       }
       void this.dispatch(req, ac.signal).then(reply, error => reply({ok: false, error: errorText(error)}));
@@ -266,7 +268,15 @@ export class PeerServer {
 
   private async dispatch(req: PeerRequest, signal?: AbortSignal): Promise<PeerResponse> {
     if (!req || typeof req !== 'object' || typeof req.type !== 'string') {
-      return {ok: false, error: '无效的 Peer 请求类型'};
+      return {ok: false, error: tr('无效的 Peer 请求类型', 'Invalid peer request')};
+    }
+    if (req.type === 'prompt' && !req.steerIfBusy && this.handlers.getInfo().phase === 'working') {
+      return {ok: false, error: tr('伙伴正在运行任务，请稍候或设置 steerIfBusy=true', 'Peer busy · Wait or use steerIfBusy')};
+    }
+    if (req.type !== 'ping' && this.handlers.authorize) {
+      if (!await this.handlers.authorize(req, signal) || signal?.aborted || this.closed) {
+        return {ok: false, error: tr('接收窗口未批准请求或请求已取消', 'Request declined or cancelled')};
+      }
     }
     switch (req.type) {
       case 'ping':
@@ -280,21 +290,21 @@ export class PeerServer {
         };
       case 'prompt':
         if (typeof req.message !== 'string' || !req.message.trim()) {
-          return {ok: false, error: 'prompt 消息不能为空'};
+          return {ok: false, error: tr('prompt 消息不能为空', 'Empty prompt')};
         }
         return this.handlers.onPrompt(req, signal);
       case 'steer':
         if (typeof req.message !== 'string' || !req.message.trim()) {
-          return {ok: false, error: 'steer 消息不能为空'};
+          return {ok: false, error: tr('steer 消息不能为空', 'Empty steering message')};
         }
         return this.handlers.onSteer(req);
       case 'handoff':
         if (typeof req.summary !== 'string' || !req.summary.trim()) {
-          return {ok: false, error: 'handoff 摘要不能为空'};
+          return {ok: false, error: tr('handoff 摘要不能为空', 'Empty summary')};
         }
         return this.handlers.onHandoff(req);
       default:
-        return {ok: false, error: '不支持的 Peer 指令'};
+        return {ok: false, error: tr('不支持的 Peer 指令', 'Unsupported peer request')};
     }
   }
 
@@ -325,7 +335,7 @@ export class PeerServer {
 export function callPeer(
   socketPath: string,
   request: PeerRequest,
-  timeoutMs = 15_000,
+  timeoutMs = 30_000,
   signal?: AbortSignal,
 ): Promise<PeerResponse> {
   if (signal?.aborted) return Promise.reject(makeAbortError());
@@ -348,7 +358,7 @@ export function callPeer(
     };
     const timer = timeoutMs > 0 ? setTimeout(() => {
       socket.destroy();
-      finish(() => reject(new Error(`Peer 响应超时 (${Math.round(timeoutMs / 1000)}s)`)));
+      finish(() => reject(new Error(tr(`Peer 响应超时 (${Math.round(timeoutMs / 1000)}s)`, `Peer timeout (${Math.round(timeoutMs / 1000)}s)`))));
     }, timeoutMs) : undefined;
     timer?.unref?.();
     signal?.addEventListener('abort', onAbort, {once: true});
@@ -363,7 +373,7 @@ export function callPeer(
       if (bufBytes > MAX_SOCKET_MSG_BYTES) {
         buf = '';
         socket.destroy();
-        finish(() => reject(new Error('Peer 响应超过 4 MiB 上限')));
+        finish(() => reject(new Error(tr('Peer 响应超过 4 MiB 上限', 'Reply exceeds 4 MiB'))));
         return;
       }
       const nlInChunk = chunk.indexOf('\n');
@@ -378,7 +388,7 @@ export function callPeer(
         try {
           resolve(JSON.parse(line) as PeerResponse);
         } catch {
-          reject(new Error('Peer 返回了无效 JSON'));
+          reject(new Error(tr('Peer 返回了无效 JSON', 'Invalid peer JSON')));
         }
       });
     });
@@ -389,10 +399,10 @@ export function callPeer(
       if (settled) return;
       const line = buf.trim();
       finish(() => {
-        if (!line) reject(new Error('Peer 连接已提前关闭'));
+        if (!line) reject(new Error(tr('Peer 连接已提前关闭', 'Peer disconnected')));
         else {
           try { resolve(JSON.parse(line) as PeerResponse); }
-          catch { reject(new Error('Peer 返回了无效 JSON')); }
+          catch { reject(new Error(tr('Peer 返回了无效 JSON', 'Invalid peer JSON'))); }
         }
       });
     });
@@ -465,7 +475,7 @@ export async function findPeer(ref: string, options?: {peersDir?: string; exclud
   const matches = exact.length ? exact : peers.filter(p =>
     p.name.toLowerCase().includes(clean) || p.id.toLowerCase().startsWith(clean) || basename(p.cwd).toLowerCase().includes(clean));
   if (matches.length > 1) {
-    throw new Error('伙伴名称不唯一，请指定 ID：' + matches.map(p => `@${p.name} (${p.id})`).join(', '));
+    throw new Error(tr('伙伴名称不唯一，请指定 ID：', 'Ambiguous name. Use an ID: ') + matches.map(p => `@${p.name} (${p.id})`).join(', '));
   }
   return matches[0];
 }
@@ -495,7 +505,7 @@ export function buildHandoffPacket(
     }
   }
   const latestUsers = recentUsers.slice(-3);
-  const branch = state.branch?.name ? `${state.branch.name}${state.git?.dirty ? '*' : ''}` : '无';
+  const branch = state.branch?.name ? `${state.branch.name}${state.git?.dirty ? '*' : ''}` : tr('无', 'None');
   const model = modelName(state.state?.model);
   const lines: string[] = [
     `[任务交接 Handoff${fromName ? ` · 来自 @${fromName}` : ''}]`,
@@ -543,7 +553,7 @@ function waitForTurnCompletion(
     let settled = false;
     let unsubscribe = () => {};
     const onAbort = () => {
-      finish({ok: false, error: '已取消等待伙伴完成'});
+      finish({ok: false, error: tr('已取消等待伙伴完成', 'Wait cancelled')});
     };
     const finish = (res: {ok: boolean; reply?: string; error?: string}) => {
       if (settled) return;
@@ -553,13 +563,13 @@ function waitForTurnCompletion(
       signal?.removeEventListener('abort', onAbort);
       resolve(res);
     };
-    cancel = () => finish({ok: false, error: '已取消等待伙伴完成'});
+    cancel = () => finish({ok: false, error: tr('已取消等待伙伴完成', 'Wait cancelled')});
     if (signal?.aborted) {
-      finish({ok: false, error: '已取消等待伙伴完成'});
+      finish({ok: false, error: tr('已取消等待伙伴完成', 'Wait cancelled')});
       return;
     }
     timer = timeoutMs > 0 ? setTimeout(() => {
-      finish({ok: false, error: `等待伙伴完成超时 (${Math.round(timeoutMs / 1000)}s)`});
+      finish({ok: false, error: tr(`等待伙伴完成超时 (${Math.round(timeoutMs / 1000)}s)`, `Peer task timeout (${Math.round(timeoutMs / 1000)}s)`)});
     }, timeoutMs) : undefined;
     timer?.unref?.();
     signal?.addEventListener('abort', onAbort, {once: true});
@@ -576,12 +586,12 @@ function waitForTurnCompletion(
         return;
       }
       if (snap.phase === 'offline') {
-        finish({ok: false, error: '伙伴 Pi 进程已断开'});
+        finish({ok: false, error: tr('伙伴 Pi 进程已断开', 'Peer disconnected')});
         return;
       }
       if (sawWorking && snap.phase === 'ready') {
         if (sawStopping) {
-          finish({ok: false, error: '伙伴任务已被用户中断'});
+          finish({ok: false, error: tr('伙伴任务已被用户中断', 'Task stopped')});
         } else {
           const items = snap.items.filter(item => !previousIds.has(item.id));
           const last = items.findLast(item => item.kind === 'error' || item.kind === 'assistant');
@@ -599,8 +609,8 @@ function waitForTurnCompletion(
 // Create a PeerServer bound directly to a live Chat instance so sibling pi-chat windows and Pi extensions can orchestrate it.
 export function createChatPeerServer(
   chat: Chat,
-  options: {id?: string; name?: string; cwd: string; peersDir?: string; onIncoming?: (note: string) => void},
-): {server: PeerServer; dispose: () => Promise<void>} {
+  options: {id?: string; name?: string; cwd: string; peersDir?: string; onIncoming?: (note: string) => void; confirm?: boolean},
+): {server: PeerServer; syncFromSnapshot: () => void; dispose: () => Promise<void>} {
   let server!: PeerServer;
   const syncFromSnapshot = () => {
     const snap = chat.snapshot();
@@ -628,6 +638,19 @@ export function createChatPeerServer(
     });
   };
   server = new PeerServer(options, {
+    authorize: options.confirm !== false ? (req, signal) => {
+      if (req.type === 'status') return chat.confirmIncoming(tr('允许窗口读取最近回复？', 'Share the latest reply?'), options.cwd, signal);
+      if (!['prompt', 'handoff', 'steer'].includes(req.type)) return Promise.resolve(false);
+      const from = typeof req.from === 'string' ? oneLine(req.from).slice(0, 40) : 'peer';
+      const action = req.type === 'handoff'
+        ? (req.newSession ? tr('新建会话 · ', 'New session · ') : '') + (req.autoSend === false ? tr('预填草稿', 'Prefill draft') : tr('执行交接', 'Run handoff'))
+        : req.type === 'steer' || chat.snapshot().phase === 'working' ? tr('引导当前任务', 'Steer current task') : tr('执行任务', 'Run task');
+      const text = req.type === 'handoff' ? [req.goal, req.summary].filter(Boolean).join(' ') : req.message;
+      if (typeof text !== 'string' || !text.trim()) return Promise.resolve(false);
+      const preview = oneLine(text);
+      if (!preview) return Promise.resolve(false);
+      return chat.confirmIncoming(`${action} · @${from}${tr('？', '?')}`, `${tr('预览', 'Preview')} · ${preview.slice(0, 240)}${preview.length > 240 ? '…' : ''} · ${oneLine(options.cwd)}`, signal);
+    } : undefined,
     getInfo: () => server.getInfo(),
     getLastReply: () => latestTurnAssistantText(chat.snapshot().items),
     getItemsCount: () => chat.snapshot().items.length,
@@ -638,12 +661,15 @@ export function createChatPeerServer(
       const payload = prefix + req.message;
       const steering = snap.phase === 'working';
       if (steering && !req.steerIfBusy) {
-        return {ok: false, error: `伙伴 @${server.getInfo().name} 正在运行任务，请稍候或设置 steerIfBusy=true`};
+        return {ok: false, error: tr(`伙伴 @${server.getInfo().name} 正在运行任务，请稍候或设置 steerIfBusy=true`, `@${server.getInfo().name} busy · Wait or use steerIfBusy`)};
       }
       if (!steering && snap.phase !== 'ready') {
-        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前不可用 (${snap.phase})`};
+        return {ok: false, error: tr(`伙伴 @${server.getInfo().name} 当前不可用 (${snap.phase})`, `@${server.getInfo().name} unavailable (${snap.phase})`)};
       }
-      options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的${steering ? '实时引导' : '编排任务'}`);
+      const sender = req.from ? oneLine(req.from) : 'peer';
+      options.onIncoming?.(steering
+        ? tr(`收到来自 @${sender} 的实时引导`, `Steering from @${sender}`)
+        : tr(`收到来自 @${sender} 的编排任务`, `Task from @${sender}`));
       const waiter = req.wait !== false
         ? waitForTurnCompletion(chat, req.timeoutMs ?? 15 * 60_000, signal)
         : undefined;
@@ -656,7 +682,7 @@ export function createChatPeerServer(
       }
       if (!started) {
         waiter?.cancel();
-        return {ok: false, error: '伙伴未能接收任务'};
+        return {ok: false, error: tr('伙伴未能接收任务', 'Task rejected')};
       }
       if (!waiter) return {ok: true, accepted: true, peer: server.getInfo()};
       const waited = await waiter.promise;
@@ -665,24 +691,24 @@ export function createChatPeerServer(
     onSteer: async req => {
       const snap = chat.snapshot();
       if (snap.phase !== 'working') {
-        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前未在运行 (${snap.phase})`};
+        return {ok: false, error: tr(`伙伴 @${server.getInfo().name} 当前未在运行 (${snap.phase})`, `@${server.getInfo().name} is not running (${snap.phase})`)};
       }
       const prefix = req.from ? `[来自 @${oneLine(req.from)} 的引导] ` : '';
       const ok = await chat.steer(prefix + req.message, [], 'peer');
-      if (ok) options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的实时引导`);
-      return ok ? {ok: true, accepted: true, peer: server.getInfo()} : {ok: false, error: '引导发送失败'};
+      if (ok) options.onIncoming?.(tr(`收到来自 @${req.from ?? 'peer'} 的实时引导`, `Steering from @${req.from ?? 'peer'}`));
+      return ok ? {ok: true, accepted: true, peer: server.getInfo()} : {ok: false, error: tr('引导发送失败', 'Steering failed')};
     },
     onHandoff: async req => {
       const snap = chat.snapshot();
       if (snap.phase !== 'ready') {
-        return {ok: false, error: `伙伴 @${server.getInfo().name} 当前忙碌或未就绪 (${snap.phase})`};
+        return {ok: false, error: tr(`伙伴 @${server.getInfo().name} 当前忙碌或未就绪 (${snap.phase})`, `@${server.getInfo().name} unavailable (${snap.phase})`)};
       }
       if (req.newSession && server.isComposerBusy?.()) {
-        return {ok: false, error: '伙伴有未发送的草稿或附件，请稍后再交接'};
+        return {ok: false, error: tr('伙伴有未发送的草稿或附件，请稍后再交接', 'Peer has a pending draft or attachments')};
       }
       if (req.newSession) {
         const switched = await chat.switchSession();
-        if (!switched) return {ok: false, error: '伙伴未能创建新会话'};
+        if (!switched) return {ok: false, error: tr('伙伴未能创建新会话', 'Cannot create session')};
       }
       const summary = req.summary.trim();
       const parts: string[] = [];
@@ -695,9 +721,9 @@ export function createChatPeerServer(
       }
       const fullPrompt = parts.join('\n\n');
       if (req.autoSend === false && server.isComposerBusy?.()) {
-        return {ok: false, error: '伙伴有未发送的草稿或附件，请稍后再交接'};
+        return {ok: false, error: tr('伙伴有未发送的草稿或附件，请稍后再交接', 'Peer has a pending draft or attachments')};
       }
-      options.onIncoming?.(`收到来自 @${req.from ?? 'peer'} 的任务交接`);
+      options.onIncoming?.(tr(`收到来自 @${req.from ?? 'peer'} 的任务交接`, `Handoff from @${req.from ?? 'peer'}`));
       if (req.autoSend === false) {
         chat.prefillDraft(fullPrompt, 'prepend');
         return {ok: true, accepted: true, peer: server.getInfo()};
@@ -705,13 +731,14 @@ export function createChatPeerServer(
       const ok = await chat.prompt(fullPrompt, [], 'peer');
       return ok
         ? {ok: true, accepted: true, peer: server.getInfo()}
-        : {ok: false, error: '伙伴未能启动交接任务'};
+        : {ok: false, error: tr('伙伴未能启动交接任务', 'Handoff failed')};
     },
   });
 
   const unsubscribe = chat.subscribe(syncFromSnapshot);
   return {
     server,
+    syncFromSnapshot,
     dispose: async () => {
       unsubscribe();
       await server.close();

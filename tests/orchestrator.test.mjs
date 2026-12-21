@@ -294,7 +294,7 @@ test('Stale metadata cannot delete regular files inside or outside the peer dire
 test('Peer shutdown closes incomplete connections immediately', {timeout: 3000}, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'peer-close-'));
   const chat = new Chat({cwd: dir, executable: 'pi'});
-  const peer = createChatPeerServer(chat, {cwd: dir, peersDir: dir});
+  const peer = createChatPeerServer(chat, {confirm: false, cwd: dir, peersDir: dir});
   t.after(async () => {
     await peer.dispose();
     await rm(dir, {recursive: true, force: true});
@@ -302,7 +302,11 @@ test('Peer shutdown closes incomplete connections immediately', {timeout: 3000},
   await peer.server.start();
   const socket = createConnection(peer.server.socketPath);
   await once(socket, 'connect');
-  const closed = once(socket, 'close');
+  // Linux can reset the stream when the server closes with unread input.
+  const closed = new Promise((resolve, reject) => {
+    socket.once('close', resolve);
+    socket.on('error', error => { if (error.code !== 'ECONNRESET') reject(error); });
+  });
   socket.write('{');
   await peer.dispose();
   await closed;
@@ -482,8 +486,9 @@ test('Dual pi-chat Peer Bus supports Unix socket discovery, live prompt/wait, ha
   const chatA = new Chat({cwd: dir, executable: fakePi});
   const chatB = new Chat({cwd: dir, executable: fakePi});
   const incomingB = [];
-  const peerA = createChatPeerServer(chatA, {id: 'peer-a', name: 'architect', cwd: dir, peersDir: peersRoot});
+  const peerA = createChatPeerServer(chatA, {confirm: false, id: 'peer-a', name: 'architect', cwd: dir, peersDir: peersRoot});
   const peerB = createChatPeerServer(chatB, {
+    confirm: false,
     id: 'peer-b', name: 'coder', cwd: dir, peersDir: peersRoot,
     onIncoming: note => incomingB.push(note),
   });
@@ -656,7 +661,7 @@ test('Peer Bus & Orchestrator regression: no delta disk churn, abortable peer ta
   ].join('\n') + '\n', {mode: 0o700});
 
   const chat = new Chat({cwd: dir, executable: fakePi});
-  const peer = createChatPeerServer(chat, {id: 'peer-reg', name: 'worker', cwd: dir, peersDir: peersRoot});
+  const peer = createChatPeerServer(chat, {confirm: false, id: 'peer-reg', name: 'worker', cwd: dir, peersDir: peersRoot});
   t.after(async () => {
     await peer.dispose();
     await chat.close();
@@ -1039,7 +1044,7 @@ test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, preview
   const triggered = [];
   const choices = buildCollabChoices({
     selfName: 'architect',
-    peerListening: true,
+    listenStatus: 'online',
     onlinePeers: [
       {id: 'p1', name: 'coder', pid: 101, cwd: '/repo/app', socketPath: '/tmp/p1.sock', phase: 'working', branch: 'main', model: 'Sonnet', startedAt: 1, updatedAt: 10},
     ],
@@ -1063,4 +1068,12 @@ test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, preview
   choices[0].action?.();
   peerChoice?.action?.();
   assert.deepEqual(triggered, ['prefill:/codex ', 'peers']);
+});
+
+test('collaboration distinguishes disabled and failed listeners and hides rename for both', () => {
+  for (const [listenStatus, label] of [['disabled', '已关闭监听'], ['failed', '监听启动失败']]) {
+    const choices = buildCollabChoices({selfName: 'a', listenStatus, onlinePeers: [], actions: {}});
+    assert.ok(choices.find(c => c.label === '在线 Pi Chat 伙伴').preview[0].includes(label));
+    assert.ok(!choices.some(c => c.label === '修改本窗口角色名'));
+  }
 });
