@@ -1,7 +1,7 @@
 import {tr} from './locale.js';
 import {marked, type Token, type Tokens} from 'marked';
 
-import {cleanText, oneLine, widthOf, wrap, wrapRows} from './text.js';
+import {cleanText, clip, oneLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color} from './theme.js';
 import {createDiffClassifier} from './turn-changes.js';
 
@@ -375,22 +375,101 @@ function padCell(text: string, width: number, align?: 'left' | 'center' | 'right
   return text + ' '.repeat(gap);
 }
 
+const tableGraphemeSegmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+// Split cell text into unbreakable word widths (Grok Build CLI style: break at whitespace and
+// punctuation-to-letter boundaries, keep formatted numbers like `$145,000` / `3.14` intact,
+// and treat body CJK characters as individually breakable so long Chinese prose never starves short columns).
+function maxCellWordWidth(plain: string, isHeader: boolean): number {
+  let maxW = 0;
+  for (const line of plain.split('\n')) {
+    const trimmed = line.replace(/^ +| +$/g, '');
+    if (!trimmed) continue;
+    const lineW = widthOf(trimmed);
+    if (isHeader && lineW <= 12) {
+      maxW = Math.max(maxW, lineW);
+      continue;
+    }
+    let token = '';
+    const flush = () => {
+      if (!token) return;
+      maxW = Math.max(maxW, widthOf(token));
+      token = '';
+    };
+    let prevIsDigit = false;
+    let digitBeforeBreak = false;
+    let afterBreak = false;
+    let lastBreak = '';
+    for (const {segment: ch} of tableGraphemeSegmenter.segment(trimmed)) {
+      if (ch === ' ') {
+        flush();
+        prevIsDigit = false;
+        digitBeforeBreak = false;
+        afterBreak = false;
+        lastBreak = '';
+        continue;
+      }
+      if (CJK_CHAR.test(ch)) {
+        flush();
+        maxW = Math.max(maxW, widthOf(ch));
+        prevIsDigit = false;
+        digitBeforeBreak = false;
+        afterBreak = false;
+        lastBreak = '';
+        continue;
+      }
+      const isDigit = /^[0-9]$/.test(ch);
+      const isAlpha = /^\p{L}$/u.test(ch);
+      const isAlnum = isDigit || isAlpha;
+      const isBreak = !isAlnum;
+      if (afterBreak) {
+        const shouldBreak = isAlpha || (isDigit && digitBeforeBreak && lastBreak !== ',' && lastBreak !== '.');
+        if (shouldBreak) flush();
+      }
+      token += ch;
+      if (isBreak) {
+        digitBeforeBreak = prevIsDigit;
+        afterBreak = true;
+        lastBreak = ch;
+        prevIsDigit = false;
+      } else {
+        afterBreak = false;
+        prevIsDigit = isDigit;
+      }
+    }
+    flush();
+  }
+  return maxW;
+}
+
+function widestCellGrapheme(plain: string): number {
+  let widest = 0;
+  for (const {segment} of tableGraphemeSegmenter.segment(plain)) {
+    if (segment === '\n') continue;
+    widest = Math.max(widest, widthOf(segment));
+  }
+  return widest;
+}
+
+function formatTableBorder(widths: number[], padding: number, left: string, mid: string, right: string): string {
+  return left + widths.map(w => '─'.repeat(w + padding * 2)).join(mid) + right;
+}
+
 function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
   const cols = table.header.length;
   if (!cols) return [];
+  const padding = 1;
   const headerStyle: InlineStyle = {bold: true, fg: ansi.fgText};
-  const headers = table.header.map(cell => inline(cell.tokens, headerStyle) || decodeEntities(cleanText(cell.text)));
+  const headers = table.header.map(cell =>
+    wrapStyle({}, headerStyle, inner => inline(cell.tokens, inner) || decodeEntities(cleanText(cell.text))),
+  );
   const body = table.rows.map(row => row.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text))));
-  if (cols * 6 + 1 > maxWidth) {
-    const plainHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
-    if (!body.length) return [
-      ...plainHeaders.flatMap(h => wrap(h, maxWidth).map(text => ({text, bold: true}))),
-    ];
-    return body.flatMap((row, rowIndex) => [
-      ...row.flatMap((cell, c) => wrap((plainHeaders[c] ?? '') + '  ' + cell, maxWidth).map(text => ({text}))),
-      ...(rowIndex < body.length - 1 ? [{text: ''}] : []),
-    ]);
-  }
+
+  // Grok Build CLI Box Table overhead: `│` + cols * (padding + col + padding + `│`)
+  const overhead = cols * (2 * padding + 1) + 1;
+  const contentBudget = maxWidth - overhead;
+
   const natural = Array.from({length: cols}, (_, c) => {
     let w = Math.max(...(headers[c] ?? '').split('\n').map(line => widthOf(line)), 0);
     for (const row of body) {
@@ -398,49 +477,114 @@ function renderTable(table: Tokens.Table, maxWidth: number): RenderedRow[] {
       if (!cell.includes('\n')) w = Math.max(w, widthOf(cell));
       else for (const line of cell.split('\n')) w = Math.max(w, widthOf(line));
     }
-    return Math.max(3, w);
+    return Math.max(1, w);
   });
-  // Shrink columns proportionally if table exceeds lane width.
-  const chrome = (cols - 1) * 3;
-  const budget = Math.max(cols * 3, maxWidth - chrome);
-  const total = natural.reduce((a, b) => a + b, 0);
-  const widths = total <= budget
-    ? natural
-    : natural.map(w => Math.max(3, Math.floor((w / total) * budget)));
-  // Ensure sum does not exceed budget
-  let used = widths.reduce((a, b) => a + b, 0);
-  for (let i = widths.length - 1; used > budget && i >= 0; i--) {
-    const trim = Math.min(used - budget, (widths[i] ?? 3) - 3);
-    widths[i] = (widths[i] ?? 3) - trim;
-    used -= trim;
+
+  const totalNatural = natural.reduce((a, b) => a + b, 0);
+  let widths = natural;
+  if (totalNatural > contentBudget) {
+    const plainHeaders = headers.map(cell => cleanText(cell));
+    const plainBody = body.map(row => row.map(cell => cleanText(cell)));
+    // Per-column word minimums and grapheme hard floors (minimum 2 for wrappable columns to match wrap()).
+    const minColWidths = Array.from({length: cols}, () => 1);
+    const hardFloors = Array.from({length: cols}, () => 1);
+    for (let c = 0; c < cols; c++) {
+      const hPlain = plainHeaders[c] ?? '';
+      minColWidths[c] = Math.max(minColWidths[c]!, maxCellWordWidth(hPlain, true));
+      hardFloors[c] = Math.max(hardFloors[c]!, widestCellGrapheme(hPlain));
+      for (const row of plainBody) {
+        const cell = row[c] ?? '';
+        minColWidths[c] = Math.max(minColWidths[c]!, maxCellWordWidth(cell, false));
+        hardFloors[c] = Math.max(hardFloors[c]!, widestCellGrapheme(cell));
+      }
+      // Keep genuinely short columns (e.g. "状态", "是否算触达") intact whenever budget allows.
+      if (natural[c]! <= 10) minColWidths[c] = Math.max(minColWidths[c]!, natural[c]!);
+      if (natural[c]! >= 2) {
+        hardFloors[c] = Math.max(hardFloors[c]!, 2);
+        minColWidths[c] = Math.max(minColWidths[c]!, hardFloors[c]!);
+      }
+      minColWidths[c] = Math.min(minColWidths[c]!, natural[c]!);
+      hardFloors[c] = Math.min(hardFloors[c]!, natural[c]!);
+    }
+
+    const hardTotal = hardFloors.reduce((a, b) => a + b, 0);
+    if (contentBudget < hardTotal) {
+      const fallbackHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
+      if (!body.length) return [
+        ...fallbackHeaders.flatMap(h => wrap(h, maxWidth).map(text => ({text, bold: true}))),
+      ];
+      return body.flatMap((row, rowIndex) => [
+        ...row.flatMap((cell, c) => wrap((fallbackHeaders[c] ?? '') + '  ' + cell, maxWidth).map(text => ({text}))),
+        ...(rowIndex < body.length - 1 ? [{text: ''}] : []),
+      ]);
+    }
+
+    const minTotal = minColWidths.reduce((a, b) => a + b, 0);
+    // Two-stage Grok allocation: grow from word minimums toward natural widths if they fit,
+    // otherwise restart from grapheme hard floors toward word minimums.
+    const useHardFloor = minTotal > contentBudget;
+    const baseWidths = useHardFloor ? hardFloors : minColWidths;
+    const targetWidths = useHardFloor ? minColWidths : natural;
+    const baseTotal = baseWidths.reduce((a, b) => a + b, 0);
+    const extraBudget = Math.max(0, contentBudget - baseTotal);
+    const extraWants = targetWidths.map((target, i) => Math.max(0, target - baseWidths[i]!));
+    const totalExtraWant = extraWants.reduce((a, b) => a + b, 0);
+
+    widths = baseWidths.slice();
+    if (totalExtraWant > 0 && extraBudget > 0) {
+      for (let i = 0; i < cols; i++) {
+        widths[i] = widths[i]! + Math.floor((extraWants[i]! * extraBudget) / totalExtraWant);
+      }
+      let remaining = contentBudget - widths.reduce((a, b) => a + b, 0);
+      if (remaining > 0) {
+        const order = Array.from({length: cols}, (_, i) => i)
+          .sort((a, b) => (targetWidths[b]! - widths[b]!) - (targetWidths[a]! - widths[a]!));
+        for (const idx of order) {
+          if (remaining <= 0) break;
+          if (widths[idx]! < targetWidths[idx]!) {
+            widths[idx] = widths[idx]! + 1;
+            remaining--;
+          }
+        }
+      }
+    }
   }
 
-  const formatRow = (cells: string[], isHeader = false): RenderedRow[] => {
-    const wrapped = cells.map((cell, c) => {
-      const colWidth = widths[c] ?? 3;
-      if (!isHeader) return !cell.includes('\n') && widthOf(cell) <= colWidth ? [cell.trim()] : wrap(cell, colWidth);
-      return wrap(ansi.boldOn + ansi.fgText + cell + ansi.fgReset + ansi.boldOff, colWidth);
+  const vBar = ansi.fgBorder + '│' + ansi.fgReset;
+  const padStr = ' '.repeat(padding);
+  const formatRow = (cells: string[]): RenderedRow[] => {
+    const wrapped = widths.map((colWidth, c) => {
+      const cell = cells[c] ?? '';
+      const rawLines = !cell.includes('\n') && widthOf(cell) <= colWidth
+        ? [cell]
+        : wrap(cell, colWidth);
+      return rawLines.map(line => widthOf(line) > colWidth ? clip(line, colWidth) : line);
     });
     const height = Math.max(1, ...wrapped.map(lines => lines.length));
     const out: RenderedRow[] = [];
     for (let r = 0; r < height; r++) {
-      const parts = widths.map((w, c) => {
-        const raw = wrapped[c]?.[r] ?? '';
-        const padded = padCell(raw, w, table.align[c]);
-        return isHeader && !raw.includes('\x1b')
-          ? ansi.boldOn + ansi.fgText + padded + ansi.fgReset + ansi.boldOff
-          : padded;
-      });
+      const parts = widths.map((w, c) => padCell(wrapped[c]?.[r] ?? '', w, table.align[c]));
       out.push({
-        text: parts.join('   '),
+        text: vBar + padStr + parts.join(padStr + vBar + padStr) + padStr + vBar,
       });
     }
     return out;
   };
 
-  const rows = formatRow(headers, true);
-  rows.push({text: widths.map(w => '─'.repeat(w)).join('   '), tone: color.borderActive, skipSelection: true});
-  for (const row of body) rows.push(...formatRow(row));
+  const rows: RenderedRow[] = [];
+  rows.push({text: formatTableBorder(widths, padding, '┌', '┬', '┐'), tone: color.border, skipSelection: true});
+  rows.push(...formatRow(headers));
+  if (body.length > 0) {
+    const divider = formatTableBorder(widths, padding, '├', '┼', '┤');
+    rows.push({text: divider, tone: color.border, skipSelection: true});
+    for (let i = 0; i < body.length; i++) {
+      rows.push(...formatRow(body[i]!));
+      if (i < body.length - 1) {
+        rows.push({text: divider, tone: color.border, skipSelection: true});
+      }
+    }
+  }
+  rows.push({text: formatTableBorder(widths, padding, '└', '┴', '┘'), tone: color.border, skipSelection: true});
   return rows;
 }
 

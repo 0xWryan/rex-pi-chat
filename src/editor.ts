@@ -290,7 +290,8 @@ export function editorView(value: Draft, width: number, height: number, cached?:
   const active = Math.max(0, visual.findLastIndex(line => line.start <= value.cursor));
   const line = visual[active]!;
   const top = Math.max(0, active - height + 1);
-  const column = Math.min(Math.max(0, width - 1), widthOf(value.text.slice(line.start, value.cursor)));
+  // Allow the cursor at column `width` when a full line ends cleanly (all callers reserve right padding).
+  const column = Math.min(Math.max(0, width), widthOf(value.text.slice(line.start, value.cursor)));
   return {
     lineCount: visual.length,
     activeLine: active,

@@ -150,6 +150,23 @@ test('editor handles soft-wrapped End, UpArrow, click, and exposes activeLine', 
   const hardBreak = {text: 'ab\ncd', cursor: 0};
   assert.equal(edit(hardBreak, '', {end: true}, 4).cursor, 2);
 
+  // Full-line end cursor sits at column `width` (after the last char) instead of clamping onto `width - 1`,
+  // and continuing to type wraps cleanly onto the next row in both fresh and incremental layouts.
+  const fullLine = '目前的诉求是降低转人工率，下面这些场景都是转人工的场景，包括让你核实的怎么将触发追问后，工单照样触发AI';
+  assert.equal(widthOf(fullLine), 102);
+  const incLayout = createEditorLayout();
+  const atEnd = draft(fullLine);
+  assert.deepEqual(editorView(atEnd, 102, 5).cursor, {x: 102, y: 0});
+  assert.deepEqual(incLayout(atEnd, 102, 5).cursor, {x: 102, y: 0});
+  assert.deepEqual(editorView({text: fullLine + '\n', cursor: fullLine.length}, 102, 5).cursor, {x: 102, y: 0});
+  const afterAscii = insert(atEnd, '!');
+  assert.deepEqual(editorView(afterAscii, 102, 5).cursor, {x: 1, y: 1});
+  assert.deepEqual(incLayout(afterAscii, 102, 5).cursor, {x: 1, y: 1});
+  assert.deepEqual(editorView(afterAscii, 102, 5).rows, [fullLine, '!']);
+  const afterCjk = insert(atEnd, '中');
+  assert.deepEqual(editorView(afterCjk, 102, 5).cursor, {x: 2, y: 1});
+  assert.deepEqual(editorView(draft('中文'), 4, 5).cursor, {x: 4, y: 0});
+
   // activeLine stays accurate when viewport height is 1 (short pane)
   const multi = draft('line1\nline2\nline3');
   const shortView = editorView(multi, 20, 1);
@@ -239,7 +256,7 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
   const lbPlain = renderMarkdown(listBlocks, 60).map(r => cleanText(r.text));
   assert.ok(lbPlain.some(l => l === '• Item'));
   assert.ok(lbPlain.some(l => l.includes('Quoted text')));
-  assert.ok(lbPlain.some(l => /─{3}\s+─{3}/.test(l)));
+  assert.ok(lbPlain.some(l => /├─+┼─+┤/.test(l)));
 
   // Deeply nested list never overflows narrow width
   const deep = '- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n              - hhhhhhhh';
@@ -267,6 +284,67 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
 
   const nestedBold = renderMarkdown('**bold *italic* still bold**', 60)[0];
   assert.ok(!nestedBold.text.slice(0, -10).includes('\x1b[39m'), nestedBold.text);
+
+  // Grok-style box table keeps short CJK columns intact alongside long path/prose columns within maxWidth.
+  const wideTableMd = [
+    '| 追问轮落库 | 是否算触达 | 本次结果 |',
+    '| --- | --- | --- |',
+    '| `failed`（无知识兜底 / `MarkFailedOnly`，IM 引导分支最常见的路径，`eino/node_summary.go:545` `markIMNoKnowledgeIfNeeded` + `service/ai_chat_bot/v3_failure_semantics.go:90`） | 否 | 同 `failed`，**再次触发 AI** |',
+    '| `success` 且输出不含指路话术（IM 分支：Console 判 `need_guidance` 但精排有弱相关知识，`hasKBResults=true` 不打 `failed` 标，`node_summary.go:459`） | 是 | **直接转人工**，`manual_reason_code=user_ai_assistant_interacted`，文案「N 小时内玩家已在AI客服咨询过，转人工处理」 |',
+  ].join('\n');
+  const tableRows = renderMarkdown(wideTableMd, 104).map(r => cleanText(r.text));
+  assert.ok(tableRows[0].startsWith('┌') && tableRows[0].endsWith('┐'));
+  assert.ok(tableRows.at(-1).startsWith('└') && tableRows.at(-1).endsWith('┘'));
+  assert.ok(tableRows.some(l => l.includes('│ 是否算触达 │')), tableRows.join('\n'));
+  const expectedW = widthOf(tableRows[0]);
+  assert.ok(expectedW <= 104, `expected <= 104, got ${expectedW}`);
+  assert.ok(tableRows.every(l => widthOf(l) === expectedW), tableRows.map(l => `${widthOf(l)}: ${l}`).join('\n'));
+
+  // Table alignments (left/center/right), row dividers only between body rows, and header-only tables.
+  const alignedMd = [
+    '| Left | Center | Right |',
+    '| :--- | :----: | ----: |',
+    '| a | bb | 1 |',
+    '| c | d | 22 |',
+  ].join('\n');
+  const alignedRows = renderMarkdown(alignedMd, 60);
+  const alignedPlain = alignedRows.map(r => cleanText(r.text));
+  const dividerCount = alignedPlain.filter(l => /^├─+┼─+┼─+┤$/.test(l)).length;
+  assert.equal(dividerCount, 2); // 1 after header + 1 between 2 body rows, none after last row
+  assert.ok(alignedPlain.some(l => l.includes('│ a    │   bb   │     1 │')), alignedPlain.join('\n'));
+  assert.ok(alignedRows.filter(r => /^[┌├└]/.test(cleanText(r.text))).every(r => r.skipSelection === true));
+
+  const headerOnlyMd = '| H1 | H2 |\n| --- | --- |';
+  const headerOnlyPlain = renderMarkdown(headerOnlyMd, 40).map(r => cleanText(r.text));
+  assert.equal(headerOnlyPlain.length, 3);
+  assert.ok(headerOnlyPlain[0].startsWith('┌') && headerOnlyPlain[2].startsWith('└'));
+  assert.ok(!headerOnlyPlain.some(l => l.startsWith('├')));
+
+  // Stage-2 hard-floor allocation (minTotal > contentBudget >= hardTotal) stays aligned and within maxWidth.
+  const hardFloorMd = [
+    '| Supercalifragilistic | Antidisestablishmentarianism | Pneumonoultramicroscopicsilicovolcanoconiosis |',
+    '| --- | --- | --- |',
+    '| alpha_long_identifier | beta_long_identifier | gamma_long_identifier |',
+  ].join('\n');
+  const hardFloorPlain = renderMarkdown(hardFloorMd, 36).map(r => cleanText(r.text));
+  assert.ok(hardFloorPlain[0].startsWith('┌') && hardFloorPlain.at(-1).startsWith('└'));
+  const hfWidth = widthOf(hardFloorPlain[0]);
+  assert.ok(hfWidth <= 36, `expected <= 36, got ${hfWidth}`);
+  assert.ok(hardFloorPlain.every(l => widthOf(l) === hfWidth), hardFloorPlain.join('\n'));
+
+  // Ultra-narrow fallback (contentBudget < hardTotal) switches to stacked cards without overflowing.
+  const cardPlain = renderMarkdown(hardFloorMd, 12).map(r => cleanText(r.text));
+  assert.ok(cardPlain.every(l => !/[┌├└│]/.test(l)), cardPlain.join('\n'));
+  assert.ok(cardPlain.every(l => widthOf(l) <= 12), cardPlain.map(l => `${widthOf(l)}: ${l}`).join('\n'));
+  assert.ok(cardPlain.join('').includes('alpha_long_identifier'));
+
+  // Leading/trailing non-breaking spaces from codespans or &nbsp; are measured accurately and never spuriously clipped.
+  const nbspMd = '| Key | Value |\n| --- | --- |\n| ` foo ` | &nbsp;bar&nbsp; |';
+  const nbspPlain = renderMarkdown(nbspMd, 60).map(r => cleanText(r.text));
+  assert.ok(nbspPlain.every(l => !l.includes('…')), nbspPlain.join('\n'));
+  assert.ok(nbspPlain.some(l => l.includes('foo') && l.includes('bar')), nbspPlain.join('\n'));
+  const nbspW = widthOf(nbspPlain[0]);
+  assert.ok(nbspPlain.every(l => widthOf(l) === nbspW), nbspPlain.join('\n'));
 });
 
 test('highlightCodeLine scopes comment syntax per language and handles JS regex literals', () => {

@@ -611,10 +611,12 @@ test('render rich markdown tables, aligned code frames, checklists, and ANSI-saf
   const rows = renderMarkdown(md, 60);
   const plain = rows.map(r => cleanText(r.text));
   assert.ok(plain.some(line => line.includes('☑ 完成重构') && !line.includes('[x]')));
-  assert.ok(plain.some(line => /列\u2009?A +列\u2009?B/.test(line)));
+  assert.ok(plain.some(line => /^┌─+┬─+┐$/.test(line)));
+  assert.ok(plain.some(line => /│\s*列\u2009?A\s*│\s*列\u2009?B\s*│/.test(line)));
+  assert.ok(plain.some(line => /^├─+┼─+┤$/.test(line)));
+  assert.ok(plain.some(line => /^└─+┴─+┘$/.test(line)));
   assert.ok(rows.some(row => row.code?.language === 'ts'));
   assert.ok(rows.some(row => row.codeLine === 'const x = 1;'));
-  assert.ok(plain.every(line => !/[┌┐╭╰]/.test(line)));
   assert.equal(cleanText(clip('\x1b[31m你好世界\x1b[0m', 5)), '你好…');
   assert.ok(clip('\x1b[31m你好世界\x1b[0m', 5).endsWith('\x1b[0m…'));
 });
