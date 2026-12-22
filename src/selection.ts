@@ -19,8 +19,47 @@ function rowDisplayGeometry(row: ChatRow, width: number) {
   return {prefix, budget, shift};
 }
 
+function tableColAt(meta: NonNullable<ChatRow['table']>, x: number, prefix: number): number {
+  const local = x - prefix;
+  for (let c = 0; c < meta.colStarts.length; c++) {
+    const end = meta.colStarts[c]! + meta.colWidths[c]! + 1;
+    if (local <= end) return c;
+  }
+  return Math.max(0, meta.colStarts.length - 1);
+}
+
+function tableSelectionRange(rows: readonly ChatRow[], span: Range): {id: string; anchor?: number; minCol: number; maxCol: number} | undefined {
+  let tableId: string | undefined;
+  let tableAnchor: number | undefined;
+  let firstMeta: NonNullable<ChatRow['table']> | undefined;
+  let firstPrefix = 0;
+  let lastMeta: NonNullable<ChatRow['table']> | undefined;
+  let lastPrefix = 0;
+  const lo = Math.max(0, span.start.y);
+  const hi = Math.min(span.end.y, rows.length - 1);
+  for (let i = lo; i <= hi; i++) {
+    const row = rows[i];
+    if (!row || row.skipSelection) continue;
+    if (!row.table) return undefined;
+    if (tableId === undefined) {
+      tableId = row.table.id;
+      tableAnchor = row.anchor;
+      firstMeta = row.table;
+      firstPrefix = row.marker ? 3 : 0;
+    } else if (row.table.id !== tableId || row.anchor !== tableAnchor) {
+      return undefined;
+    }
+    lastMeta = row.table;
+    lastPrefix = row.marker ? 3 : 0;
+  }
+  if (!tableId || !firstMeta || !lastMeta) return undefined;
+  const c1 = tableColAt(firstMeta, span.start.x, firstPrefix);
+  const c2 = tableColAt(lastMeta, span.end.x, lastPrefix);
+  return {id: tableId, anchor: tableAnchor, minCol: Math.min(c1, c2), maxCol: Math.max(c1, c2)};
+}
+
 // Both endpoints are terminal cells. Include a whole grapheme even on its trailing cell.
-export function lineSelection(row: ChatRow, index: number, width: number, span?: Range): Slice | undefined {
+export function lineSelection(row: ChatRow, index: number, width: number, span?: Range, rows?: readonly ChatRow[]): Slice | undefined {
   if (!span || index < span.start.y || index > span.end.y || !row.text || row.copy || row.code || row.errorAction || row.skipSelection) return;
   const {prefix, budget, shift} = rowDisplayGeometry(row, width);
   const line = cleanText(clip(row.text, budget)).replace(/\u00a0/g, ' ');
@@ -28,8 +67,15 @@ export function lineSelection(row: ChatRow, index: number, width: number, span?:
     ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
     : line.slice(shift);
   let column = prefix + shift;
-  const from = index === span.start.y ? span.start.x : 0;
-  const to = index === span.end.y ? span.end.x : width;
+  let from = index === span.start.y ? span.start.x : 0;
+  let to = index === span.end.y ? span.end.x : width;
+  const tbl = rows && row.table ? tableSelectionRange(rows, span) : undefined;
+  if (tbl && row.table && tbl.id === row.table.id && span.start.y !== span.end.y) {
+    const colStart = row.table.colStarts[tbl.minCol]!;
+    const colEnd = row.table.colStarts[tbl.maxCol]! + row.table.colWidths[tbl.maxCol]! - 1;
+    from = prefix + colStart;
+    to = prefix + colEnd;
+  }
   let start = body.length;
   let end = 0;
   for (const {segment, index: offset} of segments.segment(body)) {
@@ -44,6 +90,53 @@ export function lineSelection(row: ChatRow, index: number, width: number, span?:
 }
 
 export function selectedText(rows: ChatRow[], width: number, span: Range): string {
+  const tbl = tableSelectionRange(rows, span);
+  if (tbl) {
+    const lo = Math.max(0, span.start.y);
+    const hi = Math.min(span.end.y, rows.length - 1);
+    // Single visual line inside one cell: preserve exact character-level drag bounds without `│` borders.
+    if (lo === hi && tbl.minCol === tbl.maxCol) {
+      const row = rows[lo]!;
+      if (row.table) {
+        const prefix = row.marker ? 3 : 0;
+        const c = tbl.minCol;
+        const clampedSpan: Range = {
+          start: {x: Math.max(span.start.x, prefix + row.table.colStarts[c]!), y: lo},
+          end: {x: Math.min(span.end.x, prefix + row.table.colStarts[c]! + row.table.colWidths[c]! - 1), y: lo},
+        };
+        const part = lineSelection(row, lo, width, clampedSpan);
+        return (part?.selected ?? '').trim();
+      }
+    }
+    // Cell-aware rectangular copy: strip box borders and reassemble soft-wrapped cell lines.
+    const byLogicalRow = new Map<number, string[]>();
+    const rowOrder: number[] = [];
+    for (let i = lo; i <= hi; i++) {
+      const row = rows[i];
+      if (!row?.table || row.skipSelection) continue;
+      let acc = byLogicalRow.get(row.table.rowIndex);
+      if (!acc) {
+        acc = Array.from({length: tbl.maxCol - tbl.minCol + 1}, () => '');
+        byLogicalRow.set(row.table.rowIndex, acc);
+        rowOrder.push(row.table.rowIndex);
+      }
+      for (let c = tbl.minCol; c <= tbl.maxCol; c++) {
+        const piece = (row.table.cells[c] ?? '').trim();
+        if (!piece) continue;
+        const slot = c - tbl.minCol;
+        if (!acc[slot]) {
+          acc[slot] = piece;
+        } else {
+          const joiner = row.table.joiners[c] ?? '';
+          acc[slot] += (joiner || (/[A-Za-z0-9]$/.test(acc[slot]!) && /^[A-Za-z0-9]/.test(piece) ? ' ' : '')) + piece;
+        }
+      }
+    }
+    return rowOrder
+      .map(r => byLogicalRow.get(r)!.join('\t'))
+      .join('\n')
+      .replace(/^\n+|\n+$/g, '');
+  }
   const fragments: string[] = [];
   for (let i = Math.max(0, span.start.y); i <= Math.min(span.end.y, rows.length - 1); i++) {
     const row = rows[i]!;
@@ -166,4 +259,57 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
   }
   flush();
   return matches;
+}
+
+export type ModalDragRect = {x: number; y: number; width: number; height: number};
+
+// Map screen coordinates inside a modal text pane into a display-column endpoint.
+export function modalTextEndpoint(
+  lines: readonly string[],
+  rect: ModalDragRect,
+  scroll: number,
+  screenX: number,
+  screenY: number,
+  clampOutside = false,
+): Point | undefined {
+  if (rect.width <= 0 || rect.height <= 0 || !lines.length) return undefined;
+  const inside = screenX >= rect.x && screenX < rect.x + rect.width
+    && screenY >= rect.y && screenY < rect.y + rect.height;
+  if (!inside && !clampOutside) return undefined;
+  const cx = Math.max(rect.x, Math.min(screenX, rect.x + rect.width - 1));
+  const cy = Math.max(rect.y, Math.min(screenY, rect.y + rect.height - 1));
+  const lineIdx = Math.max(0, Math.min(scroll + (cy - rect.y), lines.length - 1));
+  const lineW = widthOf(lines[lineIdx] ?? '');
+  return {x: Math.min(cx - rect.x, lineW), y: lineIdx};
+}
+
+export function modalLineHighlight(line: string, lineIndex: number, span?: Range): Slice | undefined {
+  if (!span || lineIndex < span.start.y || lineIndex > span.end.y || !line) return undefined;
+  const plain = cleanText(line).replace(/\u00a0/g, ' ');
+  const from = lineIndex === span.start.y ? span.start.x : 0;
+  const to = lineIndex === span.end.y ? span.end.x : widthOf(plain);
+  let column = 0;
+  let start = plain.length;
+  let end = 0;
+  for (const {segment, index: offset} of segments.segment(plain)) {
+    if (column > to) break;
+    column += widthOf(segment);
+    if (column <= from) continue;
+    start = Math.min(start, offset);
+    end = offset + segment.length;
+  }
+  if (start >= end) return undefined;
+  return {before: plain.slice(0, start), selected: plain.slice(start, end), after: plain.slice(end)};
+}
+
+export function modalSelectedText(lines: readonly string[], span: Range): string {
+  const parts: string[] = [];
+  const lo = Math.max(0, span.start.y);
+  const hi = Math.min(span.end.y, lines.length - 1);
+  for (let i = lo; i <= hi; i++) {
+    const slice = modalLineHighlight(lines[i] ?? '', i, span);
+    if (slice) parts.push(slice.selected);
+    else if (i > lo && i < hi) parts.push('');
+  }
+  return parts.join('\n').replace(/^\n+|\n+$/g, '');
 }

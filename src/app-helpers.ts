@@ -113,6 +113,13 @@ export function normalizeOffset(next: number | undefined, bottom: number): numbe
   return Math.max(0, next);
 }
 
+export function resolveOutlinePreviewOffset(content: readonly ChatRow[], anchor: number | undefined, bottom: number): number | undefined {
+  if (anchor === undefined) return undefined;
+  const rowIdx = content.findIndex(row => row.anchor === anchor);
+  if (rowIdx < 0) return undefined;
+  return normalizeOffset(clamp(rowIdx, 0, bottom), bottom);
+}
+
 // Keep the same message visible even when the viewport starts on a blank separator.
 export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, bottom: number): number {
   let start = top;

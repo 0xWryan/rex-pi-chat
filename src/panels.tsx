@@ -11,6 +11,7 @@ import type {GitHead, GitStatus} from './git.js';
 import type {ContextSegment, TodoSummary} from './inspector.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
 import {sessionGroup, type Session} from './sessions.js';
+import {modalLineHighlight, type ModalDragRect, type Range} from './selection.js';
 import {cellWindow, clip, oneLine, relativeTime, widthOf, wrap} from './text.js';
 import {Action, Between, color, Cut, PromptText, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
@@ -114,6 +115,7 @@ export type Choice = {
   toolItem?: import('./transcript.js').ToolItem;
   diffFile?: import('./git.js').GitDiffFile;
   openFile?: () => void;
+  anchor?: number;
   label: string; group?: string; tone?: keyof typeof color; bg?: keyof typeof color; detail?: string; search?: string;
   active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
 };
@@ -504,7 +506,9 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const planView = panel.variant === 'plan';
   const splitMode = dashboard || diffView || planView;
   const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : planView ? 98 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
-  const width = panel.codeOffset !== undefined ? layout.lane : Math.min(layout.lane, targetWidth);
+  const width = panel.codeOffset !== undefined
+    ? Math.max(layout.lane, layout.columns - layout.mainLeft - 2)
+    : Math.min(layout.lane, targetWidth);
   const padX = width >= 36 ? 3 : 2;
   const bodyWidth = width - 2 - padX * 2;
   const maxHeight = layout.rows - 2 * (layout.rows - layout.footerY);
@@ -646,14 +650,53 @@ function ContextBreakdownBar({segments, width}: {segments: readonly ContextSegme
   </>;
 }
 
+export function modalDragSurface(
+  metrics: ReturnType<typeof measurePanel>,
+  panel: ChoicePanel,
+  selected: number,
+): {rect: ModalDragRect; lines: string[]; scroll: number} | undefined {
+  const {x, y, padX, bodyWidth, leading, count, first, maxSelect, dashboardRows, headings, groupGap} = metrics;
+  const safeSelected = Math.max(0, Math.min(selected, maxSelect));
+  const options = panel.options?.slice(first, first + count) ?? [];
+  const diffView = panel.variant === 'diff';
+  const planView = panel.variant === 'plan';
+  const splitDashboard = (panel.variant === 'dashboard' || diffView || planView) && bodyWidth >= 56 && options.length > 0;
+  if (splitDashboard) {
+    const listWidth = Math.floor(bodyWidth * (planView ? 0.34 : diffView ? 0.38 : 0.5));
+    const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
+    let listRowCount = options.length;
+    for (let i = 0; i < options.length; i++) {
+      if (headings[i]) listRowCount += 1 + (i > 0 && groupGap ? 1 : 0);
+    }
+    const totalRows = Math.max(listRowCount, dashboardRows);
+    const currentOption = panel.options?.[safeSelected];
+    const previewLines = formatSplitPreview(currentOption?.preview, previewWidth, diffView, totalRows);
+    return {
+      rect: {x: x + 1 + padX + listWidth + 3, y: y + leading, width: previewWidth, height: totalRows},
+      lines: previewLines.map(l => l.text),
+      scroll: 0,
+    };
+  }
+  if (panel.codeOffset !== undefined && options.length > 0) {
+    const visible = options.map(o => cellWindow(o.label, panel.codeOffset!, bodyWidth));
+    return {
+      rect: {x: x + 1 + padX, y: y + leading, width: bodyWidth, height: options.length},
+      lines: visible,
+      scroll: 0,
+    };
+  }
+  return undefined;
+}
+
 export const DialogPanel = memo(function DialogPanel({
-  panel, selected, metrics, fieldView, searchView, onClose, onChoose, onNavigate, onSearch, onField,
+  panel, selected, metrics, fieldView, searchView, modalSelection, onClose, onChoose, onNavigate, onSearch, onField,
 }: {
   panel: ChoicePanel;
   selected: number;
   metrics: ReturnType<typeof measurePanel>;
   fieldView?: ReturnType<typeof editorView>;
   searchView?: ReturnType<typeof editorView>;
+  modalSelection?: Range;
   theme?: typeof color;
   onClose: () => void;
   onNavigate: (index: number) => void;
@@ -780,14 +823,19 @@ export const DialogPanel = memo(function DialogPanel({
         return <Box width={bodyWidth} flexDirection="column">
           {Array.from({length: totalRows}, (_, rowIdx) => {
             const pLine = previewLines[rowIdx];
+            const hl = pLine && modalSelection ? modalLineHighlight(pLine.text, rowIdx, modalSelection) : undefined;
             return <Row key={'dash:' + rowIdx} width={bodyWidth}>
               {listNodes[rowIdx] ?? <Row width={listWidth}/>}
               <Text color={color.line}> │ </Text>
               <Box width={previewWidth} height={1} flexShrink={0} overflow="hidden"
                 backgroundColor={pLine?.bg ? color[pLine.bg] : undefined}>
-                <Cut text={pLine?.text ?? ''} width={previewWidth}
-                  tone={pLine ? color[pLine.tone] : color.secondary}
-                  bold={Boolean(pLine?.bold)}/>
+                {hl
+                  ? <Text color={pLine ? color[pLine.tone] : color.secondary} bold={Boolean(pLine?.bold)}>
+                    {hl.before}<Text color={color.canvas} backgroundColor={color.brand}>{hl.selected}</Text>{hl.after}
+                  </Text>
+                  : <Cut text={pLine?.text ?? ''} width={previewWidth}
+                    tone={pLine ? color[pLine.tone] : color.secondary}
+                    bold={Boolean(pLine?.bold)}/>}
               </Box>
             </Row>;
           })}
@@ -808,7 +856,13 @@ export const DialogPanel = memo(function DialogPanel({
             aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
               {panel.codeOffset !== undefined
-                ? <Text color={color[option.tone ?? 'text']}>{cellWindow(option.label, panel.codeOffset, bodyWidth)}</Text>
+                ? (() => {
+                  const shown = cellWindow(option.label, panel.codeOffset, bodyWidth);
+                  const hl = modalSelection ? modalLineHighlight(shown, index, modalSelection) : undefined;
+                  return hl
+                    ? <Text color={color[option.tone ?? 'text']}>{hl.before}<Text color={color.canvas} backgroundColor={color.brand}>{hl.selected}</Text>{hl.after}</Text>
+                    : <Text color={color[option.tone ?? 'text']}>{shown}</Text>;
+                })()
                 : <Box width={hasDetailCol ? labelCol : undefined}>
                   <Cut text={option.label} width={Math.max(1,labelWidth)} tone={option.tone ? color[option.tone] : hovered || option.active ? color.text : color.secondary} bold={hovered}/>
                 </Box>}

@@ -33,7 +33,7 @@ export type Layout = {
   dockY: number; dockHeight: number;
 };
 
-export const laneWidth = (columns: number) => Math.max(8, Math.min(columns - 4, Math.floor(columns * 0.91), 108));
+export const laneWidth = (columns: number) => Math.max(8, Math.min(columns - 4, Math.floor(columns * 0.91), 152));
 
 export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth = 0, attachments = false, requestedDock = 0): Layout {
   const sidebar = sidebarWidth > 0 && columns - sidebarWidth - 1 >= 34 ? sidebarWidth : 0;
@@ -1261,7 +1261,7 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       {lang && <Text color={color.muted}>{lang}</Text>}
       <Text color={border}>{(lang ? ' ' : '') + '─'.repeat(fill) + ' '}</Text>
       {showView && <Action label={tr('查看', 'View')} padding={0} tone={color.muted} onPress={onInfo} ariaLabel={tr('查看完整代码', 'View code')}/>}
-      <HitBox width={showView ? 5 : 3} height={1} paddingLeft={showView ? 2 : 0} paddingRight={1}
+      <HitBox width={showView ? 5 : 3} height={1} flexShrink={0} paddingLeft={showView ? 2 : 0} paddingRight={1}
         onPress={onCopy} aria-role="button" aria-label={tr('复制代码', 'Copy code')}>
         <Icon name="copy" done={done === 'copy'}/>
       </HitBox>
@@ -1303,13 +1303,15 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
   }
   if (row.copy) {
     return <Row width={width}>
-      <HitBox width={4} height={1} aria-role="button" aria-label={tr('复制回复', 'Copy reply')} onPress={onCopy}>
+      <HitBox width={4} height={1} flexShrink={0} aria-role="button" aria-label={tr('复制回复', 'Copy reply')} onPress={onCopy}>
         <Icon name="copy" done={done === 'copy'}/>
       </HitBox>
-      {row.forkTurn !== undefined && <HitBox width={4} height={1} aria-role="button" aria-label={tr('从此回复分叉会话', 'Fork here')} onPress={onFork}>
+      {row.forkTurn !== undefined && <HitBox width={4} height={1} flexShrink={0} aria-role="button" aria-label={tr('从此回复分叉会话', 'Fork here')} onPress={onFork}>
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
-      <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
+      <HitBox flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden" aria-role="button" aria-label={tr('全屏查看回复', 'View reply fullscreen')} onPress={onInfo}>
+        <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
+      </HitBox>
     </Row>;
   }
   // Plain text and spacers need neither a pointer target nor a status column.

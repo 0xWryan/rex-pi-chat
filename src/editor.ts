@@ -4,7 +4,16 @@ import {cleanText, fastCharWidth, widthOf} from './text.js';
 
 const segmenter = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 const wordSegmenter = new Intl.Segmenter(undefined, {granularity: 'word'});
-export type Draft = {text: string; cursor: number; fold?: {start: number; end: number}};
+
+export type Fold = {start: number; end: number};
+export type CursorAffinity = 'before' | 'after';
+export type Draft = {
+  text: string;
+  cursor: number;
+  affinity?: CursorAffinity;
+  fold?: Fold;
+  folds?: Fold[];
+};
 type VisualLine = {text: string; start: number; end: number; softWrap: boolean};
 
 export function draft(text = ''): Draft {
@@ -12,51 +21,99 @@ export function draft(text = ''): Draft {
   return {text: clean, cursor: clean.length};
 }
 
-function adjustFold(fold: Draft['fold'], editStart: number, editEnd: number, insertLen: number): Draft['fold'] {
-  if (!fold) return undefined;
-  const delta = insertLen - (editEnd - editStart);
-  if (editEnd <= fold.start) return {start: fold.start + delta, end: fold.end + delta};
-  if (editStart >= fold.end) return fold;
-  return undefined;
+export function allFolds(value: Pick<Draft, 'fold' | 'folds'>): Fold[] {
+  if (value.folds?.length) return value.folds;
+  return value.fold ? [value.fold] : [];
 }
 
-function foldLabel(text: string, fold: NonNullable<Draft['fold']>): string {
+function withFolds(base: {text: string; cursor: number; affinity?: CursorAffinity}, folds: Fold[]): Draft {
+  const valid = folds.filter(f => f.end > f.start).sort((a, b) => a.start - b.start);
+  const out: Draft = {text: base.text, cursor: base.cursor};
+  if (base.affinity) out.affinity = base.affinity;
+  if (valid.length === 1) {
+    out.fold = valid[0];
+  } else if (valid.length > 1) {
+    out.fold = valid[0];
+    out.folds = valid;
+  }
+  return out;
+}
+
+function adjustFolds(folds: Fold[], editStart: number, editEnd: number, insertLen: number): Fold[] {
+  if (!folds.length) return [];
+  const delta = insertLen - (editEnd - editStart);
+  const next: Fold[] = [];
+  for (const fold of folds) {
+    if (editEnd <= fold.start) next.push({start: fold.start + delta, end: fold.end + delta});
+    else if (editStart >= fold.end) next.push(fold);
+    // Any edit strictly overlapping a fold expands (removes) only that fold.
+  }
+  return next;
+}
+
+function foldLabel(text: string, fold: Fold): string {
   const count = text.slice(fold.start, fold.end).split('\n').length;
   return '[Pasted · ' + count + ' lines]';
 }
 
-function toFoldedView(value: Draft): {
-  text: string; cursor: number; start: number; end: number; label: string;
-} {
-  const fold = value.fold!;
-  const {start, end} = fold;
-  const label = foldLabel(value.text, fold);
-  const cursor = value.cursor <= start
-    ? value.cursor
-    : value.cursor >= end
-      ? value.cursor - (end - start) + label.length
-      : start;
-  return {
-    text: value.text.slice(0, start) + label + value.text.slice(end),
-    cursor,
-    start,
-    end,
-    label,
-  };
+type FoldedChip = {origStart: number; origEnd: number; viewStart: number; viewEnd: number; label: string};
+
+function toFoldedView(value: Draft): {text: string; cursor: number; chips: FoldedChip[]} {
+  const folds = allFolds(value);
+  let text = '';
+  let origPos = 0;
+  let cursor = value.cursor;
+  let cursorMapped = false;
+  const chips: FoldedChip[] = [];
+
+  for (const fold of folds) {
+    if (fold.start < origPos || fold.end > value.text.length) continue;
+    const before = value.text.slice(origPos, fold.start);
+    if (!cursorMapped && value.cursor <= fold.start) {
+      cursor = text.length + (value.cursor - origPos);
+      cursorMapped = true;
+    }
+    text += before;
+    const viewStart = text.length;
+    const label = foldLabel(value.text, fold);
+    text += label;
+    const viewEnd = text.length;
+    chips.push({origStart: fold.start, origEnd: fold.end, viewStart, viewEnd, label});
+    if (!cursorMapped && value.cursor < fold.end) {
+      cursor = viewStart;
+      cursorMapped = true;
+    }
+    origPos = fold.end;
+  }
+  if (!cursorMapped) cursor = text.length + (value.cursor - origPos);
+  text += value.text.slice(origPos);
+  return {text, cursor, chips};
 }
 
-function fromFoldedCursor(pos: number, fold: NonNullable<Draft['fold']>, labelLen: number, preferEnd = false): number {
-  if (pos <= fold.start) return pos;
-  if (pos >= fold.start + labelLen) return pos - labelLen + (fold.end - fold.start);
-  return preferEnd ? fold.end : fold.start;
+function fromFoldedCursor(pos: number, chips: FoldedChip[], preferEnd = false): number {
+  let delta = 0;
+  for (const chip of chips) {
+    if (pos <= chip.viewStart) return pos + delta;
+    if (pos < chip.viewEnd) return preferEnd ? chip.origEnd : chip.origStart;
+    delta += (chip.origEnd - chip.origStart) - (chip.viewEnd - chip.viewStart);
+  }
+  return pos + delta;
+}
+
+function isInsideAnyFold(folds: Fold[], index: number): boolean {
+  for (const fold of folds) {
+    if (index >= fold.start && index < fold.end) return true;
+  }
+  return false;
 }
 
 // A slash may follow Chinese prose directly. Keep shell input, URLs and path
 // components such as src/app and @docs/说明 out of command completion.
-export function slashAtCursor({text, cursor, fold}: Draft) {
+export function slashAtCursor(value: Draft) {
+  const {text, cursor} = value;
   if (!cursor || text.trimStart().startsWith('!')) return;
   const start = text.lastIndexOf('/', cursor - 1);
-  if (start < 0 || (fold && start >= fold.start && start < fold.end)) return;
+  if (start < 0 || isInsideAnyFold(allFolds(value), start)) return;
   const query = text.slice(start, cursor);
   if (/\s/.test(query)) return;
   if (start > 0 && !/\s/.test(text[start - 1]!)) {
@@ -69,10 +126,11 @@ export function slashAtCursor({text, cursor, fold}: Draft) {
 
 // Inline @file mention trigger: active after start-of-input, whitespace, or Chinese prose/punctuation.
 // Ignores email-like tokens such as user@example.com and shell commands starting with '!'.
-export function mentionAtCursor({text, cursor, fold}: Draft): {start: number; query: string} | undefined {
+export function mentionAtCursor(value: Draft): {start: number; query: string} | undefined {
+  const {text, cursor} = value;
   if (!cursor || text.trimStart().startsWith('!')) return;
   const start = text.lastIndexOf('@', cursor - 1);
-  if (start < 0 || (fold && start >= fold.start && start < fold.end)) return;
+  if (start < 0 || isInsideAnyFold(allFolds(value), start)) return;
   const query = text.slice(start + 1, cursor);
   if (/\s/.test(query)) return;
   if (start > 0 && !/\s/.test(text[start - 1]!)) {
@@ -83,31 +141,32 @@ export function mentionAtCursor({text, cursor, fold}: Draft): {start: number; qu
 }
 
 // Only replace the trigger through the cursor. Preserve the rest of the draft
-// and shift a collapsed paste if it sits after the edit.
+// and shift any collapsed pastes sitting after the edit.
 export function replaceSlash(value: Draft, start: number, replacement: string): Draft {
-  const {text, cursor, fold} = value;
+  const {text, cursor} = value;
   const delta = replacement.length - (cursor - start);
-  return {
-    text: text.slice(0, start) + replacement + text.slice(cursor),
-    cursor: cursor + delta,
-    fold: adjustFold(fold, start, cursor, replacement.length),
-  };
+  return withFolds(
+    {text: text.slice(0, start) + replacement + text.slice(cursor), cursor: cursor + delta},
+    adjustFolds(allFolds(value), start, cursor, replacement.length),
+  );
 }
 
 export function pasteDraft(value: Draft, incoming: string): Draft {
   const next = insert(value, incoming);
   const pasted = next.text.slice(value.cursor, next.cursor);
-  if (pasted.length > 1200 || pasted.split('\n').length > 12) next.fold = {start: value.cursor, end: next.cursor};
+  if (pasted.length > 1200 || pasted.split('\n').length > 12) {
+    const folds = [...allFolds(next), {start: value.cursor, end: next.cursor}];
+    return withFolds({text: next.text, cursor: next.cursor}, folds);
+  }
   return next;
 }
 
 export function insert(value: Draft, incoming: string): Draft {
   const text = cleanText(incoming);
-  return {
-    text: value.text.slice(0, value.cursor) + text + value.text.slice(value.cursor),
-    cursor: value.cursor + text.length,
-    fold: adjustFold(value.fold, value.cursor, value.cursor, text.length),
-  };
+  return withFolds(
+    {text: value.text.slice(0, value.cursor) + text + value.text.slice(value.cursor), cursor: value.cursor + text.length},
+    adjustFolds(allFolds(value), value.cursor, value.cursor, text.length),
+  );
 }
 
 function isFastEditorSlice(text: string, offset: number): boolean {
@@ -193,25 +252,26 @@ function storeLinesCache(text: string, width: number, visual: VisualLine[]): voi
   recentLinesCache.push({text, width, visual});
 }
 
-function lastGraphemeStart(line: VisualLine): number {
-  let last = line.start;
-  for (const {index} of segmenter.segment(line.text)) last = line.start + index;
-  return last;
-}
-
-function lineEndCursor(line: VisualLine): number {
-  return line.softWrap ? lastGraphemeStart(line) : line.end;
-}
-
-function columnIndex(line: VisualLine, column: number): number {
-  let used = 0;
-  let last = line.start;
-  for (const {segment, index} of segmenter.segment(line.text)) {
-    last = line.start + index;
-    used += widthOf(segment);
-    if (used > column) return last;
+function activeLineIndex(visual: VisualLine[], cursor: number, affinity?: CursorAffinity): number {
+  let active = Math.max(0, visual.findLastIndex(line => line.start <= cursor));
+  if (affinity === 'before' && active > 0 && visual[active]!.start === cursor && visual[active - 1]!.softWrap) {
+    active -= 1;
   }
-  return line.softWrap ? last : line.end;
+  return active;
+}
+
+function lineEndTarget(line: VisualLine): {cursor: number; affinity?: CursorAffinity} {
+  return line.softWrap ? {cursor: line.end, affinity: 'before'} : {cursor: line.end};
+}
+
+function columnTarget(line: VisualLine, column: number): {cursor: number; affinity?: CursorAffinity} {
+  let used = 0;
+  for (const {segment, index} of segmenter.segment(line.text)) {
+    const pos = line.start + index;
+    used += widthOf(segment);
+    if (used > column) return {cursor: pos};
+  }
+  return lineEndTarget(line);
 }
 
 function wordBefore(text: string, cursor: number): number {
@@ -258,7 +318,7 @@ function wordAfter(text: string, cursor: number): number {
 export function createEditorLayout() {
   let previous: {text: string; width: number; visual: VisualLine[]} | undefined;
   return (value: Draft, width: number, height: number) => {
-    if (value.fold) {
+    if (allFolds(value).length > 0) {
       previous = undefined;
       return editorView(value, width, height);
     }
@@ -277,17 +337,24 @@ export function createEditorLayout() {
 export function editorView(value: Draft, width: number, height: number, cached?: VisualLine[]): {
   lineCount: number; activeLine: number; rows: string[]; cursor: {x: number; y: number}; clicked(x: number, y: number): Draft;
 } {
-  if (value.fold) {
-    const {text, cursor, start, end, label} = toFoldedView(value);
-    const view = editorView({text, cursor}, width, height);
+  const folds = allFolds(value);
+  if (folds.length > 0) {
+    const {text, cursor, chips} = toFoldedView(value);
+    const view = editorView({text, cursor, affinity: value.affinity}, width, height);
     return {...view, clicked(x: number, y: number) {
-      const pos = view.clicked(x, y).cursor;
-      if (pos >= start && pos < start + label.length) return {text: value.text, cursor: start};
-      return {...value, cursor: pos < start ? pos : pos - label.length + end - start};
+      const hit = view.clicked(x, y);
+      const pos = hit.cursor;
+      const clickedChip = chips.find(chip => pos >= chip.viewStart && pos < chip.viewEnd);
+      if (clickedChip) {
+        // Clicking inside a folded chip expands only that chip while keeping other folds intact.
+        const remaining = folds.filter(f => f.start !== clickedChip.origStart || f.end !== clickedChip.origEnd);
+        return withFolds({text: value.text, cursor: clickedChip.origStart}, remaining);
+      }
+      return withFolds({text: value.text, cursor: fromFoldedCursor(pos, chips, false), affinity: hit.affinity}, folds);
     }};
   }
   const visual = cached ?? cachedLines(value.text, width);
-  const active = Math.max(0, visual.findLastIndex(line => line.start <= value.cursor));
+  const active = activeLineIndex(visual, value.cursor, value.affinity);
   const line = visual[active]!;
   const top = Math.max(0, active - height + 1);
   // Allow the cursor at column `width` when a full line ends cleanly (all callers reserve right padding).
@@ -299,61 +366,92 @@ export function editorView(value: Draft, width: number, height: number, cached?:
     cursor: {x: column, y: active - top},
     clicked(x: number, y: number): Draft {
       const target = visual[top + y] ?? visual.at(-1)!;
-      return {...value, cursor: columnIndex(target, x)};
+      const next = columnTarget(target, x);
+      return withFolds({text: value.text, cursor: next.cursor, affinity: next.affinity}, folds);
     },
   };
 }
 
 function deleteRange(value: Draft, start: number, end: number): Draft {
   if (start >= end) return value;
-  return {
-    text: value.text.slice(0, start) + value.text.slice(end),
-    cursor: start,
-    fold: adjustFold(value.fold, start, end, 0),
-  };
+  return withFolds(
+    {text: value.text.slice(0, start) + value.text.slice(end), cursor: start},
+    adjustFolds(allFolds(value), start, end, 0),
+  );
+}
+
+function moveCursor(value: Draft, cursor: number, affinity?: CursorAffinity): Draft {
+  return withFolds({text: value.text, cursor, affinity}, allFolds(value));
 }
 
 export function edit(value: Draft, input: string, key: Key, width: number): Draft {
-  const {text, cursor, fold} = value;
+  const {text, cursor} = value;
+  const folds = allFolds(value);
   if (key.return) return key.shift || key.meta ? insert(value, '\n') : value;
   const lower = input.toLowerCase();
 
   // Jump to either end of a multiline draft without crossing a folded block halfway.
-  if (key.meta && (key.home || key.end)) return {...value, cursor: key.home ? 0 : text.length};
+  if (key.meta && (key.home || key.end)) return moveCursor(value, key.home ? 0 : text.length);
+
+  const foldEndingAt = (pos: number) => folds.find(f => f.end === pos);
+  const foldStartingAt = (pos: number) => folds.find(f => f.start === pos);
 
   // Word navigation: Alt+Left/Right or Ctrl+Left/Right
   if ((key.meta || key.ctrl) && key.leftArrow) {
-    if (fold && cursor === fold.end) return {...value, cursor: fold.start};
+    const ending = foldEndingAt(cursor);
+    if (ending) return moveCursor(value, ending.start);
     let target = wordBefore(text, cursor);
-    if (fold && cursor > fold.end && target < fold.end) target = fold.end;
-    return {...value, cursor: target};
+    for (const f of folds) {
+      if (cursor > f.end && target < f.end) target = Math.max(target, f.end);
+    }
+    return moveCursor(value, target);
   }
   if ((key.meta || key.ctrl) && key.rightArrow) {
-    if (fold && cursor === fold.start) return {...value, cursor: fold.end};
+    const starting = foldStartingAt(cursor);
+    if (starting) return moveCursor(value, starting.end);
     let target = wordAfter(text, cursor);
-    if (fold && cursor < fold.start && target > fold.start) target = fold.start;
-    return {...value, cursor: target};
+    for (const f of folds) {
+      if (cursor < f.start && target > f.start) target = Math.min(target, f.start);
+    }
+    return moveCursor(value, target);
   }
 
   // Word deletion: Ctrl+W / Alt+Backspace (backward) and Alt/Ctrl+Delete (forward)
   if ((key.ctrl && lower === 'w') || (key.meta && key.backspace)) {
-    if (fold && cursor === fold.end) return deleteRange(value, fold.start, fold.end);
+    const ending = foldEndingAt(cursor);
+    if (ending) return deleteRange(value, ending.start, ending.end);
     let from = wordBefore(text, cursor);
-    if (fold && cursor > fold.end && from < fold.end) from = fold.end;
+    for (const f of folds) {
+      if (cursor > f.end && from < f.end) from = Math.max(from, f.end);
+    }
     return deleteRange(value, from, cursor);
   }
   if ((key.meta || key.ctrl) && key.delete) {
-    if (fold && cursor === fold.start) return deleteRange(value, fold.start, fold.end);
+    const starting = foldStartingAt(cursor);
+    if (starting) return deleteRange(value, starting.start, starting.end);
     let to = wordAfter(text, cursor);
-    if (fold && cursor < fold.start && to > fold.start) to = fold.start;
+    for (const f of folds) {
+      if (cursor < f.start && to > f.start) to = Math.min(to, f.start);
+    }
     return deleteRange(value, cursor, to);
   }
 
   // Fold atomic boundary traversal and deletion
-  if (fold && cursor === fold.end && key.leftArrow) return {...value, cursor: fold.start};
-  if (fold && cursor === fold.start && key.rightArrow) return {...value, cursor: fold.end};
-  if (fold && ((cursor === fold.end && key.backspace) || (cursor === fold.start && key.delete))) {
-    return deleteRange(value, fold.start, fold.end);
+  if (key.leftArrow) {
+    const ending = foldEndingAt(cursor);
+    if (ending) return moveCursor(value, ending.start);
+  }
+  if (key.rightArrow) {
+    const starting = foldStartingAt(cursor);
+    if (starting) return moveCursor(value, starting.end);
+  }
+  if (key.backspace) {
+    const ending = foldEndingAt(cursor);
+    if (ending) return deleteRange(value, ending.start, ending.end);
+  }
+  if (key.delete) {
+    const starting = foldStartingAt(cursor);
+    if (starting) return deleteRange(value, starting.start, starting.end);
   }
 
   if (key.leftArrow || key.backspace) {
@@ -363,7 +461,7 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
     const fastPrev = (prevCode === 0x0a || (prevCode >= 0x20 && prevCode <= 0x7e))
       && (nextCode === 0x0a || (nextCode >= 0x20 && nextCode <= 0x7e));
     const before = fastPrev ? cursor - 1 : (segmenter.segment(text).containing(cursor - 1)?.index ?? 0);
-    return key.leftArrow ? {...value, cursor: before} : deleteRange(value, before, cursor);
+    return key.leftArrow ? moveCursor(value, before) : deleteRange(value, before, cursor);
   }
   if (key.rightArrow || key.delete) {
     if (cursor >= text.length) return value;
@@ -375,56 +473,147 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
       const after = segmenter.segment(text).containing(cursor);
       return after ? after.index + after.segment.length : text.length;
     })();
-    return key.rightArrow ? {...value, cursor: next} : deleteRange(value, cursor, next);
+    return key.rightArrow ? moveCursor(value, next) : deleteRange(value, cursor, next);
   }
 
   if (key.home || key.end || key.upArrow || key.downArrow || key.ctrl) {
     if (key.ctrl && lower === 'k') {
       if (cursor >= text.length) return value;
-      if (fold && cursor === fold.start) return deleteRange(value, fold.start, fold.end);
+      const starting = foldStartingAt(cursor);
+      if (starting) return deleteRange(value, starting.start, starting.end);
       const nl = text.indexOf('\n', cursor);
       let end = nl === cursor ? cursor + 1 : nl < 0 ? text.length : nl;
-      if (fold && cursor < fold.start && end > fold.start) end = fold.start;
+      for (const f of folds) {
+        if (cursor < f.start && end > f.start) end = Math.min(end, f.start);
+      }
       return deleteRange(value, cursor, end);
     }
-    if (fold) {
+    if (folds.length > 0) {
       const folded = toFoldedView(value);
       const visual = cachedLines(folded.text, width);
-      const index = Math.max(0, visual.findLastIndex(line => line.start <= folded.cursor));
+      const index = activeLineIndex(visual, folded.cursor, value.affinity);
       const line = visual[index]!;
       if (key.home || (key.ctrl && lower === 'a')) {
-        return {...value, cursor: fromFoldedCursor(line.start, fold, folded.label.length, false)};
+        return moveCursor(value, fromFoldedCursor(line.start, folded.chips, false));
       }
       if (key.end || (key.ctrl && lower === 'e')) {
-        return {...value, cursor: fromFoldedCursor(lineEndCursor(line), fold, folded.label.length, true)};
+        const endPos = lineEndTarget(line);
+        return moveCursor(value, fromFoldedCursor(endPos.cursor, folded.chips, true), endPos.affinity);
       }
       if (key.ctrl && lower === 'u') {
-        let from = fromFoldedCursor(line.start, fold, folded.label.length, cursor >= fold.end);
-        if (cursor > fold.end && from < fold.end) from = fold.end;
+        let from = fromFoldedCursor(line.start, folded.chips, false);
+        for (const f of folds) {
+          if (cursor > f.end && from < f.end) from = Math.max(from, f.end);
+        }
         return deleteRange(value, from, cursor);
       }
       if (key.upArrow || key.downArrow) {
         const target = visual[index + (key.upArrow ? -1 : 1)];
         if (target) {
           const col = widthOf(folded.text.slice(line.start, folded.cursor));
-          const pos = columnIndex(target, col);
-          return {...value, cursor: fromFoldedCursor(pos, fold, folded.label.length, pos >= folded.start + folded.label.length / 2)};
+          const hit = columnTarget(target, col);
+          const inside = folded.chips.find(c => hit.cursor >= c.viewStart && hit.cursor < c.viewEnd);
+          const preferEnd = inside ? hit.cursor >= inside.viewStart + inside.label.length / 2 : false;
+          return moveCursor(value, fromFoldedCursor(hit.cursor, folded.chips, preferEnd), inside ? undefined : hit.affinity);
         }
       }
       return value;
     }
     const visual = cachedLines(text, width);
-    const index = Math.max(0, visual.findLastIndex(line => line.start <= cursor));
+    const index = activeLineIndex(visual, cursor, value.affinity);
     const line = visual[index]!;
-    if (key.home || (key.ctrl && lower === 'a')) return {...value, cursor: line.start};
-    if (key.end || (key.ctrl && lower === 'e')) return {...value, cursor: lineEndCursor(line)};
+    if (key.home || (key.ctrl && lower === 'a')) return moveCursor(value, line.start);
+    if (key.end || (key.ctrl && lower === 'e')) {
+      const endPos = lineEndTarget(line);
+      return moveCursor(value, endPos.cursor, endPos.affinity);
+    }
     if (key.ctrl && lower === 'u') return deleteRange(value, line.start, cursor);
     if (key.upArrow || key.downArrow) {
       const target = visual[index + (key.upArrow ? -1 : 1)];
-      if (target) return {...value, cursor: columnIndex(target, widthOf(text.slice(line.start, cursor)))};
+      if (target) {
+        const hit = columnTarget(target, widthOf(text.slice(line.start, cursor)));
+        return moveCursor(value, hit.cursor, hit.affinity);
+      }
     }
     return value;
   }
   if (!input || key.meta || key.super || key.tab || key.escape || key.pageUp || key.pageDown) return value;
   return insert(value, input);
+}
+
+export type DraftEditKind = 'insert' | 'delete' | 'other';
+export type DraftHistory = {
+  undo: Draft[];
+  redo: Draft[];
+  lastEditAt: number;
+  lastKind?: DraftEditKind;
+};
+
+const MAX_DRAFT_HISTORY = 60;
+const COALESCE_WINDOW_MS = 800;
+
+export function createDraftHistory(): DraftHistory {
+  return {undo: [], redo: [], lastEditAt: 0};
+}
+
+export function recordDraftChange(
+  history: DraftHistory,
+  before: Draft,
+  after: Draft,
+  kind: DraftEditKind = 'other',
+  now = Date.now(),
+): DraftHistory {
+  if (before.text === after.text && allFolds(before).length === allFolds(after).length) return history;
+  const coalescable = (kind === 'insert' || kind === 'delete')
+    && history.lastKind === kind
+    && history.undo.length > 0
+    && now - history.lastEditAt <= COALESCE_WINDOW_MS
+    && Math.abs(after.text.length - before.text.length) <= 2;
+  if (coalescable) {
+    return {undo: history.undo, redo: [], lastEditAt: now, lastKind: kind};
+  }
+  const nextUndo = history.undo.length >= MAX_DRAFT_HISTORY
+    ? [...history.undo.slice(history.undo.length - MAX_DRAFT_HISTORY + 1), before]
+    : [...history.undo, before];
+  return {undo: nextUndo, redo: [], lastEditAt: now, lastKind: kind};
+}
+
+export function undoDraft(history: DraftHistory, current: Draft): {history: DraftHistory; draft: Draft} | undefined {
+  if (!history.undo.length) return undefined;
+  const prev = history.undo.at(-1)!;
+  return {
+    draft: prev,
+    history: {
+      undo: history.undo.slice(0, -1),
+      redo: [...history.redo.slice(-(MAX_DRAFT_HISTORY - 1)), current],
+      lastEditAt: 0,
+      lastKind: undefined,
+    },
+  };
+}
+
+export function redoDraft(history: DraftHistory, current: Draft): {history: DraftHistory; draft: Draft} | undefined {
+  if (!history.redo.length) return undefined;
+  const next = history.redo.at(-1)!;
+  return {
+    draft: next,
+    history: {
+      undo: [...history.undo.slice(-(MAX_DRAFT_HISTORY - 1)), current],
+      redo: history.redo.slice(0, -1),
+      lastEditAt: 0,
+      lastKind: undefined,
+    },
+  };
+}
+
+export function stashDraft(
+  current: Draft,
+  stashed: Draft | undefined,
+): {current: Draft; stashed: Draft | undefined; action: 'stashed' | 'restored' | 'swapped' | 'empty'} {
+  const hasCurrent = current.text.length > 0;
+  const hasStashed = Boolean(stashed && stashed.text.length > 0);
+  if (!hasCurrent && !hasStashed) return {current, stashed: undefined, action: 'empty'};
+  if (hasCurrent && !hasStashed) return {current: draft(), stashed: current, action: 'stashed'};
+  if (!hasCurrent && hasStashed) return {current: stashed!, stashed: undefined, action: 'restored'};
+  return {current: stashed!, stashed: current, action: 'swapped'};
 }

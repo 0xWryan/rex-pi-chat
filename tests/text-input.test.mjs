@@ -132,20 +132,26 @@ test('editor handles soft-wrapped End, UpArrow, click, and exposes activeLine', 
   const row0 = {text: 'abcdefgh', cursor: 1};
   const endRow0 = edit(row0, '', {end: true}, 4);
   assert.equal(editorView(endRow0, 4, 5).activeLine, 0);
-  assert.equal(endRow0.cursor, 3);
+  assert.equal(endRow0.cursor, 4);
+  assert.equal(endRow0.affinity, 'before');
+  assert.deepEqual(editorView(endRow0, 4, 5).cursor, {x: 4, y: 0});
 
   const ctrlERow0 = edit(row0, 'e', {ctrl: true}, 4);
   assert.equal(editorView(ctrlERow0, 4, 5).activeLine, 0);
+  assert.equal(ctrlERow0.cursor, 4);
 
   const cjk = draft('a中文文');
   assert.deepEqual(editorView(cjk, 4, 5).rows, ['a中', '文文']);
   const upCjk = edit(cjk, '', {upArrow: true}, 4);
   assert.equal(editorView(upCjk, 4, 5).activeLine, 0);
-  assert.equal(upCjk.cursor, 1);
+  assert.equal(upCjk.cursor, 2);
+  assert.equal(upCjk.affinity, 'before');
+  assert.deepEqual(editorView(upCjk, 4, 5).cursor, {x: 3, y: 0});
 
   const clickedCjk = editorView(cjk, 4, 5).clicked(3, 0);
   assert.equal(editorView(clickedCjk, 4, 5).activeLine, 0);
-  assert.equal(clickedCjk.cursor, 1);
+  assert.equal(clickedCjk.cursor, 2);
+  assert.equal(clickedCjk.affinity, 'before');
 
   const hardBreak = {text: 'ab\ncd', cursor: 0};
   assert.equal(edit(hardBreak, '', {end: true}, 4).cursor, 2);

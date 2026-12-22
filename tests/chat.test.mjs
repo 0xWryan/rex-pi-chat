@@ -273,6 +273,26 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   assert.match(clipped, /\x1b\[8;14H/);
   output.rows++;
   assert.match(await render(), /a=t/);
+  // Remounting an icon at the exact same coordinates must still repaint after Ink rewrites the row.
+  const copyNode = node(9, 7, 2, 1);
+  const removeCopy = layer.add(copyNode, 'copy');
+  await render();
+  removeCopy();
+  layer.add(node(9, 7, 2, 1), 'copy');
+  const remounted = await render();
+  assert.match(remounted, /\x1b\[8;10H/);
+  assert.match(remounted, /\x1b\[8;14H/);
+  assert.equal(await render(), '');
+  // Invalidating (e.g. onRedraw / onResize screen clear) cancels stale microtasks and re-uploads on the next render.
+  output.data = '';
+  layer.onRender();
+  layer.invalidate(true);
+  await Promise.resolve();
+  assert.equal(output.data, '');
+  const repainted = await render();
+  assert.match(repainted, /a=t/);
+  assert.match(repainted, /\x1b\[8;10H/);
+  assert.match(repainted, /\x1b\[8;14H/);
   output.data = '';
   layer.close();
   assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 2);
@@ -475,6 +495,12 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
     assert.equal(footer(row, 'copy'), '✓   ⤨   ' + row.text);
     assert.equal(footer(row, 'fork'), '⧉   ✓   ' + row.text);
   }
+  const longFooter = {
+    ...footers[0],
+    text: 'deepseek-v4.1-flash (self hosted) · 11s · 45.1 tok/s · extra caption',
+  };
+  const narrow = cleanText(renderToString(createElement(TranscriptRow, {width: 36, row: longFooter}), {columns: 36}));
+  assert.ok(narrow.startsWith('⧉   ⤨   deepseek'), `copy/fork buttons must not shrink on narrow panes: ${JSON.stringify(narrow)}`);
 });
 
 test('failed state belongs to the failed prompt without rendering an inline retry row', () => {

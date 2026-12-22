@@ -24,16 +24,21 @@ import {
   buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, clamp,
   clampDragPoint, extensionChoices, flattenSessionTree, helpChoices, isBuiltinOrBash, isPeerOnlyMentionContext,
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
-  pushBoundedHistory, reflowOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
+  pushBoundedHistory, reflowOffset, resolveOutlinePreviewOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
 import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment} from './attachments.js';
 import type {Chat} from './chat.js';
-import {createEditorLayout, draft, edit, editorView, insert, mentionAtCursor, pasteDraft, replaceSlash, slashAtCursor, type Draft} from './editor.js';
+import {
+  createDraftHistory, createEditorLayout, draft, edit, editorView, insert, mentionAtCursor,
+  pasteDraft, recordDraftChange, redoDraft, replaceSlash, slashAtCursor, stashDraft, undoDraft,
+  type Draft, type DraftHistory,
+} from './editor.js';
 import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
+import {renderMarkdown} from './markdown.js';
 import {
-  buildLabel, CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, Sidebar, sidebarLines,
+  buildLabel, CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, modalDragSurface, Sidebar, sidebarLines,
   TodoDock, todoDockHeight, slashBounds, SlashPopup, type Choice, type ChoicePanel, type SlashItem,
 } from './panels.js';
 import {dispatchControl} from './keyboard.js';
@@ -42,7 +47,7 @@ import {handoffCommand, peerChoices} from './peer-menu.js';
 import {callPeer, listPeers, type PeerInfo} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
 import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
-import {findMatches, range, selectedText, type Range} from './selection.js';
+import {findMatches, modalSelectedText, modalTextEndpoint, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
 import {claimUpdateNotice, findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
 import {changeStats, turnPreviews} from './turn-changes.js';
@@ -110,6 +115,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [find, setFind] = useState<Draft>();
   const [matchIndex, setMatchIndex] = useState(0);
   const [highlight, setHighlight] = useState<Range>();
+  const [modalHighlight, setModalHighlight] = useState<Range>();
+  const modalDragRef = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
+  const outlineRestoreRef = useRef<{saved: number | undefined; initialIndex: number; moved: boolean} | undefined>(undefined);
   const drag = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
   const [nativeSelect, setNativeSelect] = useState(false);
   const [workspace] = useState(() => rexContext());
@@ -125,6 +133,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [todoExpanded, setTodoExpanded] = useState(false);
   const pendingPlanReviewRef = useRef(false);
   const [value, setValue] = useState<Draft>(() => draft());
+  const draftHistoryRef = useRef<DraftHistory>(createDraftHistory());
+  const stashedDraftRef = useRef<Draft | undefined>(undefined);
   const [attachments, setAttachments] = useState(() => new Map<string, Attachment[]>());
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
@@ -367,7 +377,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   useEffect(() => {
     drag.current = undefined;
+    modalDragRef.current = undefined;
     setHighlight(undefined);
+    setModalHighlight(undefined);
   }, [sessionId, columns, height, menu, extension, nativeSelect]);
 
   useEffect(() => {
@@ -859,6 +871,17 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   const modal = useMemo(() => panel && !small ? measurePanel(layout, panel, selection) : undefined, [panel, small, layout, selection]);
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
+
+  // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
+  useEffect(() => {
+    const stateRef = outlineRestoreRef.current;
+    if (menu?.kind !== 'outline' || !panel?.options || !stateRef) return;
+    if (!stateRef.moved && safeSelection === stateRef.initialIndex) return;
+    stateRef.moved = true;
+    const hovered = panel.options[safeSelection];
+    if (hovered?.anchor === undefined) return;
+    setOffset(resolveOutlinePreviewOffset(content, hovered.anchor, bottom));
+  }, [menu?.kind, panel?.options, safeSelection, content, bottom]);
   const panelFieldView = useMemo(
     () => modal && panel?.field ? editorView(panel.field, modal.bodyWidth, modal.fieldRows) : undefined,
     [modal?.bodyWidth, modal?.fieldRows, panel?.field],
@@ -1337,6 +1360,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         const found = entries.findLastIndex(entry => entry.anchor <= visibleAnchor);
         if (found >= 0) currentIdx = found;
       }
+      outlineRestoreRef.current = {saved: offset, initialIndex: currentIdx, moved: false};
       const options: Choice[] = entries.map((entry, idx) => {
         const clock = formatClock(entry.timestamp);
         const badges = [
@@ -1367,8 +1391,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           detail: badges || undefined,
           search: `${entry.text} ${entry.replyPreview} ${entry.changedFiles.join(' ')}`,
           active: idx === currentIdx,
+          anchor: entry.anchor,
           preview,
           action: () => {
+            outlineRestoreRef.current = undefined;
             const rowIdx = content.findIndex(row => row.anchor === entry.anchor);
             if (rowIdx >= 0) {
               setOffset(normalizeOffset(clamp(rowIdx, 0, bottom), bottom));
@@ -1586,6 +1612,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function closeMenu() {
+    if (!extension && menu?.kind === 'outline' && outlineRestoreRef.current) {
+      setOffset(outlineRestoreRef.current.saved);
+      outlineRestoreRef.current = undefined;
+    }
     if (!extension && menu?.back) {
       menu.back();
       return;
@@ -2118,6 +2148,18 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
   }
 
+  function clearDraftOrRestoreStash() {
+    draftHistoryRef.current = createDraftHistory();
+    const stashed = stashedDraftRef.current;
+    if (stashed && stashed.text.length > 0) {
+      stashedDraftRef.current = undefined;
+      setValue(stashed);
+      showFeedback(tr('已自动恢复暂存草稿', 'Restored stashed draft'), 'info');
+    } else {
+      setValue(draft());
+    }
+  }
+
   function executeCommand(rawText: string, mode: 'default' | 'followUp' = 'default', prevDraft?: Draft) {
     const text = rawText.trim();
     if (!text) return;
@@ -2165,7 +2207,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     const prevDraftSeq = live.draft?.sequence ?? 0;
     pushBoundedHistory(historyRef.current, rawText);
     historyIndex.current = -1;
-    setValue(draft());
+    clearDraftOrRestoreStash();
     setFocus('draft');
     setOffset(undefined);
 
@@ -2219,10 +2261,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
     if (value.text.trim()) pushBoundedHistory(historyRef.current, value.text);
     historyIndex.current = -1;
-    setValue(draft());
+    clearFeedback();
+    clearDraftOrRestoreStash();
     setFocus('draft');
     setOffset(undefined);
-    clearFeedback();
 
     if (live.phase === 'ready') {
       if (subagentPanelOpen && activeSubagentRun && activeSubagentRun.status !== 'running' && activeSubagentRun.status !== 'pending') {
@@ -2756,8 +2798,47 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       submit();
       return;
     }
+    const lower = input.toLowerCase();
+    if (key.ctrl && !key.shift && lower === 'z') {
+      const undone = undoDraft(draftHistoryRef.current, value);
+      if (undone) {
+        draftHistoryRef.current = undone.history;
+        setValue(undone.draft);
+      }
+      return;
+    }
+    if ((key.meta && lower === 'z') || (key.ctrl && key.shift && lower === 'z')) {
+      const redone = redoDraft(draftHistoryRef.current, value);
+      if (redone) {
+        draftHistoryRef.current = redone.history;
+        setValue(redone.draft);
+      }
+      return;
+    }
+    if (key.ctrl && lower === 's') {
+      const res = stashDraft(value, stashedDraftRef.current);
+      if (res.action === 'empty') return;
+      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, value, res.current, 'other');
+      stashedDraftRef.current = res.stashed;
+      setValue(res.current);
+      showFeedback(
+        res.action === 'stashed'
+          ? tr('草稿已暂存 · 发送后自动恢复或再按 Ctrl+S 取回', 'Draft stashed · Press Ctrl+S to restore')
+          : res.action === 'swapped'
+            ? tr('已切换暂存草稿', 'Swapped with stashed draft')
+            : tr('已恢复暂存草稿', 'Restored stashed draft'),
+        'info',
+      );
+      return;
+    }
     const next = edit(value, input, key, draftWidth);
-    if (next.text !== value.text) historyIndex.current = -1;
+    if (next.text !== value.text) {
+      historyIndex.current = -1;
+      const kind = key.backspace || key.delete || (key.ctrl && (lower === 'w' || lower === 'u' || lower === 'k'))
+        ? 'delete'
+        : input && !key.ctrl && !key.meta ? 'insert' : 'other';
+      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, value, next, kind);
+    }
     setValue(next);
   }
 
@@ -2775,7 +2856,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       const inShellMode = currentValue.current.text.trimStart().startsWith('!');
       if (inShellMode || !parseDraggedPaths(text)) {
         historyIndex.current = -1;
-        setValue(old => pasteDraft(old, text));
+        setValue(old => {
+          const next = pasteDraft(old, text);
+          draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, old, next, 'other');
+          return next;
+        });
         return;
       }
       const pasteSession = chat.snapshot().state?.sessionId;
@@ -2859,6 +2944,42 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return openMenu(action);
     }
     if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
+      if (modal && panel) {
+        const surface = modalDragSurface(modal, panel, safeSelection);
+        if (event.kind === 'click') {
+          modalDragRef.current = undefined;
+          setModalHighlight(undefined);
+          const origin = surface ? modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, false) : undefined;
+          if (origin) {
+            modalDragRef.current = {origin, screenOrigin: {x: event.x, y: event.y}, moved: false};
+            return;
+          }
+        } else if (modalDragRef.current) {
+          if (!surface) {
+            if (event.kind === 'release') {
+              modalDragRef.current = undefined;
+              setModalHighlight(undefined);
+            }
+            return;
+          }
+          const {origin, screenOrigin} = modalDragRef.current;
+          modalDragRef.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
+          const head = modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, true) ?? origin;
+          const span = range(origin, head);
+          if (modalDragRef.current.moved) setModalHighlight(span);
+          if (event.kind === 'release') {
+            const moved = modalDragRef.current.moved;
+            modalDragRef.current = undefined;
+            if (!moved) pointer.press(event, 'dialog');
+            else {
+              const text = modalSelectedText(surface.lines, span);
+              if (text) copyText(text, () => setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success'}));
+              setModalHighlight(undefined);
+            }
+          }
+          return;
+        }
+      }
       const point = clampDragPoint(event.x, event.y, layout, top);
       if (event.kind === 'click') {
         drag.current = undefined;
@@ -2942,6 +3063,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   // Stable callback bridge so React.memo subtrees (Composer, Sidebar, DialogPanel, SlashPopup, Toast) skip unrelated re-renders.
   const callbacks = {
     onRowAction,
+    onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
     insertQuote,
     onEdit: ({x, y}: Point) => {
       setFocus('draft');
@@ -3019,6 +3141,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   callbacksRef.current = callbacks;
   const ui = useMemo(() => ({
     onRowAction: (row: ChatRow, action: RowAction, x?: number) => callbacksRef.current.onRowAction(row, action, x),
+    onJumpRow: (rowIndex: number) => callbacksRef.current.onJumpRow(rowIndex),
     insertQuote: (text: string) => callbacksRef.current.insertQuote(text),
     onEdit: (pt: Point) => callbacksRef.current.onEdit(pt),
     onBranch: () => callbacksRef.current.onBranch(),
@@ -3167,6 +3290,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         const subtitle = (row.code.language || 'text') + ' · ' + row.code.lines + tr(' 行', ' lines');
         return showOptions('code', row.code.source.split('\n').map(label => ({label})), subtitle);
       }
+      if (row.copy) {
+        setCodeOffset(0);
+        const fullPane = Math.max(layout.lane, layout.columns - layout.mainLeft - 2);
+        const viewerWidth = Math.max(20, fullPane - 2 - (fullPane >= 36 ? 6 : 4));
+        const rendered = renderMarkdown(row.copy, viewerWidth);
+        const subtitle = tr(`全屏查看 · ${rendered.length} 行 · ←→ 横移 · Esc 返回`, `Fullscreen · ${rendered.length} lines · ←→ Pan · Esc Back`);
+        return showOptions('code', rendered.map(r => ({label: cleanText(r.text)})), subtitle);
+      }
     } else if (action === 'press') {
       if (row.supervisor && !row.supervisor.resolved) {
         return openSupervisorDecision(row.supervisor.requestId, row.supervisor.agent);
@@ -3221,7 +3352,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
             focusedTool={focusedTool} ready={ready} theme={palette}
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
             setupHint={ready && !hasSelectedModel(activeModel)} listenStatus={listenStatus}
-            onAction={ui.onRowAction} onModel={ui.onModel} onResume={ui.onSearchSessions}
+            onAction={ui.onRowAction} onJumpRow={ui.onJumpRow} onModel={ui.onModel} onResume={ui.onSearchSessions}
             project={project + (state.branch ? ' · ' + state.branch.name : '')} recent={recent}
             onWorktree={state.branch && ready ? ui.onWorktree : undefined} onSelect={ui.onSelectSession}
             onCollab={ui.onCollab} onTools={ui.onTools} onChangelog={ui.onChangelog} onQuit={ui.onQuit}/>
@@ -3280,7 +3411,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       {slashOpen && <SlashPopup layout={layout} items={slashMatches} selected={safeSlashSelection} theme={palette} onChoose={ui.onChooseSlash}/>}
       {mentionOpen && <SlashPopup layout={layout} items={mentionItems} selected={safeMentionSelection} theme={palette} onChoose={ui.onChooseMention}/>}
       {modal && panel && <DialogPanel panel={panel} selected={safeSelection} metrics={modal}
-        fieldView={panelFieldView} searchView={panelSearchView} theme={palette}
+        fieldView={panelFieldView} searchView={panelSearchView} modalSelection={modalHighlight} theme={palette}
         onNavigate={setSelection} onClose={ui.onCloseMenu} onChoose={ui.onChooseMenu} onSearch={ui.onSearchClick} onField={ui.onFieldClick}/>}
     </Box>
   </PointerContext.Provider>;

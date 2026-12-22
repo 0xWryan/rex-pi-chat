@@ -6,13 +6,13 @@ import {gitLineStats} from './git.js';
 import type {Snapshot} from './chat.js';
 import type {IconName} from './icons.js';
 import {Welcome, WorkspaceLabel, type Choice} from './panels.js';
-import type {Point} from './pointer.js';
+import {HitBox, type Point} from './pointer.js';
 import {hasTarget} from './references.js';
 import {lineSelection, type Range} from './selection.js';
 import type {Session} from './sessions.js';
 import type {UiSettings} from './settings.js';
 import {ActivityLine} from './spinner.js';
-import {cellWindow, cleanText, widthOf} from './text.js';
+import {cellWindow, cleanText, oneLine, widthOf} from './text.js';
 import type {Item} from './transcript.js';
 import {createDiffClassifier} from './turn-changes.js';
 import {Action, Between, type ChatRow, color, contextGauge, Cut, type Feedback, Row, Toast, TranscriptRow} from './views.js';
@@ -68,10 +68,48 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
   && prev.onModel === next.onModel
   && sameHighlight(prev.highlight, next.highlight));
 
+export type StickyPrompt = {text: string; rowIndex: number; anchor: number};
+
+// Sticky turn header: when scrolled deep into an assistant reply or tool trace,
+// keep the owning user prompt pinned at row 0 of the viewport until the next turn reaches the top.
+export function stickyPromptFor(
+  content: readonly ChatRow[],
+  items: readonly Item[],
+  top: number,
+  visibleRows: number,
+): StickyPrompt | undefined {
+  if (visibleRows < 5 || top <= 0 || top >= content.length) return undefined;
+  const topRow = content[top];
+  if (!topRow || topRow.bubble) return undefined;
+  let anchor = topRow.anchor;
+  if (anchor === undefined) {
+    for (let i = top + 1; i < Math.min(content.length, top + 4); i++) {
+      if (content[i]?.anchor !== undefined) { anchor = content[i]!.anchor; break; }
+    }
+  }
+  if (anchor === undefined) return undefined;
+  let userAnchor = -1;
+  for (let i = Math.min(anchor, items.length - 1); i >= 0; i--) {
+    if (items[i]?.kind === 'user') { userAnchor = i; break; }
+  }
+  if (userAnchor < 0) return undefined;
+  const userItem = items[userAnchor];
+  if (!userItem || userItem.kind !== 'user') return undefined;
+  const userStart = content.findIndex(r => r.anchor === userAnchor && r.bubble);
+  if (userStart < 0) return undefined;
+  let userEnd = userStart;
+  while (userEnd + 1 < content.length && content[userEnd + 1]?.anchor === userAnchor && content[userEnd + 1]?.bubble) {
+    userEnd++;
+  }
+  if (userEnd >= top) return undefined;
+  const text = oneLine(userItem.text);
+  return text ? {text, rowIndex: userStart, anchor: userAnchor} : undefined;
+}
+
 export const ChatViewport = memo(function ChatViewport({
   width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
   focusedTool, ready, theme, showWelcome, setupHint, listenStatus, hasModal, overlayRect,
-  onAction, onModel, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree,
+  onAction, onJumpRow, onModel, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree,
 }: {
   width: number; chatY: number; chatRows: number; laneLeft: number;
   content: ChatRow[]; top: number; items: Item[];
@@ -86,6 +124,7 @@ export const ChatViewport = memo(function ChatViewport({
   hasModal: boolean;
   overlayRect?: OverlayRect;
   onAction: (row: ChatRow, action: RowAction, x?: number) => void;
+  onJumpRow?: (rowIndex: number) => void;
   onModel: () => void;
   project: string;
   recent: Session[];
@@ -101,12 +140,28 @@ export const ChatViewport = memo(function ChatViewport({
     return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows}
       setupHint={setupHint} listenStatus={listenStatus} theme={theme} onResume={onResume} onCollab={onCollab} onTools={onTools} onChangelog={onChangelog} onQuit={onQuit}/>;
   }
+  const sticky = !hasModal && !selectionSpan ? stickyPromptFor(content, items, top, visibleRows) : undefined;
   const rows: ReactNode[] = [];
   for (let slot = 0; slot < visibleRows; slot++) {
     const y = chatY + slot;
     const index = top + slot;
     const row = content[index];
     const masked = overlayRect && y >= overlayRect.y - 1 && y <= overlayRect.y + overlayRect.height;
+    if (slot === 0 && sticky && !masked) {
+      const inner = Math.max(4, width - 4);
+      rows.push(<Box key="slot:0" width={width} height={1} flexShrink={0} paddingX={2}>
+        <HitBox width={inner} height={1} backgroundColor={color.surface}
+          onPress={onJumpRow ? () => onJumpRow(sticky.rowIndex) : undefined}
+          aria-role="button" aria-label={tr('回到本轮提问', 'Jump to prompt')}>
+          <Text color={color.brand}>{' ❯ '}</Text>
+          <Box flexGrow={1} overflow="hidden">
+            <Cut text={sticky.text} width={Math.max(1, inner - 6)} tone={color.secondary}/>
+          </Box>
+          <Text color={color.faint}>{' ↑ '}</Text>
+        </HitBox>
+      </Box>);
+      continue;
+    }
     if (hasModal || masked) {
       const text = row && !row.copy && !row.skipSelection
         ? (row.bubble ? '    ' : row.codeLine !== undefined ? ' ' : row.marker ? '   ' : '') + cleanText(row.text) : '';
@@ -124,7 +179,7 @@ export const ChatViewport = memo(function ChatViewport({
       ? <ChatLine key={'slot:' + slot} width={width} row={row} theme={theme}
         done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
         focused={Boolean(focusedTool && row.tool === focusedTool)}
-        highlight={lineSelection(row, index, width - 4, selectionSpan)}
+        highlight={lineSelection(row, index, width - 4, selectionSpan, content)}
         onAction={onAction} onModel={row.errorAction && ready ? onModel : undefined}/>
       : <Row key={'slot:' + slot} width={width} padding={2}/>);
   }
@@ -145,6 +200,7 @@ export const ChatViewport = memo(function ChatViewport({
     || prev.hasModal !== next.hasModal
     || prev.overlayRect !== next.overlayRect
     || prev.onAction !== next.onAction
+    || prev.onJumpRow !== next.onJumpRow
     || prev.onModel !== next.onModel
   ) return false;
   if (next.showWelcome) {

@@ -70,7 +70,29 @@ function scanSgrEnd(value: string, escIdx: number): number {
   return -1;
 }
 
-// Exact terminal cell width for BMP printable + CJK + SGR strings; returns -1 to defer to string-width.
+// Returns the index right after an OSC 8 hyperlink sequence `\x1b]8;...(\x07|\x1b\\)`, or -1.
+function scanOsc8End(value: string, escIdx: number): number {
+  const len = value.length;
+  if (escIdx + 4 >= len || value.charCodeAt(escIdx + 1) !== 0x5d || value.charCodeAt(escIdx + 2) !== 0x38 || value.charCodeAt(escIdx + 3) !== 0x3b) {
+    return -1;
+  }
+  let j = escIdx + 4;
+  while (j < len) {
+    const c = value.charCodeAt(j);
+    if (c === 0x07) return j + 1;
+    if (c === 0x1b && j + 1 < len && value.charCodeAt(j + 1) === 0x5c) return j + 2; // ST `ESC \`
+    if (c === 0x1b) return -1;
+    j++;
+  }
+  return -1;
+}
+
+function scanAnsiEnd(value: string, escIdx: number): number {
+  const sgr = scanSgrEnd(value, escIdx);
+  return sgr >= 0 ? sgr : scanOsc8End(value, escIdx);
+}
+
+// Exact terminal cell width for BMP printable + CJK + SGR + OSC 8 strings; returns -1 to defer to string-width.
 function fastWidth(value: string): number {
   const len = value.length;
   let width = 0;
@@ -81,7 +103,7 @@ function fastWidth(value: string): number {
       continue;
     }
     if (code === 0x1b) {
-      const end = scanSgrEnd(value, i);
+      const end = scanAnsiEnd(value, i);
       if (end < 0) return -1;
       i = end - 1;
       continue;
@@ -165,26 +187,28 @@ export function clip(value: string, width: number): string {
   const fast = fastWidth(value);
   if (fast >= 0) {
     if (fast <= width) return value;
-    const target = width - 1;
-    if (target === 0) return '…';
-    let used = 0;
-    let firstAnsi = -1;
-    let cut = 0;
-    const len = value.length;
-    for (let i = 0; i < len; i++) {
-      const code = value.charCodeAt(i);
-      if (code === 0x1b) {
-        const end = scanSgrEnd(value, i);
-        if (firstAnsi < 0) firstAnsi = i;
-        i = end - 1;
-        continue;
+    if (!value.includes('\x1b]8;')) {
+      const target = width - 1;
+      if (target === 0) return '…';
+      let used = 0;
+      let firstAnsi = -1;
+      let cut = 0;
+      const len = value.length;
+      for (let i = 0; i < len; i++) {
+        const code = value.charCodeAt(i);
+        if (code === 0x1b) {
+          const end = scanSgrEnd(value, i);
+          if (firstAnsi < 0) firstAnsi = i;
+          i = end - 1;
+          continue;
+        }
+        const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
+        if (used + size > target) break;
+        used += size;
+        cut = i + 1;
       }
-      const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
-      if (used + size > target) break;
-      used += size;
-      cut = i + 1;
+      return value.slice(0, cut) + (firstAnsi >= 0 && firstAnsi < cut ? '\x1b[0m' : '') + '…';
     }
-    return value.slice(0, cut) + (firstAnsi >= 0 && firstAnsi < cut ? '\x1b[0m' : '') + '…';
   }
   const fullWidth = value.length <= 512
     ? (lookupWidthCache(value) ?? (() => { const m = stringWidth(value); storeWidthCache(value, m); return m; })())
@@ -261,9 +285,9 @@ function wrapPreformattedLine(line: string, limit: number): string[] {
     while (i < len) {
       const code = line.charCodeAt(i);
       if (code === 0x1b) {
-        const end = scanSgrEnd(line, i);
+        const end = scanAnsiEnd(line, i);
         const seq = line.slice(i, end);
-        applySgr(styles, seq);
+        applyAnsi(styles, seq);
         current += seq;
         hasLineAnsi = true;
         i = end;
@@ -271,7 +295,7 @@ function wrapPreformattedLine(line: string, limit: number): string[] {
       }
       const size = code >= 0x20 && code <= 0x7e ? 1 : fastCharWidth(code);
       if (used + size > limit && used > 0) {
-        out.push(hasLineAnsi ? current + '\x1b[0m' : current);
+        out.push(closeLineAnsi(current, hasLineAnsi, styles.has('osc8')));
         const prefix = styles.size ? [...styles.values()].join('') : '';
         current = prefix;
         hasLineAnsi = prefix.length > 0;
@@ -282,7 +306,7 @@ function wrapPreformattedLine(line: string, limit: number): string[] {
       i++;
     }
     if (used > 0 || !out.length) {
-      out.push(hasLineAnsi && styles.size ? current + '\x1b[0m' : current);
+      out.push(closeLineAnsi(current, hasLineAnsi && styles.size > 0, styles.has('osc8')));
     }
     return out;
   }
@@ -309,7 +333,26 @@ export function wrapRows(value: string, width: number): WrappedRow[] {
   return value.split('\n').flatMap(line => wrapParagraph(line, Math.max(width, 2)));
 }
 
-type SgrSlot = 'bold' | 'dim' | 'italic' | 'underline' | 'strike' | 'fg' | 'bg';
+type SgrSlot = 'bold' | 'dim' | 'italic' | 'underline' | 'strike' | 'fg' | 'bg' | 'osc8';
+
+const OSC8_CLOSE = '\x1b]8;;\x1b\\';
+
+function closeLineAnsi(line: string, closeSgr: boolean, closeOsc8: boolean): string {
+  return line + (closeOsc8 ? OSC8_CLOSE : '') + (closeSgr ? '\x1b[0m' : '');
+}
+
+function applyOsc8(styles: Map<SgrSlot, string>, sequence: string): void {
+  // `\x1b]8;params;url(\x07|\x1b\\)` — empty url closes the hyperlink.
+  const end = sequence.endsWith('\x07') ? sequence.length - 1 : sequence.length - 2;
+  const semi = sequence.indexOf(';', 4);
+  if (semi < 0 || semi + 1 >= end) styles.delete('osc8');
+  else styles.set('osc8', sequence);
+}
+
+function applyAnsi(styles: Map<SgrSlot, string>, sequence: string): void {
+  if (sequence.startsWith('\x1b]8;')) applyOsc8(styles, sequence);
+  else applySgr(styles, sequence);
+}
 
 const SGR_DIRECT = new Map<number, [SgrSlot, string]>([
   [1, ['bold', '\x1b[1m']],
@@ -334,7 +377,9 @@ function applySgr(styles: Map<SgrSlot, string>, sequence: string): void {
   for (let i = 0; i < parts.length; i++) {
     const code = parseInt(parts[i] ?? '0', 10) || 0;
     if (code === 0) {
+      const link = styles.get('osc8');
       styles.clear();
+      if (link) styles.set('osc8', link);
       continue;
     }
     const direct = SGR_DIRECT.get(code);
@@ -383,7 +428,7 @@ const KINSOKU_TRAIL_CODES = new Set([...'（【《「『〔‘“([{'].map(c => 
 // Doubled ellipsis and em dash are a single mark and must not split.
 const CODE_ELLIPSIS = 0x2026; // '…'
 const CODE_EMDASH = 0x2014; // '—'
-const SGR_SPLIT = /(\x1b\[[0-9;]*m)/;
+const SGR_SPLIT = /(\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/;
 
 function isWordCode(code: number, text: string): boolean {
   if (code < 128) return ASCII_WORD[code] === 1;
@@ -465,6 +510,7 @@ function wrapFastAnsiParagraph(input: string, width: number): WrappedRow[] {
   const pos: number[] = [];
   const styleAt: string[] = [];
   const prefixAt: string[] = [];
+  const osc8At: boolean[] = [];
   const styles = new Map<SgrSlot, string>();
   let activeStyle = '';
   let pendingPrefix = '';
@@ -472,9 +518,9 @@ function wrapFastAnsiParagraph(input: string, width: number): WrappedRow[] {
   while (i < len) {
     const code = input.charCodeAt(i);
     if (code === 0x1b) {
-      const end = scanSgrEnd(input, i);
+      const end = scanAnsiEnd(input, i);
       const seq = input.slice(i, end);
-      applySgr(styles, seq);
+      applyAnsi(styles, seq);
       activeStyle = styles.size ? [...styles.values()].join('') : '';
       pendingPrefix += seq;
       i = end;
@@ -483,6 +529,7 @@ function wrapFastAnsiParagraph(input: string, width: number): WrappedRow[] {
     pos.push(i);
     styleAt.push(activeStyle);
     prefixAt.push(pendingPrefix);
+    osc8At.push(styles.has('osc8'));
     pendingPrefix = '';
     i++;
   }
@@ -512,7 +559,7 @@ function wrapFastAnsiParagraph(input: string, width: number): WrappedRow[] {
       for (let k = previousEnd; k < start; k++) joiner += input[pos[k]!]!;
     }
     output.push({
-      text: hasEsc ? line + '\x1b[0m' : line,
+      text: closeLineAnsi(line, hasEsc, Boolean(osc8At[end - 1])),
       continued: output.length > 0,
       joiner,
     });
@@ -533,26 +580,27 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
   if (widthOf(input) <= width) {
     return [{text: input.trim(), continued: false}];
   }
-  const cells: {text: string; size: number; prefix: string; style: string}[] = [];
+  const cells: {text: string; size: number; prefix: string; style: string; inOsc8: boolean}[] = [];
   const styles = new Map<SgrSlot, string>();
   let prefix = '';
   const pieces = input.includes('\x1b') ? input.split(SGR_SPLIT) : [input];
   for (const piece of pieces) {
     if (!piece) continue;
-    if (piece.startsWith('\x1b[')) {
-      applySgr(styles, piece);
+    if (piece.startsWith('\x1b[') || piece.startsWith('\x1b]8;')) {
+      applyAnsi(styles, piece);
       prefix += piece;
       continue;
     }
     const style = styles.size ? [...styles.values()].join('') : '';
+    const inOsc8 = styles.has('osc8');
     if (isPrintableAscii(piece)) {
       for (let i = 0; i < piece.length; i++) {
-        cells.push({text: piece[i]!, size: 1, prefix, style});
+        cells.push({text: piece[i]!, size: 1, prefix, style, inOsc8});
         prefix = '';
       }
     } else {
       for (const {segment} of segmenter.segment(piece)) {
-        cells.push({text: segment, size: widthOf(segment), prefix, style});
+        cells.push({text: segment, size: widthOf(segment), prefix, style, inOsc8});
         prefix = '';
       }
     }
@@ -586,7 +634,7 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
       for (let i = previousEnd; i < start; i++) joiner += cells[i]!.text;
     }
     output.push({
-      text: line + (line.includes('\x1b') ? '\x1b[0m' : ''),
+      text: closeLineAnsi(line, line.includes('\x1b'), Boolean(cells[end - 1]?.inOsc8)),
       continued: output.length > 0,
       joiner,
     });

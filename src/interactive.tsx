@@ -139,6 +139,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
           onRedraw={() => {
             clearScreen();
             safeStdoutWrite('\x1b[H\x1b[2J');
+            icons?.invalidate(true);
           }}
         />
       </IconTeardown>,
@@ -162,6 +163,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
         app.clear();
         safeStdoutWrite('\x1b[H\x1b[2J');
       }
+      icons?.invalidate(true);
       previousColumns = process.stdout.columns;
     };
     process.stdout.on('resize', onResize);

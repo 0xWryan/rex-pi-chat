@@ -60,12 +60,26 @@ export class IconLayer {
   private frame = '';
   private closed = false;
   private size = '';
+  private dirty = false;
+  private generation = 0;
 
   constructor(private readonly output = process.stdout) {}
 
   add(node: DOMElement, name: IconName, overlay?: Rect) {
     this.nodes.set(node, {name, overlay});
-    return () => { this.nodes.delete(node); };
+    this.dirty = true;
+    return () => {
+      this.nodes.delete(node);
+      this.dirty = true;
+    };
+  }
+
+  invalidate(reupload = false) {
+    this.frame = '';
+    this.dirty = true;
+    this.scheduled = false;
+    this.generation++;
+    if (reupload) this.tint = undefined;
   }
 
   private clear(free: boolean) {
@@ -77,12 +91,19 @@ export class IconLayer {
   onRender = () => {
     if (this.closed || this.scheduled) return;
     this.scheduled = true;
-    queueMicrotask(this.paint);
+    const gen = this.generation;
+    queueMicrotask(() => {
+      if (gen !== this.generation) return;
+      this.paint();
+    });
   };
 
   private paint = () => {
     this.scheduled = false;
-    if (this.closed || (!this.nodes.size && !this.frame)) return;
+    if (this.closed || (!this.nodes.size && !this.frame)) {
+      this.dirty = false;
+      return;
+    }
     let frame = '';
     let placement = 0;
     for (const [node, {name, overlay}] of this.nodes) {
@@ -97,18 +118,21 @@ export class IconLayer {
     // Resizing a pane may clear the terminal's image store even if the cells did not move.
     const size = this.output.columns + 'x' + this.output.rows;
     const recolor = Boolean(frame) && (this.tint !== color.muted || this.size !== size);
-    if (frame === this.frame && !recolor) return;
-    let output = this.frame ? this.clear(false) : '';
+    if (!this.dirty && frame === this.frame && !recolor) return;
+    const output = this.frame ? this.clear(false) : '';
+    let payload = output;
     if (recolor) {
       this.size = size;
       this.tint = color.muted;
       for (const name of ['copy', 'fork'] as const) {
-        output += graphics('a=t,f=32,s=24,v=24,i=' + this.ids[name], raster(name, this.tint));
+        payload += graphics('a=t,f=32,s=24,v=24,i=' + this.ids[name], raster(name, this.tint));
       }
     }
     this.frame = frame;
+    this.dirty = false;
+    if (!payload && !frame) return;
     // Keep removal and placement together so scrolling can't expose a blank icon row.
-    this.output.write('\x1b[?2026h' + output + (frame ? '\x1b7' + frame + '\x1b8' : '') + '\x1b[?2026l');
+    this.output.write('\x1b[?2026h' + payload + (frame ? '\x1b7' + frame + '\x1b8' : '') + '\x1b[?2026l');
   };
 
   close() {
