@@ -4,9 +4,10 @@ import {EventEmitter} from 'node:events';
 import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
 import test from 'node:test';
 
-import {Box, renderToString} from 'ink';
+import {Box, render, renderToString} from 'ink';
 import {createElement} from 'react';
 
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
@@ -17,8 +18,8 @@ import {checkoutBranch, gitHead, gitReview, gitStatus, localBranches} from '../d
 import {renderMarkdown} from '../dist/markdown.js';
 import {Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines, WorkspaceLabel} from '../dist/panels.js';
 import {matchPaths, projectFiles, targetAt} from '../dist/references.js';
-import {IconLayer} from '../dist/icons.js';
-import {Pointer} from '../dist/pointer.js';
+import {IconContext, IconLayer, IconOverlay} from '../dist/icons.js';
+import {Pointer, PointerContext} from '../dist/pointer.js';
 import {PiProcess} from '../dist/rpc.js';
 import {activeMessages, archiveSession, listSessions, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
 import {TerminalInput} from '../dist/terminal.js';
@@ -251,8 +252,8 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   const first = output.data;
   assert.ok(first.startsWith('\x1b[?2026h') && first.endsWith('\x1b[?2026l'));
   const icons = [...first.matchAll(/a=t,[^;]+;([A-Za-z0-9+/=]+)/g)].map(m => m[1]);
-  assert.equal(icons.length, 2);
-  assert.notEqual(icons[0], icons[1]);
+  assert.equal(icons.length, 3);
+  assert.equal(new Set(icons).size, 3);
   for (const data of icons) assert.equal(Buffer.from(data, 'base64').length, 24 * 24 * 4);
   assert.match(first, /\x1b\[8;10H.*\x1b\[8;14H/);
   assert.equal(await render(), '');
@@ -295,8 +296,39 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   assert.match(repainted, /\x1b\[8;14H/);
   output.data = '';
   layer.close();
-  assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 2);
+  assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 3);
   assert.equal(await render(), '');
+});
+
+test('Rex fullscreen icon follows the right edge and returns after an overlay closes', async () => {
+  const stdout = new PassThrough();
+  stdout.columns = 80;
+  const output = {columns: 80, rows: 24, data: '', write(data) { this.data += data; }};
+  const layer = new IconLayer(output);
+  const footer = overlay => createElement(IconContext.Provider, {value: layer},
+    createElement(IconOverlay.Provider, {value: overlay},
+      createElement(TranscriptRow, {width: output.columns, row: {copy: 'reply', text: 'model', forkTurn: 0}})));
+  const view = render(footer(), {stdout, debug: true, patchConsole: false, exitOnCtrlC: false});
+  const placements = async () => {
+    output.data = '';
+    layer.onRender();
+    await Promise.resolve();
+    return [...output.data.matchAll(/\x1b\[1;(\d+)H\x1b_Gq=2,a=p/g)].map(match => Number(match[1])).sort((a, b) => a - b);
+  };
+  try {
+    assert.deepEqual(await placements(), [1, 5, 79]);
+    output.columns = stdout.columns = 32;
+    view.rerender(footer());
+    assert.deepEqual(await placements(), [1, 5, 31]);
+    view.rerender(footer({x: 31, y: 0, width: 1, height: 1}));
+    assert.deepEqual(await placements(), [1, 5]);
+    view.rerender(footer());
+    assert.deepEqual(await placements(), [1, 5, 31]);
+  } finally {
+    view.unmount();
+    view.cleanup();
+    layer.close();
+  }
 });
 
 test('route clicks through measured parent offsets and isolate open dialogs', () => {
@@ -491,9 +523,10 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
   ]);
   const footer = (row, done) => cleanText(renderToString(createElement(TranscriptRow, {width: 80, row, done}), {columns: 80})).trim();
   for (const row of footers) {
-    assert.equal(footer(row), '⧉   ⤨   ' + row.text);
-    assert.equal(footer(row, 'copy'), '✓   ⤨   ' + row.text);
-    assert.equal(footer(row, 'fork'), '⧉   ✓   ' + row.text);
+    const tail = row.text.padEnd(70) + '⛶';
+    assert.equal(footer(row), '⧉   ⤨   ' + tail);
+    assert.equal(footer(row, 'copy'), '✓   ⤨   ' + tail);
+    assert.equal(footer(row, 'fork'), '⧉   ✓   ' + tail);
   }
   const longFooter = {
     ...footers[0],
@@ -525,20 +558,55 @@ test('failed state belongs to the failed prompt without rendering an inline retr
   assert.deepEqual(failedTurns(), [0]);
 });
 
+test('only the rightmost reply button opens fullscreen', () => {
+  const pointer = new Pointer();
+  const stdout = new PassThrough();
+  stdout.columns = 80;
+  const hits = [];
+  const view = render(createElement(PointerContext.Provider, {value: pointer},
+    createElement(TranscriptRow, {
+      width: 80, row: {copy: 'reply', text: 'model', forkTurn: 0},
+      onCopy: () => hits.push('copy'), onFork: () => hits.push('fork'), onInfo: () => hits.push('fullscreen'),
+    })), {stdout, debug: true, patchConsole: false, exitOnCtrlC: false});
+  try {
+    for (let x = 0; x < 80; x++) {
+      hits.length = 0;
+      pointer.press({x, y: 0}, 'main');
+      assert.deepEqual(hits, x < 4 ? ['copy'] : x < 8 ? ['fork'] : x >= 77 ? ['fullscreen'] : [], 'column ' + x);
+    }
+  } finally {
+    view.unmount();
+    view.cleanup();
+  }
+});
+
 test('reply actions and statistics share one line even with long model names', () => {
   const reply = {model:'DeepSeek V4.1 Flash', durationMs:2000, output:325, turnIndex:0};
   const item = {kind:'assistant', id:'one', text:'你好', reply};
   for (const width of [20, 32, 42, 80]) {
     const row = chatRows([item], width, new Set()).find(r => r.copy);
     const line = cleanText(renderToString(createElement(TranscriptRow, {row, width}), {columns:width}));
-    assert.match(line, /⧉ +⤨ +Deep/);
+    assert.match(line, /⧉ +⤨ +Dee/);
+    assert.equal(widthOf(line.slice(0, line.indexOf('⛶'))), width - 2);
     assert.doesNotMatch(line, /···|\n/);
     assert.ok(widthOf(line) <= width);
-    if (width >= 32) assert.match(line, /2\.0s.*162\.5 tok\/s$/);
-    if (width === 80) assert.ok(line.endsWith('DeepSeek V4.1 Flash · 2.0s · 162.5 tok/s'));
+    if (width >= 32) assert.match(line, /2\.0s.*162\.5 tok\/s +⛶/);
+    if (width === 80) assert.ok(line.includes('DeepSeek V4.1 Flash · 2.0s · 162.5 tok/s'));
   }
   const missing = {...item, reply:{...reply, durationMs:0}};
   assert.equal(chatRows([missing], 80, new Set()).find(r => r.copy).text, reply.model);
+});
+
+test('reply statistics fit without partial units when the model is unavailable', () => {
+  for (const model of [undefined, 'unknown']) {
+    const reply = {model, durationMs: 2000, output: 325, turnIndex: 0};
+    const item = {kind: 'assistant', id: 'one', text: '你好', reply};
+    for (const width of [24, 26, 27, 28, 29]) {
+      const row = chatRows([item], width, new Set()).find(r => r.copy);
+      const expected = width < 27 ? '2.0s' : width < 29 ? '2.0s 162.5 tok/s' : '2.0s · 162.5 tok/s';
+      assert.equal(row.text, expected);
+    }
+  }
 });
 
 test('layout and render collapsible left session sidebar', () => {

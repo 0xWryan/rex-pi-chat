@@ -854,6 +854,8 @@ function formatModelTransition(
   return clipTransition(left, right, Math.max(6, width - 6));
 }
 
+const fullscreenButtonWidth = 3;
+
 function replyCaption(reply: ReplyDetails, width: number, model?: ActiveModel, modelNames?: ModelNames): string {
   const display = reply.model && reply.model !== 'unknown'
     ? resolveModelLabel(reply.provider, reply.model, undefined, model, modelNames)
@@ -862,15 +864,17 @@ function replyCaption(reply: ReplyDetails, width: number, model?: ActiveModel, m
   const duration = ms > 0 ? formatDuration(ms) : '';
   const rate = duration && reply.output != null && reply.output >= 0 ? reply.output * 1000 / ms : NaN;
   const speed = Number.isFinite(rate) ? rate.toFixed(1) + ' tok/s' : '';
-  const available = width - (reply.turnIndex === undefined ? 4 : 8);
+  const available = width - (reply.turnIndex === undefined ? 4 : 8) - fullscreenButtonWidth;
   const stats = [duration, speed].filter(Boolean);
-  for (const separator of [' · ', ' ']) {
-    const room = available - widthOf(stats.join(separator)) - (stats.length ? separator.length : 0);
-    if (!display || room >= Math.min(5, widthOf(display))) {
-      return [clip(display, room), ...stats].filter(Boolean).join(separator);
-    }
+  const parts = [display, ...stats].filter(Boolean);
+  const full = parts.join(' · ');
+  if (widthOf(full) <= available) return full;
+  const room = available - widthOf(stats.join(' ')) - (display && stats.length ? 1 : 0);
+  if (room >= Math.min(4, widthOf(display))) {
+    return [clip(display, room), ...stats].filter(Boolean).join(' ');
   }
-  return [clip(display, available - widthOf(duration) - 1), duration].filter(Boolean).join(' ');
+  if (widthOf(duration) > available) return '';
+  return [clip(display, available - widthOf(duration) - (duration ? 1 : 0)), duration].filter(Boolean).join(' ');
 }
 
 type Step = Extract<Item, {kind: 'thinking' | 'tool'}>;
@@ -1309,8 +1313,12 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
       {row.forkTurn !== undefined && <HitBox width={4} height={1} flexShrink={0} aria-role="button" aria-label={tr('从此回复分叉会话', 'Fork here')} onPress={onFork}>
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
-      <HitBox flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden" aria-role="button" aria-label={tr('全屏查看回复', 'View reply fullscreen')} onPress={onInfo}>
+      <Box flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden">
         <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
+      </Box>
+      <HitBox width={fullscreenButtonWidth} paddingLeft={1} height={1} flexShrink={0}
+        aria-role="button" aria-label={tr('全屏查看回复', 'View reply fullscreen')} onPress={onInfo}>
+        <Icon name="fullscreen"/>
       </HitBox>
     </Row>;
   }

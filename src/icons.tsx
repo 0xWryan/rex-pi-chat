@@ -3,8 +3,14 @@ import {createContext, memo, useCallback, useContext} from 'react';
 
 import {color} from './theme.js';
 
-export type IconName = 'copy' | 'fork';
-const fallback = {copy: '⧉', fork: '⤨'};
+const shapes = {copy, fork, fullscreen};
+export type IconName = keyof typeof shapes;
+const fallback = {copy: '⧉', fork: '⤨', fullscreen: '⛶'};
+
+function fullscreen(x: number, y: number) {
+  const dx = Math.abs(x - 12), dy = Math.abs(y - 12);
+  return Math.min(dx, dy) >= 3 && Math.abs(Math.max(dx, dy) - 8) < 0.9;
+}
 
 // Outlines on a 24 × 24 grid. The front sheet hides the rear sheet.
 function copy(x: number, y: number) {
@@ -32,7 +38,7 @@ function raster(name: IconName, tint: string) {
   const key = name + ':' + tint;
   const cached = rasterCache.get(key);
   if (cached !== undefined) return cached;
-  const inside = name === 'copy' ? copy : fork;
+  const inside = shapes[name];
   const rgb = parseInt(tint.slice(1), 16);
   const pixels = Buffer.alloc(24 * 24 * 4);
   for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
@@ -55,7 +61,7 @@ export const IconOverlay = createContext<Rect | undefined>(undefined);
 
 export class IconLayer {
   private nodes = new Map<DOMElement, {name: IconName; overlay?: Rect}>();
-  private ids = {copy: process.pid * 2 + 1, fork: process.pid * 2 + 2};
+  private ids = {copy: process.pid * 3 + 1, fork: process.pid * 3 + 2, fullscreen: process.pid * 3 + 3};
   private tint?: string;
   private frame = '';
   private closed = false;
@@ -124,7 +130,7 @@ export class IconLayer {
     if (recolor) {
       this.size = size;
       this.tint = color.muted;
-      for (const name of ['copy', 'fork'] as const) {
+      for (const name of Object.keys(shapes) as IconName[]) {
         payload += graphics('a=t,f=32,s=24,v=24,i=' + this.ids[name], raster(name, this.tint));
       }
     }
