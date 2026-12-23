@@ -12,6 +12,7 @@ import type {Scheme} from './theme.js';
 export type TerminalEvent =
   | {kind: 'scheme'; scheme: Scheme}
   | {kind: 'click'; x: number; y: number}
+  | {kind: 'context'; x: number; y: number}
   | {kind: 'drag' | 'release'; x: number; y: number}
   | {kind: 'wheel'; x: number; y: number; delta: number}
   | {kind: 'functionKey'; number: number}
@@ -206,6 +207,9 @@ export class TerminalInput extends PassThrough {
           // SGR 66/67 are horizontal wheel reports, common during diagonal swipes.
           const axis = button & ~(4 | 8 | 16);
           if (match[4] === 'M' && (axis === 64 || axis === 65)) this.queueWheel(x, y, axis === 64 ? -1 : 1);
+        } else if (button === 2 && match[4] === 'M') {
+          this.flushWheel();
+          this.listener?.({kind: 'context', x, y});
         } else if ((button & (3 | 128)) === 0) {
           this.flushWheel();
           const kind = match[4] === 'm' ? 'release' : button & 32 ? 'drag' : 'click';

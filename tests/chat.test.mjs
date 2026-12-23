@@ -142,9 +142,11 @@ test('pass keyboard and bracketed paste to Ink and decode Rex mouse and F1', () 
   raw.emit('data', Buffer.from('4;5M中文\x1b[200~\x1b[<0;1;1M\x1b[201~'));
   raw.emit('data', Buffer.from('\x1b[<32;8;'));
   raw.emit('data', Buffer.from('5M\x1b[<0;8;5m'));
+  raw.emit('data', Buffer.from('\x1b[<2;8;5M\x1b[<2;8;5m'));
   assert.deepEqual(reports, [
     {kind: 'help'}, {kind: 'click', x: 3, y: 4},
     {kind: 'drag', x: 7, y: 4}, {kind: 'release', x: 7, y: 4},
+    {kind: 'context', x: 7, y: 4},
   ]);
   assert.equal(bytes.join(''), '中文\x1b[200~\x1b[<0;1;1M\x1b[201~');
   input.setRawMode(false);

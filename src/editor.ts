@@ -8,6 +8,8 @@ const wordSegmenter = new Intl.Segmenter(undefined, {granularity: 'word'});
 export type Fold = {start: number; end: number};
 export type CursorAffinity = 'before' | 'after';
 export type Draft = {
+  anchor?: number;
+  selectionTop?: number;
   text: string;
   cursor: number;
   affinity?: CursorAffinity;
@@ -110,6 +112,7 @@ function isInsideAnyFold(folds: Fold[], index: number): boolean {
 // A slash may follow Chinese prose directly. Keep shell input, URLs and path
 // components such as src/app and @docs/说明 out of command completion.
 export function slashAtCursor(value: Draft) {
+  if (value.anchor !== undefined) return;
   const {text, cursor} = value;
   if (!cursor || text.trimStart().startsWith('!')) return;
   const start = text.lastIndexOf('/', cursor - 1);
@@ -127,6 +130,7 @@ export function slashAtCursor(value: Draft) {
 // Inline @file mention trigger: active after start-of-input, whitespace, or Chinese prose/punctuation.
 // Ignores email-like tokens such as user@example.com and shell commands starting with '!'.
 export function mentionAtCursor(value: Draft): {start: number; query: string} | undefined {
+  if (value.anchor !== undefined) return;
   const {text, cursor} = value;
   if (!cursor || text.trimStart().startsWith('!')) return;
   const start = text.lastIndexOf('@', cursor - 1);
@@ -152,10 +156,11 @@ export function replaceSlash(value: Draft, start: number, replacement: string): 
 }
 
 export function pasteDraft(value: Draft, incoming: string): Draft {
+  const start = Math.min(value.cursor, value.anchor ?? value.cursor);
   const next = insert(value, incoming);
-  const pasted = next.text.slice(value.cursor, next.cursor);
+  const pasted = next.text.slice(start, next.cursor);
   if (pasted.length > 1200 || pasted.split('\n').length > 12) {
-    const folds = [...allFolds(next), {start: value.cursor, end: next.cursor}];
+    const folds = [...allFolds(next), {start, end: next.cursor}];
     return withFolds({text: next.text, cursor: next.cursor}, folds);
   }
   return next;
@@ -163,10 +168,23 @@ export function pasteDraft(value: Draft, incoming: string): Draft {
 
 export function insert(value: Draft, incoming: string): Draft {
   const text = cleanText(incoming);
+  const {start, end} = selectionRange(value);
   return withFolds(
-    {text: value.text.slice(0, value.cursor) + text + value.text.slice(value.cursor), cursor: value.cursor + text.length},
-    adjustFolds(allFolds(value), value.cursor, value.cursor, text.length),
+    {text: value.text.slice(0, start) + text + value.text.slice(end), cursor: start + text.length},
+    adjustFolds(allFolds(value), start, end, text.length),
   );
+}
+
+export function selectionRange({cursor, anchor = cursor}: Draft) {
+  return {start: Math.min(anchor, cursor), end: Math.max(anchor, cursor)};
+}
+
+export function selectAll(value: Draft): Draft {
+  return value.text ? {...moveCursor(value, value.text.length), anchor: 0} : value;
+}
+
+export function prependDraft(value: Draft, prefix: string): Draft {
+  return insert(moveCursor(value, 0), prefix);
 }
 
 function isFastEditorSlice(text: string, offset: number): boolean {
@@ -335,17 +353,24 @@ export function createEditorLayout() {
 }
 
 export function editorView(value: Draft, width: number, height: number, cached?: VisualLine[]): {
-  lineCount: number; activeLine: number; rows: string[]; cursor: {x: number; y: number}; clicked(x: number, y: number): Draft;
+  top: number; highlights?: Array<{start: number; end: number} | undefined>;
+  lineCount: number; activeLine: number; rows: string[]; cursor: {x: number; y: number};
+  clicked(x: number, y: number, mode?: 'click' | 'drag'): Draft;
 } {
   const folds = allFolds(value);
   if (folds.length > 0) {
     const {text, cursor, chips} = toFoldedView(value);
-    const view = editorView({text, cursor, affinity: value.affinity}, width, height);
-    return {...view, clicked(x: number, y: number) {
+    const anchor = value.anchor === undefined ? undefined : toFoldedView({...value, cursor: value.anchor}).cursor;
+    const view = editorView({text, cursor, anchor, selectionTop: value.selectionTop, affinity: value.affinity}, width, height);
+    return {...view, clicked(x, y, mode) {
       const hit = view.clicked(x, y);
       const pos = hit.cursor;
       const clickedChip = chips.find(chip => pos >= chip.viewStart && pos < chip.viewEnd);
       if (clickedChip) {
+        if (mode === 'drag') {
+          const right = pos - clickedChip.viewStart >= clickedChip.label.length / 2;
+          return moveCursor(value, right ? clickedChip.origEnd : clickedChip.origStart);
+        }
         // Clicking inside a folded chip expands only that chip while keeping other folds intact.
         const remaining = folds.filter(f => f.start !== clickedChip.origStart || f.end !== clickedChip.origEnd);
         return withFolds({text: value.text, cursor: clickedChip.origStart}, remaining);
@@ -356,13 +381,22 @@ export function editorView(value: Draft, width: number, height: number, cached?:
   const visual = cached ?? cachedLines(value.text, width);
   const active = activeLineIndex(visual, value.cursor, value.affinity);
   const line = visual[active]!;
-  const top = Math.max(0, active - height + 1);
+  const top = Math.min(active, Math.max(0, active - height + 1, value.selectionTop ?? 0));
+  const visible = visual.slice(top, top + height);
+  const range = selectionRange(value);
   // Allow the cursor at column `width` when a full line ends cleanly (all callers reserve right padding).
   const column = Math.min(Math.max(0, width), widthOf(value.text.slice(line.start, value.cursor)));
   return {
     lineCount: visual.length,
     activeLine: active,
-    rows: visual.slice(top, top + height).map(line => line.text),
+    top,
+    rows: visible.map(line => line.text),
+    highlights: value.anchor === undefined ? undefined : visible.map(row => {
+      const start = Math.max(range.start, row.start);
+      // Reserve one display cell for a selected explicit line break.
+      const end = Math.min(range.end, row.end + Number(!row.softWrap));
+      return start < end ? {start: start - row.start, end: end - row.start} : undefined;
+    }),
     cursor: {x: column, y: active - top},
     clicked(x: number, y: number): Draft {
       const target = visual[top + y] ?? visual.at(-1)!;
@@ -385,6 +419,7 @@ function moveCursor(value: Draft, cursor: number, affinity?: CursorAffinity): Dr
 }
 
 export function edit(value: Draft, input: string, key: Key, width: number): Draft {
+  if (value.anchor !== undefined && (key.backspace || key.delete)) return insert(value, '');
   const {text, cursor} = value;
   const folds = allFolds(value);
   if (key.return) return key.shift || key.meta ? insert(value, '\n') : value;

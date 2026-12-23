@@ -13,8 +13,11 @@ import {
   editorView,
   insert,
   pasteDraft,
+  prependDraft,
   recordDraftChange,
   redoDraft,
+  selectAll,
+  selectionRange,
   stashDraft,
   undoDraft,
 } from '../dist/editor.js';
@@ -30,7 +33,7 @@ import {DialogPanel, measurePanel, modalDragSurface} from '../dist/panels.js';
 import {lineSelection, modalLineHighlight, modalSelectedText, modalTextEndpoint, range, selectedText} from '../dist/selection.js';
 import {cleanText, clip, widthOf, wrap} from '../dist/text.js';
 import {ansi, color} from '../dist/theme.js';
-import {chatRows, laneWidth, layoutFor} from '../dist/views.js';
+import {chatRows, laneWidth, layoutFor, PromptText} from '../dist/views.js';
 
 test('table cell-aware selection and clean copy strip borders and reassemble wrapped cells', () => {
   const md = [
@@ -370,4 +373,64 @@ test('live /outline preview offset resolution and modal drag-select copy in prev
     {columns: 100},
   ));
   assert.ok(rendered.includes('beta'), rendered);
+});
+
+test('reverse drag across Chinese and emoji rows replaces exactly the highlighted text', () => {
+  const view = editorView(draft('a中文\n🙂b'), 12, 5);
+  const selected = {...view.clicked(1, 0), anchor: view.clicked(2, 1).cursor};
+  const {start, end} = selectionRange(selected);
+  assert.equal(selected.text.slice(start, end), '中文\n🙂');
+  assert.deepEqual(editorView(selected, 12, 5).highlights, [{start: 1, end: 4}, {start: 0, end: 2}]);
+  for (const key of [{delete: true}, {backspace: true}]) {
+    assert.deepEqual(edit(selected, '', key, 12), {text: 'ab', cursor: 1});
+  }
+  assert.equal(edit(selected, '新', {}, 12).text, 'a新b');
+  assert.equal(pasteDraft(selected, 'paste').text, 'apasteb');
+  assert.equal(view.clicked(0, 0).anchor, undefined);
+});
+
+test('select all includes hidden rows and the original folded paste', () => {
+  const text = '长文本\n'.repeat(20);
+  const selected = selectAll(pasteDraft(draft('prefix\n'), text));
+  const {start, end} = selectionRange(selected);
+  assert.equal(selected.text.slice(start, end), 'prefix\n' + text);
+  const view = editorView(selected, 40, 1);
+  assert.deepEqual(view.highlights, [{start: 0, end: view.rows[0].length}]);
+  assert.deepEqual(edit(selected, '', {delete: true}, 40), draft());
+  assert.deepEqual(pasteDraft(selected, text), pasteDraft(draft(), text));
+});
+
+test('prepending commands preserves the full draft and shifts folds even with a reverse selection', () => {
+  for (const [anchor, cursor] of [[3, 5], [5, 3]]) {
+    const selected = {...draft('abcdef'), anchor, cursor, selectionTop: 1};
+    assert.deepEqual(prependDraft(selected, '/skill '), {text: '/skill abcdef', cursor: 7});
+  }
+  const folded = pasteDraft(draft('abc'), 'line\n'.repeat(14));
+  assert.deepEqual(prependDraft(selectAll(folded), 'xy').fold, {start: 5, end: folded.text.length + 2});
+});
+
+test('drag snaps to fold boundaries while a click expands the chip', () => {
+  const body = 'line\n'.repeat(14);
+  const value = insert(pasteDraft(draft('pre '), body), 'tail');
+  const view = editorView(value, 45, 5);
+  const left = view.clicked(6, 0, 'drag');
+  const right = view.clicked(21, 0, 'drag');
+  assert.equal(left.cursor, 4);
+  assert.equal(right.cursor, 4 + body.length);
+  assert.deepEqual(left.fold, value.fold);
+  assert.deepEqual(right.fold, value.fold);
+  assert.equal(view.clicked(6, 0).fold, undefined);
+  assert.equal(edit({...left, anchor: right.cursor}, '', {delete: true}, 45).text, 'pre tail');
+});
+
+test('selected line breaks remain visible on empty and full rows, never on soft wraps', () => {
+  const selected = {...draft('abc\n\nxyz'), anchor: 3, cursor: 5};
+  const view = editorView(selected, 3, 5);
+  for (const index of [0, 1]) {
+    const text = view.rows[index];
+    const highlight = view.highlights[index];
+    assert.match(renderToString(createElement(PromptText, {width: 3, text, highlight})), /↵/);
+  }
+  assert.equal(edit(selected, '', {delete: true}, 3).text, 'abcxyz');
+  assert.equal(editorView(selectAll(draft('abcdef')), 3, 5).highlights[0].end, 3);
 });

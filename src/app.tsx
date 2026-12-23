@@ -31,7 +31,7 @@ import type {Chat} from './chat.js';
 import {
   createDraftHistory, createEditorLayout, draft, edit, editorView, insert, mentionAtCursor,
   pasteDraft, recordDraftChange, redoDraft, replaceSlash, slashAtCursor, stashDraft, undoDraft,
-  type Draft, type DraftHistory,
+  prependDraft, selectAll, selectionRange, type Draft, type DraftHistory,
 } from './editor.js';
 import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
 import {IconOverlay, type IconName} from './icons.js';
@@ -119,6 +119,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const modalDragRef = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
   const outlineRestoreRef = useRef<{saved: number | undefined; initialIndex: number; moved: boolean} | undefined>(undefined);
   const drag = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
+  const draftDrag = useRef<{
+    view: ReturnType<typeof editorView>; anchor: number; text: string; origin: Point;
+    top: number; moved: boolean; pointer: Point; timer?: ReturnType<typeof setInterval>;
+  } | undefined>(undefined);
   const [nativeSelect, setNativeSelect] = useState(false);
   const [workspace] = useState(() => rexContext());
   const [check, setCheck] = useState<{id: string; action: IconName}>();
@@ -696,7 +700,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           hasSubagentRuns: subagentRuns.length > 0,
           actions: {
             prefill: (text) => {
-              setValue((old) => insert({...old, cursor: 0}, text));
+              setValue((old) => prependDraft(old, text));
               setFocus('draft');
             },
             openPeers: () => openMenu('peers'),
@@ -1175,7 +1179,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         openMenu('peerMessage');
       },
       prefill: (text) => {
-        setValue((old) => insert({...old, cursor: 0}, text));
+        setValue((old) => prependDraft(old, text));
         setFocus('draft');
       },
       reply: (peer, reply) => {
@@ -2295,7 +2299,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (item.fromPi) {
       // Pi skills and templates go at the start of the draft so the user can review or add arguments before sending.
       const prefix = item.command + ' ';
-      const next = insert({...saved, cursor: 0}, prefix);
+      const next = prependDraft(saved, prefix);
       historyIndex.current = -1;
       setValue({...next, cursor: saved.cursor + prefix.length});
       return;
@@ -2422,8 +2426,26 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     clearFeedback();
   }
 
+  function copyDraftSelection() {
+    const {start, end} = selectionRange(value);
+    if (end > start) copyText(value.text.slice(start, end), () => showFeedback(tr('已复制选中内容', 'Selection copied'), 'success'));
+  }
+
+  function endDraftDrag() {
+    clearInterval(draftDrag.current?.timer);
+    draftDrag.current = undefined;
+  }
+
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
+    endDraftDrag();
+    if (!small && !panel && !find && focus === 'draft') {
+      if (key.super && input.toLowerCase() === 'a') return setValue(selectAll(value));
+      if (key.super && input.toLowerCase() === 'c') return copyDraftSelection();
+      if (key.escape && value.anchor !== undefined) {
+        return setValue({...value, anchor: undefined, selectionTop: undefined});
+      }
+    }
     if (key.ctrl && input.toLowerCase() === 'q') {
       const hasLiveAsync = Boolean(state.asyncSubagents?.runs.some(r => r.state === 'running' || r.state === 'queued'));
       const needsConfirm = uiSettings.confirmQuitBusy && (busy || hasLiveAsync || Boolean(value.text.trim()));
@@ -2928,6 +2950,38 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
   });
 
+  useEffect(() => endDraftDrag, [sessionId, draftWidth, layout.inputRows, panel, find, value.text]);
+
+  const updateDraftDrag = useEffectEvent((phase: 'drag' | 'release' | 'scroll') => {
+    const active = draftDrag.current;
+    if (!active) return;
+    const {view, origin, pointer: {x, y}, anchor, text} = active;
+    if (panel || find || text !== currentValue.current.text) return endDraftDrag();
+    active.moved ||= x !== origin.x || y !== origin.y;
+    if (phase === 'release') {
+      endDraftDrag();
+      if (!active.moved) {
+        setValue({...view.clicked(x, y), selectionTop: view.top});
+        return;
+      }
+    }
+    const height = layout.inputRows;
+    const direction = y < 0 ? -1 : y >= height ? 1 : 0;
+    const lastTop = Math.max(0, view.lineCount - height);
+    if (phase === 'scroll') active.top = clamp(active.top + direction, 0, lastTop);
+    const canScroll = direction < 0 ? active.top > 0 : direction > 0 && active.top < lastTop;
+    if (!canScroll) {
+      clearInterval(active.timer);
+      active.timer = undefined;
+    } else if (phase === 'drag' && !active.timer) {
+      active.timer = setInterval(() => updateDraftDrag('scroll'), 80);
+    }
+    // Keep the original visual lines throughout the gesture, including folded chips.
+    const row = active.top - view.top + clamp(y, 0, height - 1);
+    const hit = view.clicked(x, row, 'drag');
+    setValue({...hit, anchor: hit.cursor === anchor ? undefined : anchor, selectionTop: active.top});
+  });
+
   const terminalEvent = useEffectEvent((event: TerminalEvent) => {
     if (event.kind === 'scheme') {
       setPalette(applyScheme(event.scheme));
@@ -2944,6 +2998,41 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return openMenu(action);
     }
     if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
+      const x = event.x - layout.laneLeft;
+      const y = event.y - layout.inputY;
+      const inDraft = !panel && !find && x >= 1 && x < layout.lane - 1 && y >= 0 && y < layout.inputRows;
+      if (event.kind === 'context') {
+        endDraftDrag();
+        if (inDraft && value.text) {
+          setFocus('draft');
+          showOptions('draft', [
+            {label: tr('复制', 'Copy'), tone: value.anchor === undefined ? 'muted' : 'text',
+              action: value.anchor === undefined ? undefined : copyDraftSelection},
+            {label: tr('全选', 'Select all'), action: () => setValue(selectAll(value))},
+          ]);
+          if (value.anchor === undefined) setSelection(1);
+        }
+        return;
+      }
+      if (event.kind === 'click') {
+        endDraftDrag();
+        if (inDraft) {
+          drag.current = undefined;
+          setHighlight(undefined);
+          setFocus('draft');
+          const origin = {x: Math.max(0, x - 4), y};
+          const hit = editor.clicked(origin.x, y, 'drag');
+          draftDrag.current = {view: editor, anchor: hit.cursor, text: value.text, origin,
+            pointer: origin, top: editor.top, moved: false};
+          setValue({...hit, selectionTop: editor.top});
+          return;
+        }
+        if (!panel && value.anchor !== undefined) setValue({...value, anchor: undefined, selectionTop: undefined});
+      } else if (draftDrag.current) {
+        draftDrag.current.pointer = {x: Math.max(0, x - 4), y};
+        updateDraftDrag(event.kind);
+        return;
+      }
       if (modal && panel) {
         const surface = modalDragSurface(modal, panel, safeSelection);
         if (event.kind === 'click') {

@@ -74,10 +74,16 @@ export function Cut({text, width, tone = color.text, bold = false, italic = fals
   return <Text color={tone} bold={bold} italic={italic} wrap="truncate-end">{clip(text, width)}</Text>;
 }
 
-export function PromptText({text, width, isFirstLine = false, bold = false}: {
+export function PromptText({text, width, isFirstLine = false, bold = false, highlight}: {
+  highlight?: {start: number; end: number};
   text: string; width: number; isFirstLine?: boolean; bold?: boolean;
 }) {
   const shown = clip(text, width);
+  if (highlight) {
+    const {start, end} = highlight;
+    const selected = shown.slice(start, end) + (end > text.length ? '↵' : '');
+    return <Text color={color.text}>{shown.slice(0, start)}<Text inverse>{selected}</Text>{shown.slice(end)}</Text>;
+  }
   if (!shown) return null;
   const tokens = tokenizePromptLine(shown, isFirstLine);
   if (tokens.length === 1 && tokens[0]!.kind === 'plain') {

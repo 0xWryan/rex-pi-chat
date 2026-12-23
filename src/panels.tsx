@@ -292,7 +292,7 @@ export const Composer = memo(function Composer({
             ? <Box width={textWidth} justifyContent="flex-end">
               <Cut text={hint} width={Math.min(textWidth, widthOf(hint))} tone={color.muted}/>
             </Box>
-            : <PromptText text={view.rows[index] ?? ''} width={textWidth} isFirstLine={index === 0}/>}
+            : <PromptText text={view.rows[index] ?? ''} width={textWidth} isFirstLine={index === 0} highlight={view.highlights?.[index]}/>}
         </Row>)}
       </HitBox>
       <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>

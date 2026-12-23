@@ -11,6 +11,7 @@ import {oneLine, userText} from './text.js';
 import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
+  | 'draft'
   | 'keys' | 'history' | 'tools' | 'updates' | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
   | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'outline' | 'peers' | 'peerMessage' | 'handoff' | 'collab'
   | 'help' | 'archive' | 'actions' | 'rename'
@@ -30,6 +31,7 @@ export type Menu = {
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
+  draft: tr('输入框', 'Input'),
   keys: tr('快捷键','Function keys'), history: tr('输入历史','Prompt history'), tools: tr('工具记录','Tool log'), updates: tr('本次更新','What’s new'),
   changelog: tr('更新日志', 'Release notes'),
   diff: tr('工作区 Diff', 'Workspace diff'), queue: tr('等待发送', 'Queue'), related: tr('关联会话', 'Related sessions'), message: tr('消息操作', 'Message actions'), retry: tr('重新发送提问', 'Retry prompt'), attachments: tr('管理附件', 'Attachments'),

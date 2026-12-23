@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     project = home + '/' + 'workspace-' * 14
     os.mkdir(project)
     if sys.argv[1]=='draft':
+        env['SSH_TTY'] = '/dev/test'  # Capture OSC 52 without changing the host clipboard.
         local_dir=pathlib.Path(home+'/.pi/agent/pi-chat/local')
         local_dir.mkdir(parents=True,exist_ok=True)
         key=hashlib.sha256(('draft:'+os.path.realpath(project)+':new').encode()).hexdigest()
@@ -116,6 +117,36 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             expect('pi-chat pi')
         elif sys.argv[1]=='draft':
             expect('saved-draft-before-update',20)
+            send(b'\x1b[<0;9;26M\x1b[<32;15;26M\x1b[<0;15;26m')
+            expect('\x1b[7m')
+            send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
+            expect('Select all')
+            send(b'\x1b[<0;28;14M\x1b[<0;28;14m')
+            expect('\x1b]52;c;c2F2ZWQt\x1b\\')  # saved-
+            expect('Selection copied')
+            send(b'\x1b[3~')
+            expect('draft-before-update')
+            send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
+            expect('Select all')
+            send(b'\x1b[<0;28;15M\x1b[<0;28;15m')
+            expect('\x1b[7m')
+            send(b'replacement')
+            expect('replacement')
+            send(b'\x1b[200~\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8\x1b[201~')
+            expect('row8')
+            # Hold above the input until the first line scrolls into the selection.
+            send(b'\x1b[<0;13;26M\x1b[<32;9;21M')
+            expect('eplacement↵')  # Ink may reuse the leading 'r' from row2.
+            send(b'\x1b[<0;9;21m')
+            send(b'\x1b[<2;12;23M\x1b[<2;12;23m')
+            expect('Select all')
+            send(b'\x1b[<0;28;14M\x1b[<0;28;14m')
+            import base64
+            selected = b'replacement\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8'
+            expect('\x1b]52;c;' + base64.b64encode(selected).decode() + '\x1b\\')
+            send(b'\x1b[3~')
+            send(b'after-scroll')
+            expect('after-scroll')
             assert not list(pathlib.Path(home+'/.pi/agent/pi-chat').glob('seen-*'))
         elif sys.argv[1]=='failed':
             # The welcome hint also says "Listener failed". Match the warning itself.
