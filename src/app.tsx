@@ -415,7 +415,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const peerName = () => peerServer?.getInfo().name ?? oneLine(chat.options.env?.PI_CHAT_PEER_NAME || project);
   const listenerFailed = tr('窗口监听失败，请检查配置及临时目录权限、路径长度', 'Listener failed. Check path length and Pi/temp directory permissions');
   const noListener = listenStatus === 'failed' ? listenerFailed : tr('已关闭本窗口监听', 'Incoming tasks off');
-  const namedSession = oneLine(state.state?.sessionName ?? '');
+  const savedName = useMemo(() => state.sessions.find(s => s.id === sessionId)?.customName, [state.sessions, sessionId]);
+  const namedSession = oneLine(state.state?.sessionName ?? '') || savedName;
   const sessionTitle = useMemo(() => namedSession || titleOf(firstQuestion ? [firstQuestion] : []), [namedSession, firstQuestion]);
   const sessions = useMemo(() => {
     const list = state.sessions.map(session => session.id === sessionId ? {...session, title: sessionTitle} : session);

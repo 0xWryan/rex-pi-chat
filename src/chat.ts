@@ -16,7 +16,7 @@ import {cleanText, contentText, errorText, modelName, oneLine, redactError, user
 import {
   activeDetailsActivity, isSubagentTool, parseAsyncWidgetSnapshot, type AsyncStatusSnapshot,
 } from './subagents.js';
-import {hasReplyText, sameModelState, Transcript, type Item, type ModelState} from './transcript.js';
+import {hasReplyText, sameModelState, titleOf, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
 type ActiveWork = 'prompt' | 'bash' | 'compact' | 'worker';
@@ -655,13 +655,30 @@ export class Chat {
     }
   }
 
+  private applySessionName(name?: string) {
+    const {state, sessions, items} = this.value;
+    if (!state) return;
+    const sessionName = oneLine(name ?? '') || undefined;
+    const title = sessionName || titleOf(items);
+    this.stateRefreshEpoch++;
+    // A directory scan started before the rename may still contain the old title.
+    this.set({
+      state: {...state, sessionName},
+      sessions: sessions.map(s => s.id === state.sessionId ? {...s, title, customName: sessionName} : s),
+    });
+    void this.refreshSessions();
+  }
+
   async renameSession(name: string): Promise<boolean> {
-    if (this.value.phase !== 'ready' || !name.trim()) return false;
+    const title = oneLine(name);
+    if (this.value.phase !== 'ready' || !title) return false;
+    const epoch = this.version;
     try {
-      await this.rpc.call({type: 'set_session_name', name: name.trim()});
-      this.stateRefreshEpoch++;
-      await this.refreshState();
-      void this.refreshSessions();
+      await this.rpc.call({type: 'set_session_name', name: title});
+      // Some Pi versions acknowledge the command without emitting session_info_changed.
+      if (epoch === this.version && !this.disposed && this.value.state?.sessionName !== title) {
+        this.applySessionName(title);
+      }
       return true;
     } catch (error) {
       this.notice(tr('重命名失败 · ', 'Rename failed · ') + errorText(error), true);
@@ -1350,9 +1367,7 @@ export class Chat {
         if (!this.nativeSettled && !event.success) this.legacyDone();
         return;
       case 'session_info_changed':
-        this.stateRefreshEpoch++;
-        if (this.value.state) this.set({state: {...this.value.state, sessionName: event.name}});
-        void this.refreshSessions();
+        this.applySessionName(event.name);
         return;
       case 'thinking_level_changed': {
         this.stateRefreshEpoch++;

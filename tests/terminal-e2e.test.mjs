@@ -25,6 +25,16 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         env['PI_CHAT_PEERS_DIR'] = home+'/blocked/peers'
     project = home + '/' + 'workspace-' * 14
     os.mkdir(project)
+    if sys.argv[1]=='rename':
+        session = pathlib.Path(project,'rename.jsonl')
+        stamp = '2026-01-01T00:00:00.000Z'
+        entries = [
+            dict(type='session',version=3,id='test-rename',cwd=os.path.realpath(project),timestamp=stamp),
+            dict(type='message',id='m1',parentId=None,timestamp=stamp,message=dict(role='user',content='Original prompt',timestamp=1)),
+            dict(type='message',id='m2',parentId='m1',timestamp=stamp,message=dict(role='assistant',content=[dict(type='text',text='Sample answer')],stopReason='stop',timestamp=2)),
+        ]
+        session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
+        args.extend(['--session',str(session),'--no-listen'])
     if sys.argv[1]=='draft':
         env['SSH_TTY'] = '/dev/test'  # Capture OSC 52 without changing the host clipboard.
         local_dir=pathlib.Path(home+'/.pi/agent/pi-chat/local')
@@ -227,6 +237,22 @@ for line in sys.stdin:
             expect('Ctrl+Q')
             send(b'\x11')
             expect('[pi-chat startup] rpc_start=')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
+        if sys.argv[1]=='rename':
+            expect('Sample answer',20)
+            send(b'/name Renamed-123')
+            expect('Renamed-123')
+            send(b'\r')
+            expect('Renamed to')
+            send(b'\x12')
+            screen=expect('Session hub')
+            assert b'Renamed-123' in screen,screen[-1600:]
+            assert any(e.get('type')=='session_info' and e.get('name')=='Renamed-123' for e in map(json.loads,session.read_text().splitlines()))
+            send(b'\x1b')
+            expect('Sample answer')
+            send(b'\x11')
+            expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
             sys.exit(0)
         if sys.argv[1] not in ('off','workbench','draft'):
@@ -445,7 +471,7 @@ for line in sys.stdin:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

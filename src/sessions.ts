@@ -11,7 +11,7 @@ import {agentDir} from './settings.js';
 import {contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type PiMessage = Data<'get_messages'>['messages'][number];
-export type Session = {id: string; path: string; title: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; preview?: string};
+export type Session = {id: string; path: string; title: string; customName?: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; preview?: string};
 export type ForkOrigin = {parent: string; at?: number};
 
 export async function readSessionOrigin(file?: string): Promise<ForkOrigin | undefined> {
@@ -413,6 +413,7 @@ type CachedMeta = {
   cwd?: string;
   canonicalCwd?: string;
   title?: string;
+  customName?: string;
   preview?: string;
   parent?: string;
   messages?: number;
@@ -474,12 +475,13 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
       const headerCwd = typeof header.cwd === 'string' ? header.cwd : undefined;
       const canonicalCwd = headerCwd ? await canonical(headerCwd) : undefined;
       const entries = activeRawEntries(rawEntries);
-      let title = '';
+      // Pi names the whole session. Only messages and previews follow the active branch.
+      const name = rawEntries.findLast(entry => entry.type === 'session_info')?.name;
+      const title = typeof name === 'string' ? oneLine(name) : '';
       let first = '';
       let preview = '';
       let messages = 0;
       for (const entry of entries) {
-        if (entry.type === 'session_info') title = typeof entry.name === 'string' ? oneLine(entry.name) : '';
         if (entry.type === 'message') {
           const message = entry.message;
           if (message && typeof message === 'object' && 'role' in message) {
@@ -503,6 +505,7 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
         cwd: headerCwd,
         canonicalCwd,
         title: title || first || tr('新会话', 'New session'),
+        customName: title || undefined,
         preview,
         parent: parentRaw ? resolve(directory, parentRaw) : undefined,
         messages,
@@ -516,6 +519,7 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
       id: meta.id,
       path,
       title: meta.title || tr('新会话', 'New session'),
+      ...(meta.customName ? {customName: meta.customName} : {}),
       preview: meta.preview || '',
       parent: meta.parent,
       pinned: pins.size > 0 && pins.has(hash),

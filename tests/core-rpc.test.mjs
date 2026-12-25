@@ -136,6 +136,36 @@ test('PiProcess isolates throwing onEvent callbacks, handles chunked large lines
 // Chat (src/chat.ts)
 // ============================================================================
 
+test('rename updates the active title and list together even without a Pi change event', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-chat-rename-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const session = join(dir, 'history.jsonl');
+  await writeFile(session, JSON.stringify({type:'session',id:'s1',cwd:dir}) + '\n');
+  const fixture = await makeFixture(dir, 'pi-mock', [
+    'const file = ' + JSON.stringify(session) + ';',
+    'require("node:readline").createInterface({input:process.stdin}).on("line", line=>{',
+    '  const req = JSON.parse(line);',
+    '  let data;',
+    '  if(req.type==="get_state") data={sessionId:"s1",sessionFile:file};',
+    '  else if(req.type==="get_entries") data={entries:[],leafId:null};',
+    '  else if(req.type==="set_session_name") require("node:fs").appendFileSync(file,JSON.stringify({type:"session_info",name:req.name})+"\\n");',
+    '  else return;',
+    '  console.log(JSON.stringify({type:"response",id:req.id,command:req.type,success:true,data}));',
+    '});',
+  ]);
+  const chat = new Chat({cwd:dir,executable:fixture});
+  t.after(()=>chat.close());
+  await chat.start();
+  await chat.refreshSessions();
+  for (const title of ['第一版','第二版 🚀']) {
+    assert.ok(await chat.renameSession(title));
+    assert.equal(chat.snapshot().state.sessionName,title);
+    assert.equal(chat.snapshot().sessions[0].title,title);
+    await chat.refreshSessions();
+    assert.equal(chat.snapshot().sessions[0].customName,title);
+  }
+});
+
 test('Chat state machine: prompt boolean return, streaming coalescing, stop abort failure, bash streaming & steer guards, queue recovery, handled session switch, setPinned', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-state-'));
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -463,7 +493,7 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
     {type: 'session', id: 'tree-1', cwd: realProj},
     {type: 'message', id: 'e1', parentId: null, message: {role: 'user', content: 'Root question'}},
     {type: 'message', id: 'e2', parentId: 'e1', message: {role: 'assistant', content: 'Abandoned answer'}},
-    {type: 'session_info', id: 'e3', parentId: 'e2', name: 'Abandoned Title'},
+    {type: 'session_info', id: 'e3', parentId: 'e2', name: 'Session-wide Title'},
     {type: 'message', id: 'e4', parentId: 'e1', message: {role: 'assistant', content: 'Active answer'}},
     {type: 'message', id: 'e5', parentId: 'e4', message: {role: 'user', content: emojiPreview}},
   ];
@@ -475,13 +505,18 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
   const list1 = await listSessions(project);
   assert.equal(list1.length, 1);
   assert.equal(list1[0].id, 'tree-1');
-  assert.equal(list1[0].title, 'Root question'); // NOT 'Abandoned Title'
+  assert.equal(list1[0].title, 'Session-wide Title'); // Pi keeps the name across branches.
   assert.equal(list1[0].messages, 3); // e1 + e4 + e5 (NOT e2)
   assert.equal(list1[0].preview, 'a'.repeat(99)); // Did NOT leave a lone high surrogate!
 
   // Second call hits cache and matches identically
   const list2 = await listSessions(project);
   assert.deepEqual(list2, list1);
+  const clear = {type:'session_info',id:'e6',parentId:'e5',name:''};
+  await writeFile(realFile, JSON.stringify(clear) + '\n', {flag:'a'});
+  const [cleared] = await listSessions(project);
+  assert.equal(cleared.title,'Root question');
+  assert.equal(cleared.customName,undefined);
 
   // searchHistory finds active text & handles quotes/special chars cleanly
   const ctrl = new AbortController();
