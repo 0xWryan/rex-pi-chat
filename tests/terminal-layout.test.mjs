@@ -3,9 +3,11 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {renderToString} from 'ink';
+import {Box, render, renderToString} from 'ink';
+import {PassThrough} from 'node:stream';
+import {Pointer, PointerContext} from '../dist/pointer.js';
 import {createElement} from 'react';
-import {FooterBar} from '../dist/chat-viewport.js';
+import {FooterBar, footerWidth} from '../dist/chat-viewport.js';
 import {footerMetrics} from '../dist/app.js';
 import {Chat} from '../dist/chat.js';
 import {streamOutputChars} from '../dist/inspector.js';
@@ -399,6 +401,42 @@ test('footer presets persist and progressively drop details on narrow panes', as
   assert.equal(footerMetrics(80, gauge, 'default').usage, gauge.tokens);
   assert.equal(footerMetrics(80, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '+23 -4 · $0.42');
   assert.equal(footerMetrics(32, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '');
+});
+
+test('footer icons use the composer edges and retain clickable padding', () => {
+  for (const columns of [32, 80, 120, 200]) {
+    const layout = layoutFor(columns, 24);
+    const hits = [];
+    const frame = createElement(Box, {width:columns}, createElement(Box, {
+      width:layout.lane, marginLeft:layout.laneLeft, flexDirection:'column',
+    }, createElement(Composer, {
+      layout, value:'', view:{rows:[''],lineCount:1}, ready:true, model:'Example', thinking:'High',
+    }), createElement(FooterBar, {
+      width:footerWidth(layout.lane), mode:'default', cwd:'/repo', theme:color,
+      onSessions:()=>hits.push('sessions'), onActions:()=>hits.push('actions'),
+    })));
+    const lines = cleanText(renderToString(frame,{columns})).split('\n');
+    const left = widthOf(lines[0].split('╭')[0]);
+    const right = widthOf(lines[0].split('╮')[0]);
+    const footer = lines.at(-1);
+    assert.equal(widthOf(footer.split('◷')[0]),left);
+    assert.equal(widthOf(footer.split('☰')[0]),right);
+    assert.ok(widthOf(footer)<=columns);
+    const pointer = new Pointer();
+    const stdout = new PassThrough();
+    stdout.columns = columns;
+    const view = render(createElement(PointerContext.Provider,{value:pointer},frame),
+      {stdout, debug:true, patchConsole:false, exitOnCtrlC:false});
+    try {
+      for (const x of [left,left+1,left+3,right-4,right,right+1]) {
+        pointer.press({x,y:lines.length-1},'main');
+      }
+      assert.deepEqual(hits,['sessions','sessions','sessions','actions','actions','actions']);
+    } finally {
+      view.unmount();
+      view.cleanup();
+    }
+  }
 });
 
 test('automatic peer status stays visible across footer widths and presets', () => {

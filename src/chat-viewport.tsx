@@ -243,11 +243,20 @@ export function diffChoices(lines: string[]): Choice[] {
   });
 }
 
+// Ink counts ☰ as two cells. Start it on the right border and let the
+// second cell occupy the gutter without moving the usage label.
+const sessionButton = '◷   ';
+const menuIcon = '☰';
+const menuButton = '    ' + menuIcon;
+const buttonWidth = widthOf(sessionButton) + widthOf(menuButton);
+const menuOverhang = widthOf(menuIcon) - 1;
+export const footerWidth = (lane: number) => lane + menuOverhang;
+
 export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string, auto = false) {
   const badge = auto ? width < 48 ? 'P:auto' : 'Peer:auto' : '';
   if (badge) width -= widthOf(badge) + 1;
   const usage = ctxGauge && (mode !== 'minimal' && width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
-  const room = width - 8 - (usage ? widthOf(usage) + 3 : 0);
+  const room = width - buttonWidth - (usage ? widthOf(usage) + 2 : 0);
   const details = mode === 'detailed' ? [
     stats ?? (git?.dirty ? [git.staged && tr('已暂存 ', 'Staged ') + git.staged, git.modified && tr('修改 ', 'Modified ') + git.modified, git.untracked && tr('新增 ', 'New ') + git.untracked].filter(Boolean).join(' ') : ''),
     cost != null && Number.isFinite(cost) ? '$' + cost.toFixed(2) : '',
@@ -342,7 +351,7 @@ export const FooterBar = memo(function FooterBar({
   return <Row width={width}>
     <Between
       left={<Box>
-        <Action label="◷   " padding={0} ariaLabel={tr('会话中心', 'Session hub')}
+        <Action label={sessionButton} padding={0} ariaLabel={tr('会话中心', 'Session hub')}
           onPress={onSessions} tone={color.muted}/>
         <WorkspaceLabel width={workspaceWidth} cwd={mode === 'default' ? cwd : basename(cwd) || '/'}
           branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
@@ -352,7 +361,7 @@ export const FooterBar = memo(function FooterBar({
         {extra && <Text color={color.muted}>{extra}</Text>}
         {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
           tone={ctxGauge.tone} onPress={onContext}/>}
-        <Action label="   ☰" padding={0} ariaLabel={tr('会话操作与快捷键', 'Actions and shortcuts')} onPress={onActions} tone={color.muted}/>
+        <Action label={menuButton} padding={0} ariaLabel={tr('会话操作与快捷键', 'Actions and shortcuts')} onPress={onActions} tone={color.muted}/>
       </Box>}/>
   </Row>;
 });

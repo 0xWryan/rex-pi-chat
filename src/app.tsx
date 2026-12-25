@@ -72,7 +72,7 @@ import {
 } from './views.js';
 import {openInRex, openWorkspace, rexContext, splitWorkspace} from './workspace.js';
 
-import {ChatViewport, FooterBar, StatusBar, diffChoices, footerMetrics, type RowAction} from './chat-viewport.js';
+import {ChatViewport, FooterBar, StatusBar, diffChoices, footerMetrics, footerWidth, type RowAction} from './chat-viewport.js';
 export {footerMetrics} from './chat-viewport.js';
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
@@ -796,7 +796,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     options.push({label: tr('已归档', 'Archived'), action: () => openMenu('archive')});
     for (const option of options) option.group = tr('会话', 'Session');
     if (workspace) options.push({group: tr('工作区', 'Workspace'), label: tr('切换 Rex 工作区', 'Switch Rex workspace'), detail: '⌘K', action: pickWorkspace});
-    if (state.branch && footerMetrics(layout.lane, ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost, undefined, listenStatus === 'auto').workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
+    if (state.branch && footerMetrics(footerWidth(layout.lane), ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost, undefined, listenStatus === 'auto').workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
     const fileAction = attachmentTools.disk || attachmentTools.clipboard ? tr('添加文件', 'Add file') : tr('引用项目路径', 'Reference path');
     options.push({group: tr('工作区', 'Workspace'), label: files.length ? tr('管理文件', 'Manage files') : fileAction, detail: 'Ctrl+G', action: manageAttachments});
     if (attachmentTools.clipboard) options.push({group: tr('工作区', 'Workspace'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')});
@@ -3925,7 +3925,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               onEdit={ui.onEdit} onModel={ui.onModel} onThinking={ui.onThinking}
               filenames={filenames} onManage={ui.onManage}/>}
           <Row width={w}/>
-          <FooterBar onPeerSettings={listenStatus === 'auto' ? ui.onPeerSettings : undefined} mode={uiSettings.statusLine} cost={state.stats?.cost} width={w} cwd={chat.options.cwd}
+          <FooterBar onPeerSettings={listenStatus === 'auto' ? ui.onPeerSettings : undefined} mode={uiSettings.statusLine} cost={state.stats?.cost} width={footerWidth(w)} cwd={chat.options.cwd}
             branch={state.branch} git={state.git} ctxGauge={ctxGauge} hasWorkspace={Boolean(workspace)}
             theme={palette} onSessions={ui.onSearchSessions} onBranch={ui.onBranch}
             onProject={ui.onProject} onContext={ui.onContext} onActions={ui.onActions}/>
