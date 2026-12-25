@@ -12,7 +12,7 @@ import {createElement} from 'react';
 import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, helpChoices} from '../dist/app-helpers.js';
 import {Chat} from '../dist/chat.js';
 import {draft, editorView, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
-import {addWorktree, gitDiffFiles, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
+import {addWorktree, diffPage, gitDiffIndex, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
 import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
 import {Composer, composerTriggerLayout, DialogPanel, formatSplitPreview, measurePanel, SlashPopup, TodoDock, todoDockHeight} from '../dist/panels.js';
 import {parseDraggedPaths, resolvePastedPaths} from '../dist/references.js';
@@ -431,7 +431,7 @@ test('Daily upgrades 4 & 6: Chat cloneSession, reload, cycleModel, recentModels,
   assert.notEqual(chat.snapshot().state.sessionId, initialSessionId);
 });
 
-test('gitDiffFiles prioritizes repository errors even when diff --cached fails first', async t => {
+test('gitDiffIndex prioritizes repository errors even when diff --cached fails first', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'diff-race-'));
   const originalPath = process.env.PATH;
   t.after(async () => {
@@ -446,10 +446,10 @@ case "$*" in
 esac
 `, {mode: 0o700});
   process.env.PATH = dir + ':' + originalPath;
-  await assert.rejects(gitDiffFiles(dir), {message: '当前目录不是 Git 仓库'});
+  await assert.rejects(gitDiffIndex(dir), {message: '当前目录不是 Git 仓库'});
 });
 
-test('Daily upgrade 8: gitDiffFiles parses staged/unstaged/untracked counts and renders 2-column diff modal', async t => {
+test('Daily upgrade 8: gitDiffIndex parses staged/unstaged/untracked counts and renders 2-column diff modal', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-diff2-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   execFileSync('git', ['init', '-b', 'main'], {cwd: dir, stdio: 'ignore'});
@@ -466,18 +466,20 @@ test('Daily upgrade 8: gitDiffFiles parses staged/unstaged/untracked counts and 
   execFileSync('git', ['add', 'b.ts'], {cwd: dir});
   await writeFile(join(dir, 'c.ts'), 'line1\nline2\n');
 
-  const files = await gitDiffFiles(dir);
+  const files = await gitDiffIndex(dir);
   const unstagedA = files.find(f => f.section === 'Unstaged' && f.path === 'a.ts');
   const stagedB = files.find(f => f.section === 'Staged' && f.path === 'b.ts');
   const untrackedC = files.find(f => f.section === 'Untracked' && f.path === 'c.ts');
   assert.ok(unstagedA && unstagedA.added === 3 && unstagedA.deleted === 1);
   assert.ok(stagedB && stagedB.added === 1 && stagedB.deleted === 1);
-  assert.ok(untrackedC && untrackedC.added === 2 && untrackedC.deleted === 0);
+  assert.deepEqual((await diffPage(dir,untrackedC)).lines,['+line1','+line2']);
+  const preview = (await diffPage(dir,unstagedA)).lines;
+  assert.ok(preview.includes('+++ b/fake-path'));
 
   // Non-git directory returns a friendly Chinese error message.
   const nonGit = await mkdtemp(join(tmpdir(), 'pi-chat-nongit-'));
   t.after(() => rm(nonGit, {recursive: true, force: true}));
-  await assert.rejects(() => gitDiffFiles(nonGit), /当前目录不是 Git 仓库/);
+  await assert.rejects(() => gitDiffIndex(nonGit), /当前目录不是 Git 仓库/);
 
   const wideLayout = layoutFor(110, 30, 1);
   const panel = {
@@ -487,7 +489,7 @@ test('Daily upgrade 8: gitDiffFiles parses staged/unstaged/untracked counts and 
       group: f.section,
       label: f.path,
       detail: `+${f.added} -${f.deleted}`,
-      preview: [`${f.path} (+${f.added} -${f.deleted})`, ...f.lines.slice(1)],
+      preview: [`${f.path} (+${f.added} -${f.deleted})`, ...(f === unstagedA ? preview.slice(1) : [])],
       action: noop,
     })),
   };

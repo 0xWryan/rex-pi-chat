@@ -184,16 +184,14 @@ test('composer keeps modes visible and frames aligned across split widths and sc
   }
 });
 
-test('welcome preserves visible buttons and caps recent sessions at three', () => {
-  const recent = [1, 2, 3, 4].map(i => ({id: String(i), title: '历史 ' + i, modified: Date.now()}));
+test('minimal welcome keeps project and resume visible even in narrow terminals', () => {
   for (const [width, height] of [[28, 4], [48, 15], [52, 10], [60, 16], [108, 32]]) {
-    const output = screen(Welcome, {width, height, project: '项目 · main', recent, onSelect() {}, onWorktree() {}}, width);
+    const output = screen(Welcome, {width, height, project: '项目', onResume() {}}, width);
     assert.ok(output.split('\n').length <= height);
     assert.ok(output.split('\n').every(line => widthOf(line) <= width));
-    assert.ok(output.includes('退出'));
-    assert.equal(output.includes('项目 · main'), width >= 52 && height >= 10);
-    assert.equal(output.includes('历史 3'), height >= 16);
-    assert.ok(!output.includes('历史 4'));
+    assert.match(output, /恢复会话 +Ctrl\+R/);
+    assert.ok(output.includes('项目'));
+    assert.doesNotMatch(output, /更新日志|最近会话|退出/);
   }
 });
 
@@ -407,8 +405,9 @@ test('automatic peer status stays visible across footer widths and presets', () 
   for (const width of [32, 42, 48, 80, 120]) for (const mode of ['minimal', 'default', 'detailed']) {
     const props = {width, mode, cwd: '/workspace/long-project-name', theme: color, branch: {name: 'release/feature'},
       ctxGauge: {tokens: '24k / 200k', icon: '◔', label: '100%'}, cost: 12.34,
-      onActions() {}, onBranch() {}, onToggleSidebar() {}, onContext() {}};
+      onActions() {}, onBranch() {}, onSessions() {}, onContext() {}};
     const row = screen(FooterBar, {...props, onPeerSettings() {}}, width);
+    assert.ok(row.includes('◷') && row.trimEnd().endsWith('☰'), row);
     assert.ok(row.includes(width < 48 ? 'P:auto' : 'Peer:auto'), row);
     assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
     assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);

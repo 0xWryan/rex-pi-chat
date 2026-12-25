@@ -1,4 +1,5 @@
 import {tr} from './locale.js';
+import {isDeepStrictEqual} from 'node:util';
 import {randomBytes} from 'node:crypto';
 import {chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {lstat, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
@@ -26,6 +27,18 @@ export type PeerInfo = {
   startedAt: number;
   updatedAt: number;
 };
+
+export function peerPhaseLabel(phase: PeerInfo['phase']) {
+  switch (phase) {
+    case 'working': return tr('运行中', 'Running');
+    case 'ready': return tr('空闲', 'Idle');
+    case 'connecting': return tr('连接中', 'Connecting');
+    case 'switching': return tr('切换中', 'Switching');
+    case 'stopping': return tr('停止中', 'Stopping');
+    case 'offline': return tr('离线', 'Offline');
+    default: return phase;
+  }
+}
 
 export type PeerRequest =
   | {type: 'ping'}
@@ -448,7 +461,8 @@ export async function listPeers(options?: {
     return [];
   }
   const pingTimeout = options?.pingTimeoutMs ?? 1500;
-  const jsonFiles = names.filter(file => file.endsWith('.json'));
+  const self = options?.excludeId && options.excludeId + '.json';
+  const jsonFiles = names.filter(file => file !== self && file.endsWith('.json'));
   const resolved = await Promise.all(jsonFiles.map(async (file): Promise<PeerInfo | undefined> => {
     const metaPath = join(dir, file);
     let parsed: unknown;
@@ -489,6 +503,25 @@ export async function listPeers(options?: {
   }));
   const peers = resolved.filter((peer): peer is PeerInfo => peer !== undefined);
   return peers.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+// Share discovery only across views of the same window. Task dispatch and
+// handoff still resolve their targets independently.
+export function createPeerReader(excludeId?: string, scan = listPeers) {
+  let pending: Promise<PeerInfo[]> | undefined;
+  let cached: PeerInfo[] = [];
+  let expires = 0;
+  return function read(full = false): Promise<PeerInfo[]> {
+    if (pending) return pending;
+    if (Date.now() < expires && (!full || cached.length)) return Promise.resolve(cached);
+    pending = scan({excludeId, verifySocket: true, pingTimeoutMs: full ? 1500 : 500}).then(peers => {
+      // Identical refreshes should not repaint the menu.
+      if (!isDeepStrictEqual(cached, peers)) cached = peers;
+      expires = Date.now() + 2000;
+      return cached;
+    }).finally(() => { pending = undefined; });
+    return pending;
+  };
 }
 
 export async function findPeer(ref: string, options?: {peersDir?: string; excludeId?: string}): Promise<PeerInfo | undefined> {

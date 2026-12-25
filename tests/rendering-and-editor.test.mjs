@@ -91,14 +91,14 @@ test('wide-screen lane scales up to 152 cols and fullscreen viewer uses full pan
   assert.equal(laneWidth(100), 91);
   assert.equal(laneWidth(160), 145);
   assert.equal(laneWidth(200), 152);
-  const layout = layoutFor(180, 40, 1, 28);
+  const layout = layoutFor(180, 40, 1);
   const fullPanel = measurePanel(layout, {
     title: '回复',
     readonly: true,
     codeOffset: 0,
     options: [{label: 'x'.repeat(160)}],
   }, 0);
-  assert.equal(fullPanel.width, Math.max(layout.lane, layout.columns - layout.mainLeft - 2));
+  assert.equal(fullPanel.width, Math.max(layout.lane, layout.columns - 2));
   assert.ok(fullPanel.width >= 148);
 });
 

@@ -19,6 +19,7 @@ import {
 import {hasReplyText, sameModelState, titleOf, Transcript, type Item, type ModelState} from './transcript.js';
 
 type Phase = 'connecting' | 'ready' | 'working' | 'stopping' | 'switching' | 'offline';
+type FreshState = {state: RpcSessionState; stats?: Data<'get_session_stats'>};
 type ActiveWork = 'prompt' | 'bash' | 'compact' | 'worker';
 export type Dialog = Extract<RpcExtensionUIRequest, {method: 'select' | 'confirm' | 'input' | 'editor'}>;
 type DraftUpdate = {sequence: number; text: string; mode: 'replace' | 'prepend'; sessionId?: string; files?: Attachment[]};
@@ -78,9 +79,15 @@ export class Chat {
   private readonly customWidgets = new Map<string, ExtensionWidget>();
   private readonly runningTools = new Map<string, {name: string; args?: unknown; details?: unknown}>();
   private readonly modelCatalog = new Map<string, string>();
-  private modelsLoaded = false;
+  private modelRequest?: Promise<Data<'get_available_models'>['models']>;
+  private modelCache?: {models: Data<'get_available_models'>['models']; expires: number};
+  private commandsRequested = false;
+  private sessionRequest?: {epoch: number; read: number; file?: string; promise: Promise<void>};
+  private gitRequest?: {change: number; work: number; promise: Promise<GitStatus | undefined>};
+  private stateRequest?: {version: number; epoch: number; promise: Promise<FreshState | undefined>};
   private version = 0;
   private sessionRead = 0;
+  private pinWrite?: Promise<void>;
   private branchChange = 0;
   private draftSequence = 0;
   private workEpoch = 0;
@@ -199,14 +206,15 @@ export class Chat {
         const prevSessionFile = this.value.state?.sessionFile;
         const prevSessionId = this.value.state?.sessionId;
         const prevMessageCount = this.value.state?.messageCount;
-        await this.refreshState();
-        const current = this.value.state;
+        const fresh = await this.refreshState();
+        if (this.workEpoch !== runEpoch || this.version !== sessionEpoch || this.disposed) return true;
+        const current = fresh?.state;
         if (current && (
           current.sessionFile !== prevSessionFile
           || current.sessionId !== prevSessionId
           || current.messageCount !== prevMessageCount
         )) {
-          await this.loadHistory();
+          await this.loadHistory(undefined, fresh);
         } else {
           void this.refreshGit();
         }
@@ -573,7 +581,6 @@ export class Chat {
           turnStartedAt: undefined,
         });
         void this.refreshGit();
-        void this.refreshSessions();
       }
     }
     return res;
@@ -666,7 +673,10 @@ export class Chat {
       state: {...state, sessionName},
       sessions: sessions.map(s => s.id === state.sessionId ? {...s, title, customName: sessionName} : s),
     });
-    void this.refreshSessions();
+    if (this.sessionRequest) {
+      this.sessionRead++;
+      void this.refreshSessions();
+    }
   }
 
   async renameSession(name: string): Promise<boolean> {
@@ -849,10 +859,13 @@ export class Chat {
     this.customWidgets.clear();
     this.runningTools.clear();
     this.modelCatalog.clear();
-    this.modelsLoaded = false;
+    this.modelRequest = undefined;
+    this.modelCache = undefined;
+    this.commandsRequested = false;
     this.set({
       phase: 'connecting',
       activity: 'Reloading Pi…',
+      commands: [], modelNames: new Map(),
       notice: undefined,
       dialog: undefined,
       widgets: [],
@@ -893,11 +906,21 @@ export class Chat {
     }
   }
 
-  async models(): Promise<Data<'get_available_models'>['models']> {
-    const list = (await this.rpc.call({type: 'get_available_models'})).models;
-    this.modelsLoaded = true;
-    if (this.registerModels(list)) this.set({modelNames: new Map(this.modelCatalog)});
-    return list;
+  models(): Promise<Data<'get_available_models'>['models']> {
+    if (this.modelCache && Date.now() < this.modelCache.expires) return Promise.resolve(this.modelCache.models);
+    if (this.modelRequest) return this.modelRequest;
+    const rpc = this.rpc;
+    const request = rpc.call({type: 'get_available_models'}).then(({models}) => {
+      if (rpc === this.rpc && !this.disposed && Array.isArray(models)) {
+        this.modelCache = {models, expires: Date.now() + 30_000};
+        if (this.registerModels(models)) this.set({modelNames: new Map(this.modelCatalog)});
+      }
+      return models;
+    }).finally(() => {
+      if (this.modelRequest === request) this.modelRequest = undefined;
+    });
+    this.modelRequest = request;
+    return request;
   }
 
   levels(): Promise<Data<'get_available_thinking_levels'>['levels']> {
@@ -969,22 +992,25 @@ export class Chat {
   }
 
   async branches(): Promise<{head?: GitHead; names: string[]}> {
-    const change = this.branchChange;
-    const [summary, names] = await Promise.all([
-      gitSummary(this.options.cwd),
-      localBranches(this.options.cwd),
-    ]);
-    if (change === this.branchChange && !this.disposed
-      && (!sameGitHead(this.value.branch, summary.branch) || !sameGitStatus(this.value.git, summary.git))) {
-      this.set({branch: summary.branch, git: summary.git});
-    }
+    const [, names] = await Promise.all([this.refreshGit(), localBranches(this.options.cwd)]);
     return {head: this.value.branch, names};
   }
 
-  async refreshGit(): Promise<GitStatus | undefined> {
+  refreshGit(): Promise<GitStatus | undefined> {
     const change = this.branchChange;
+    const work = this.workEpoch;
+    const pending = this.gitRequest;
+    if (pending && pending.change === change && pending.work === work) return pending.promise;
+    const promise = this.readGit(change, work).finally(() => {
+      if (this.gitRequest?.promise === promise) this.gitRequest = undefined;
+    });
+    this.gitRequest = {change, work, promise};
+    return promise;
+  }
+
+  private async readGit(change: number, work: number): Promise<GitStatus | undefined> {
     const {branch, git} = await gitSummary(this.options.cwd);
-    if (change === this.branchChange && !this.disposed
+    if (change === this.branchChange && this.gitRequest?.work === work && !this.disposed
       && (!sameGitHead(this.value.branch, branch) || !sameGitStatus(this.value.git, git))) {
       this.set({branch, git});
     }
@@ -1063,26 +1089,43 @@ export class Chat {
     // A list scan started before the marker changed must not undo this update.
     this.sessionRead++;
     this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, archived} : s)});
+    if (this.sessionRequest) void this.refreshSessions();
   }
 
   async setPinned(session: Session | string, pinned: boolean): Promise<void> {
     const id = typeof session === 'string' ? session : session.id;
+    // A rapid unpin must wait for the previous mkdir/write to finish.
+    const write = (this.pinWrite ?? Promise.resolve()).then(() => pinSession(id, pinned)).catch(error => {
+      this.notice(tr('无法更新置顶 · ', 'Pin update failed · ') + errorText(error), true);
+      // Reconcile with disk after all queued changes, including failed writes.
+      void this.refreshSessions();
+    });
+    this.pinWrite = write;
     this.sessionRead++;
     this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, pinned} : s)});
-    try {
-      await pinSession(id, pinned);
-    } catch (error) {
-      this.sessionRead++;
-      this.set({sessions: this.value.sessions.map(s => s.id === id ? {...s, pinned: !pinned} : s)});
-      this.notice(tr('无法更新置顶 · ', 'Pin update failed · ') + errorText(error), true);
-    }
+    if (this.sessionRequest) void this.refreshSessions();
+    await write;
+    if (this.pinWrite === write) this.pinWrite = undefined;
   }
 
-  async refreshSessions(): Promise<void> {
+  refreshSessions(): Promise<void> {
     const epoch = this.version;
+    const file = this.value.state?.sessionFile;
+    const pending = this.sessionRequest;
+    if (pending && pending.epoch === epoch && pending.file === file && pending.read === this.sessionRead) return pending.promise;
     const read = ++this.sessionRead;
+    const promise = this.readSessions(epoch, read, file).finally(() => {
+      if (this.sessionRequest?.read === read) this.sessionRequest = undefined;
+    });
+    this.sessionRequest = {epoch, read, file, promise};
+    return promise;
+  }
+
+  private async readSessions(epoch: number, read: number, file?: string): Promise<void> {
     try {
-      const sessions = await listSessions(this.options.cwd, this.value.state?.sessionFile);
+      if (this.pinWrite) await this.pinWrite;
+      if (epoch !== this.version || read !== this.sessionRead || this.disposed) return;
+      const sessions = await listSessions(this.options.cwd, file);
       if (epoch === this.version && read === this.sessionRead) this.set({sessions});
     } catch (error) {
       if (epoch === this.version && read === this.sessionRead) this.notice(tr('无法读取会话列表 · ', 'Cannot read sessions · ') + errorText(error), true);
@@ -1105,10 +1148,10 @@ export class Chat {
     }
   }
 
-  private async loadHistory(mark?: (stage: string) => void): Promise<void> {
+  private async loadHistory(mark?: (stage: string) => void, fresh?: FreshState): Promise<void> {
     this.localApproval?.finish(false);
     const epoch = ++this.version;
-    const state = await this.rpc.call({type: 'get_state'});
+    const state = fresh?.state ?? await this.rpc.call({type: 'get_state'});
     mark?.('get_state');
     const rpc = this.rpc;
     const current = () => epoch === this.version && !this.disposed && this.value.phase !== 'offline';
@@ -1136,7 +1179,7 @@ export class Chat {
       this.transcript.reset(history.messages);
     }
     this.set({
-      state, stats: undefined, forkOrigin: undefined,
+      state, stats: fresh?.stats, forkOrigin: undefined,
       ...(catalogChanged ? {modelNames: new Map(this.modelCatalog)} : {}),
       items: this.transcript.snapshot(),
       pending: undefined,
@@ -1152,30 +1195,43 @@ export class Chat {
 
     // Metadata must not hold up the editor or overwrite a newer session/turn.
     const refreshEpoch = this.stateRefreshEpoch;
-    void rpc.call({type: 'get_session_stats'}).then(stats => {
+    if (!fresh?.stats) void rpc.call({type: 'get_session_stats'}).then(stats => {
       mark?.('stats');
       if (current() && refreshEpoch === this.stateRefreshEpoch) this.set({stats});
     }).catch(() => undefined);
-    void rpc.call({type: 'get_commands'}).then(({commands}) => {
-      mark?.('commands');
-      if (current()) this.set({commands});
-    }).catch(() => undefined);
-    if (!this.modelsLoaded) {
-      void rpc.call({type: 'get_available_models'}).then(({models}) => {
-        mark?.('models');
-        if (!current() || this.modelsLoaded || !Array.isArray(models)) return;
-        this.modelsLoaded = true;
-        if (this.registerModels(models)) this.set({modelNames: new Map(this.modelCatalog)});
-      }).catch(() => undefined);
+    // Commands belong to the Pi process. Guard checks before sending still use a fresh RPC.
+    if (!this.commandsRequested) {
+      this.commandsRequested = true;
+      void rpc.call({type: 'get_commands'}).then(({commands}) => {
+        mark?.('commands');
+        if (rpc === this.rpc) this.set({commands});
+      }).catch(() => {
+        if (rpc === this.rpc) this.commandsRequested = false;
+      });
+    }
+    // Empty sessions already have the current model from get_state.
+    if (this.value.items.length && !this.modelCache) {
+      void this.models().then(() => mark?.('models')).catch(() => undefined);
     }
     void readSessionOrigin(state.sessionFile).then(forkOrigin => {
       if (current() && forkOrigin) this.set({forkOrigin});
     });
     void this.refreshGit();
-    void this.refreshSessions();
   }
 
-  private async refreshState(): Promise<void> {
+  private refreshState(): Promise<FreshState | undefined> {
+    const version = this.version;
+    const epoch = this.stateRefreshEpoch;
+    const pending = this.stateRequest;
+    if (pending && pending.version === version && pending.epoch === epoch) return pending.promise;
+    const promise = this.readState().finally(() => {
+      if (this.stateRequest?.promise === promise) this.stateRequest = undefined;
+    });
+    this.stateRequest = {version, epoch, promise};
+    return promise;
+  }
+
+  private async readState(): Promise<FreshState | undefined> {
     const epoch = this.version;
     const refreshEpoch = this.stateRefreshEpoch;
     const [state, stats] = await Promise.all([
@@ -1188,7 +1244,7 @@ export class Chat {
     const previousId = previousState?.sessionId;
     const staleState = refreshEpoch !== this.stateRefreshEpoch;
     const patch: Partial<Snapshot> = {};
-    if (stats !== undefined) patch.stats = stats;
+    if (stats !== undefined && this.stateRequest?.epoch === refreshEpoch) patch.stats = stats;
     if (!staleState && state !== undefined) {
       if (this.registerModel(state.model)) patch.modelNames = new Map(this.modelCatalog);
       patch.state = state;
@@ -1203,9 +1259,7 @@ export class Chat {
       }
     }
     if (Object.keys(patch).length) this.set(patch);
-    if (!staleState && state && (state.sessionFile !== previousFile || (previousId && state.sessionId !== previousId))) {
-      void this.refreshSessions();
-    }
+    if (!staleState && state) return {state, stats};
   }
 
   private async refresh(): Promise<void> {
@@ -1357,7 +1411,7 @@ export class Chat {
           this.transcript.add('error', event.errorMessage);
           this.set({items: this.transcript.snapshot()});
         }
-        void this.refresh();
+        if (this.activeWork !== 'compact') void this.refresh();
         return;
       case 'auto_retry_start':
         clearTimeout(this.legacyTimer);
@@ -1482,7 +1536,7 @@ export class Chat {
     const items = this.transcript.snapshot();
     const id = this.value.state?.sessionId;
     const active = this.value.sessions.find(session => session.id === id);
-    const messageCount = items.filter(item => item.kind === 'user' || item.kind === 'assistant').length;
+    const messageCount = active ? items.filter(item => item.kind === 'user' || item.kind === 'assistant').length : 0;
     const sessions = active
       ? [{...active, modified: Date.now(), messages: Math.max(active.messages ?? 0, messageCount)}, ...this.value.sessions.filter(s => s !== active)]
       : undefined;
@@ -1498,7 +1552,6 @@ export class Chat {
       ...(aborted ? {notice: {text: tr('已停止', 'Stopped'), error: false}} : {}),
       ...(sessions ? {sessions} : {}),
     });
-    if (!active) void this.refreshSessions();
     void this.refresh();
   }
 

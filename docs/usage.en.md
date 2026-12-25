@@ -6,7 +6,7 @@
 
 Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
 
-Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl+K/R/G/B/L can also be remapped. Press Ctrl+P inside Commands to toggle a favorite.
+Open **Ctrl+K** or **☰ → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the session button `◷` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl+K/R/G/B/L can also be remapped. Press Ctrl+P inside Commands to toggle a favorite.
 
 ## Default function keys
 
@@ -23,7 +23,7 @@ Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by
 
 The multiline composer shows the current visual line and total. Alt+Home and Alt+End jump to the start and end when supported. Wide menus show side previews. Narrow layouts prioritize the list.
 
-Existing users with a saved peer preference see an update summary once per release milestone. Enter or Esc dismisses it. First launch, invalid preferences and pending drafts skip the notice. Use `/changelog` anytime.
+Use `/changelog` to read release notes at any time.
 
 ## Write and send
 
@@ -42,8 +42,9 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 
 ## Sessions and navigation
 
-- **Ctrl+B** or **»** toggles the sidebar. It starts closed. Below 90 columns it collapses and **»** opens search. **Ctrl+N** creates a session. **Ctrl+R** searches titles, questions and replies.
-- Click **···** to rename, pin or archive a session and navigate related forks. Archiving hides a session from ordinary searches and keeps its draft and pin. Use `/archive` to restore it. Pi Chat keeps local markers under `pi-chat/archive` and `pi-chat/pins`.
+- **Ctrl+B**, **Ctrl+R**, **F3** and **◷** open the session hub. Search titles, questions and replies. Use **+ New** (**[+]** on narrow screens) or **Ctrl+N** to start a session. **[×]** or **Esc** closes the hub.
+- **●** marks the active session, **▸** the selection and **★** a pin. The hub uses one column at every width. Matches in chat messages appear below the title as a one-line excerpt with the search term highlighted.
+- Press **Ctrl+O** or click **···** on the selected row to rename, pin or archive a session. Forking or cloning a past session opens it first. On the Archived tab, **Enter** or **Ctrl+D** restores a session. Archiving hides a session from ordinary searches and keeps its draft and pin. Use `/archive` to restore it. Pi Chat keeps local markers under `pi-chat/archive` and `pi-chat/pins`.
 - Click the arrow below a reply to fork from there. Use `/fork` to edit an earlier question. Editing or retrying creates a fork and preserves the original. Retry uses the current model and may repeat tool calls. Forking leaves files on disk unchanged.
 - **Ctrl+F** searches the current chat. Use Up, Down or Enter to jump and Esc to return. Ctrl+Up and Ctrl+Down navigate questions. Page Up, Page Down and the wheel scroll. Ctrl+End follows the latest message.
 - Drag to copy, then click the quote action to insert the selection. Ctrl+Y switches terminal selection. Use the copy icon below a reply or `/copy` for the latest reply. Code blocks over 14 lines fold. Open the viewer to scroll or copy a complete block.

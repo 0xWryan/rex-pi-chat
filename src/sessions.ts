@@ -1,17 +1,17 @@
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {tr} from './locale.js';
-import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import {constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {dirname, join, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 
 import type {Data} from './rpc.js';
 import {agentDir} from './settings.js';
 import {contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type PiMessage = Data<'get_messages'>['messages'][number];
-export type Session = {id: string; path: string; title: string; customName?: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; preview?: string};
+export type Session = {id: string; path: string; title: string; customName?: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; firstPrompt?: string; preview?: string};
 export type ForkOrigin = {parent: string; at?: number};
 
 export async function readSessionOrigin(file?: string): Promise<ForkOrigin | undefined> {
@@ -219,52 +219,110 @@ const FAST_ID = /"id"\s*:\s*"([^"\\]+)"/;
 const FAST_PARENT = /"parentId"\s*:\s*(null|"([^"\\]+)")/;
 const FAST_ROLE = /^"message"\s*:\s*\{\s*"role"\s*:\s*"(assistant|toolResult)"/;
 
-function parseMetaLine(line: string, isLast: boolean): Record<string, unknown> | undefined {
-  // Skip full JSON.parse on large completed assistant/toolResult lines when listing session metadata.
-  if (!isLast && line.length > 512 && line.endsWith('}')) {
-    const msgIdx = line.indexOf('"message"');
-    if (msgIdx > 0) {
-      const head = line.slice(0, msgIdx);
-      if (!head.includes('}') && /"type"\s*:\s*"message"/.test(head)) {
-        const roleMatch = FAST_ROLE.exec(line.slice(msgIdx, msgIdx + 96));
-        if (roleMatch) {
-          const idMatch = FAST_ID.exec(head);
-          const parentMatch = FAST_PARENT.exec(head);
-          if (idMatch && (parentMatch || !line.includes('"parentId"'))) {
-            const record: Record<string, unknown> = {
-              type: 'message', id: idMatch[1],
-              ...(parentMatch ? {parentId: parentMatch[1] === 'null' ? null : parentMatch[2]} : {}),
-              message: {role: roleMatch[1]},
-            };
-            return record;
-          }
-        }
-      }
-    }
-  }
-  try {
-    const record: unknown = JSON.parse(line);
-    if (record && typeof record === 'object' && !Array.isArray(record)) {
-      return record as Record<string, unknown>;
-    }
-  } catch {
-    // The last entry can be incomplete while Pi is appending to it.
-  }
-  return undefined;
+type MetaEntry = {
+  type: string;
+  id?: string;
+  parentId?: string | null;
+  role?: string;
+  prompt?: string;
+  name?: string;
+  cwd?: string;
+  parentSession?: string;
+};
+
+// Pi puts the entry IDs and role before the payload. When that layout is
+// present a long answer/tool result needs no JSON string or object allocation.
+function messageHeader(head: string): MetaEntry | undefined {
+  const pos = head.search(/"message"\s*:\s*\{/);
+  if (pos < 0) return;
+  const prefix = head.slice(0, pos);
+  if (prefix.includes('}') || !/"type"\s*:\s*"message"/.test(prefix)) return;
+  const role = FAST_ROLE.exec(head.slice(pos))?.[1];
+  const id = FAST_ID.exec(prefix)?.[1];
+  const parent = FAST_PARENT.exec(prefix);
+  if (role && id && parent) return {type: 'message', id, parentId: parent[2] ?? null, role};
 }
 
-function records(source: string): Array<Record<string, unknown>> {
-  const entries: Array<Record<string, unknown>> = [];
-  const rawLines = source.split('\n');
-  let lastNonEmpty = rawLines.length - 1;
-  while (lastNonEmpty >= 0 && !rawLines[lastNonEmpty]!.trim()) lastNonEmpty--;
-  for (let i = 0; i <= lastNonEmpty; i++) {
-    const line = rawLines[i]!.trim();
-    if (!line) continue;
-    const record = parseMetaLine(line, i === lastNonEmpty);
-    if (record) entries.push(record);
+function parseMetaLine(line: string): MetaEntry | undefined {
+  try {
+    const entry = JSON.parse(line);
+    if (!entry || typeof entry.type !== 'string') return;
+    const {type, id, parentId} = entry;
+    if (type === 'session') return {type, id, cwd: entry.cwd, parentSession: entry.parentSession};
+    if (type === 'session_info') return {type, id, parentId, name: entry.name};
+    if (type !== 'message') return {type, id, parentId};
+    const role = entry.message?.role;
+    const prompt =
+      role === 'user' && 'content' in entry.message ? userText(entry.message.content) : undefined;
+    return {type, id, parentId, role, prompt};
+  } catch {
+    return;
+  } // Pi may still be writing the last entry.
+}
+
+const CHUNK = 64 * 1024;
+const SEAM = 256;
+type SessionHandle = Awaited<ReturnType<typeof open>>;
+
+async function readMetadata(handle: SessionHandle, start: number, size: number, previousTail?: Buffer) {
+  const entries: MetaEntry[] = [];
+  const buf = Buffer.allocUnsafe(Math.min(CHUNK, size - start));
+  let parts: Buffer[] = [];
+  let fast: MetaEntry | undefined;
+  let incomplete = false;
+  let last = 0;
+  let tail: Buffer = previousTail ?? Buffer.alloc(0);
+  const consume = (part: Buffer, complete: boolean) => {
+    for (let i = part.length - 1; i >= 0; i--) {
+      if (part[i]! > 32) {
+        last = part[i]!;
+        break;
+      }
+    }
+    if (!fast && part.length >= 512 && (!parts.length || (parts.length === 1 && parts[0]!.length < 512))) {
+      const head = (parts[0]?.toString('utf8') ?? '') + part.toString('utf8', 0, 512);
+      fast = messageHeader(head);
+    }
+    if (!complete) {
+      if (!fast) parts.push(Buffer.from(part));
+      return;
+    }
+    if (fast) {
+      if (last === 0x7d) /* closing brace */ entries.push(fast);
+      else incomplete = true;
+    } else if (part.length || parts.length) {
+      const entry = parseMetaLine((parts.length ? Buffer.concat([...parts, part]) : part).toString('utf8'));
+      if (entry) entries.push(entry);
+      else if (last) incomplete = true;
+    }
+    fast = undefined;
+    parts = [];
+    last = 0;
+  };
+  for (let pos = start; pos < size; ) {
+    const {bytesRead} = await handle.read(buf, 0, Math.min(buf.length, size - pos), pos);
+    if (!bytesRead) throw new Error('Session truncated during read');
+    pos += bytesRead;
+    const chunk = buf.subarray(0, bytesRead);
+    if (size >= CHUNK && size - pos < SEAM) {
+      tail =
+        chunk.length >= SEAM
+          ? Buffer.from(chunk.subarray(-SEAM))
+          : Buffer.concat([tail.subarray(chunk.length - SEAM), chunk]);
+    }
+    let from = 0;
+    while (from < bytesRead) {
+      const lf = chunk.indexOf(10, from);
+      if (lf === -1) {
+        consume(chunk.subarray(from), pos === size);
+        break;
+      }
+      const end = lf > from && chunk[lf - 1] === 13 ? lf - 1 : lf;
+      consume(chunk.subarray(from, end), true);
+      from = lf + 1;
+    }
   }
-  return entries;
+  return {entries, tail, incomplete};
 }
 
 function sliceChars(value: string, maxUnits: number): string {
@@ -273,11 +331,12 @@ function sliceChars(value: string, maxUnits: number): string {
   return value.slice(0, code >= 0xd800 && code <= 0xdbff ? maxUnits - 1 : maxUnits);
 }
 
-function activeRawEntries(entries: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+function activeRawEntries(entries: MetaEntry[]): MetaEntry[] {
   if (!entries.length || !entries.every(entry => typeof entry.id === 'string')) return entries;
-  const byId = new Map<string, Record<string, unknown>>();
+  if (entries.every((entry, i) => i === 0 || entry.parentId === entries[i - 1]!.id)) return entries;
+  const byId = new Map<string, MetaEntry>();
   for (const entry of entries) byId.set(entry.id as string, entry);
-  const active: Array<Record<string, unknown>> = [];
+  const active: MetaEntry[] = [];
   let id: unknown = entries[entries.length - 1]!.id;
   while (typeof id === 'string' && id) {
     const entry = byId.get(id);
@@ -409,6 +468,11 @@ type CachedMeta = {
   size: number;
   ino: number;
   valid: boolean;
+  firstPrompt?: string;
+  firstTitle?: string;
+  leaf?: string;
+  incomplete?: boolean;
+  tail?: Buffer;
   id?: string;
   cwd?: string;
   canonicalCwd?: string;
@@ -419,15 +483,98 @@ type CachedMeta = {
   messages?: number;
 };
 
-const sessionMetaCache = new Map<string, CachedMeta>();
-const MAX_CACHE_SIZE = 512;
+// One compact snapshot per directory. Evict whole inactive projects, never
+// the first files in the directory currently being scanned.
+const pendingMetadata = new Map<string, Promise<CachedMeta>>();
+const directories = new Map<string, Map<string, CachedMeta>>();
+function directoryCache(directory: string) {
+  const cache = directories.get(directory) ?? new Map<string, CachedMeta>();
+  directories.delete(directory);
+  directories.set(directory, cache);
+  if (directories.size > 4) directories.delete(directories.keys().next().value!);
+  return cache;
+}
 
-function cacheSet(path: string, value: CachedMeta): void {
-  if (sessionMetaCache.size >= MAX_CACHE_SIZE && !sessionMetaCache.has(path)) {
-    const oldest = sessionMetaCache.keys().next().value;
-    if (oldest !== undefined) sessionMetaCache.delete(oldest);
+async function loadMetadata(
+  path: string,
+  project: string,
+  stamp: Pick<CachedMeta, 'mtimeMs' | 'ctimeMs' | 'size' | 'ino'>,
+  previous?: CachedMeta,
+): Promise<CachedMeta> {
+  const handle = await open(path, 'r');
+  try {
+    // Only reuse a linear extension of the previous leaf. A new branch,
+    // truncation or different file needs a fresh ancestry walk.
+    let base: CachedMeta | undefined;
+    if (
+      previous?.valid &&
+      previous.leaf &&
+      previous.tail?.at(-1) === 10 &&
+      stamp.ino === previous.ino &&
+      stamp.size > previous.size &&
+      previous.size >= CHUNK
+    ) {
+      const seam = Buffer.alloc(previous.tail.length);
+      await handle.read(seam, 0, seam.length, previous.size - seam.length);
+      if (seam.equals(previous.tail)) base = previous;
+    }
+    let {entries, tail, incomplete} = await readMetadata(handle, base?.size ?? 0, stamp.size, base?.tail);
+    if (
+      base &&
+      !entries.every(
+        (e, i) => typeof e.id === 'string' && e.parentId === (i ? entries[i - 1]!.id : base?.leaf),
+      )
+    ) {
+      base = undefined;
+      ({entries, tail, incomplete} = await readMetadata(handle, 0, stamp.size));
+    }
+    if (!base) {
+      const header = entries.shift();
+      if (header?.type !== 'session' || typeof header.id !== 'string') return {...stamp, valid: false};
+      const cwd = typeof header.cwd === 'string' ? header.cwd : undefined;
+      const parent = typeof header.parentSession === 'string' ? header.parentSession.trim() : '';
+      base = {
+        ...stamp,
+        valid: true,
+        id: header.id,
+        cwd,
+        canonicalCwd: cwd && cwd !== project ? await canonical(cwd) : cwd,
+        parent: parent ? resolve(dirname(path), parent) : undefined,
+      };
+    }
+    // A name applies to the whole session, while the preview follows the active branch.
+    const named = entries.findLast((e) => e.type === 'session_info');
+    const customName = named
+      ? oneLine(typeof named.name === 'string' ? named.name : '') || undefined
+      : base.customName;
+    let {firstPrompt = '', firstTitle = '', preview = '', messages = 0} = base;
+    for (const entry of activeRawEntries(entries)) {
+      if (entry.role === 'user' || entry.role === 'assistant') messages++;
+      if (entry.prompt) {
+        const summary = oneLine(sliceChars(entry.prompt.trimStart(), 120));
+        if (!firstPrompt && summary) {
+          firstPrompt = summary;
+          firstTitle = promptTitle(entry.prompt);
+        }
+        preview = summary === firstPrompt ? '' : summary;
+      }
+    }
+    return {
+      ...base,
+      ...stamp,
+      firstPrompt,
+      firstTitle,
+      customName,
+      preview,
+      messages,
+      title: customName || firstTitle || tr('新会话', 'New session'),
+      incomplete: base.incomplete || incomplete || entries.some(e => typeof e.id !== 'string' || !e.id),
+      leaf: entries.at(-1)?.id ?? base.leaf,
+      tail: stamp.size >= CHUNK ? tail : undefined,
+    };
+  } finally {
+    await handle.close();
   }
-  sessionMetaCache.set(path, value);
 }
 
 async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -459,58 +606,27 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
     throw error;
   });
   const candidates = files.filter(item => (item.isFile() || item.isSymbolicLink()) && item.name.endsWith('.jsonl'));
+  const cache = directoryCache(directory);
+  const present = new Set(candidates.map(item=>item.name));
+  for (const key of cache.keys()) if (!present.has(key)) cache.delete(key);
   const parsed = await mapLimit(candidates, 8, async (item): Promise<Session | undefined> => {
     const path = join(directory, item.name);
     const info = await stat(path).catch(() => undefined);
     if (!info || !info.isFile()) return undefined;
-    let meta = sessionMetaCache.get(path);
-    if (!meta || meta.mtimeMs !== info.mtimeMs || meta.ctimeMs !== info.ctimeMs || meta.size !== info.size || meta.ino !== info.ino) {
-      const source = await readFile(path, 'utf8').catch(() => undefined);
-      if (!source) return undefined;
-      const [header, ...rawEntries] = records(source);
-      if (header?.type !== 'session' || typeof header.id !== 'string') {
-        cacheSet(path, {mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, size: info.size, ino: info.ino, valid: false});
-        return undefined;
+    let meta = cache.get(item.name);
+    const {mtimeMs,ctimeMs,size,ino} = info;
+    if (!meta || meta.mtimeMs !== mtimeMs || meta.ctimeMs !== ctimeMs || meta.size !== size || meta.ino !== ino) {
+      const previous = meta;
+      const key = JSON.stringify([path, mtimeMs, ctimeMs, size, ino]);
+      let pending = pendingMetadata.get(key);
+      if (!pending) {
+        pending = loadMetadata(path, project, {mtimeMs, ctimeMs, size, ino}, previous)
+          .finally(() => pendingMetadata.delete(key));
+        pendingMetadata.set(key, pending);
       }
-      const headerCwd = typeof header.cwd === 'string' ? header.cwd : undefined;
-      const canonicalCwd = headerCwd ? await canonical(headerCwd) : undefined;
-      const entries = activeRawEntries(rawEntries);
-      // Pi names the whole session. Only messages and previews follow the active branch.
-      const name = rawEntries.findLast(entry => entry.type === 'session_info')?.name;
-      const title = typeof name === 'string' ? oneLine(name) : '';
-      let first = '';
-      let preview = '';
-      let messages = 0;
-      for (const entry of entries) {
-        if (entry.type === 'message') {
-          const message = entry.message;
-          if (message && typeof message === 'object' && 'role' in message) {
-            if (message.role === 'user' || message.role === 'assistant') messages++;
-            if (!preview && message.role === 'user' && 'content' in message) {
-              const line = promptTitle(userText(message.content));
-              if (!first) first = line;
-              else if (line !== first) preview = sliceChars(line, 100);
-            }
-          }
-        }
-      }
-      const parentRaw = typeof header.parentSession === 'string' ? header.parentSession.trim() : '';
-      meta = {
-        mtimeMs: info.mtimeMs,
-        ctimeMs: info.ctimeMs,
-        size: info.size,
-        ino: info.ino,
-        valid: true,
-        id: header.id,
-        cwd: headerCwd,
-        canonicalCwd,
-        title: title || first || tr('新会话', 'New session'),
-        customName: title || undefined,
-        preview,
-        parent: parentRaw ? resolve(directory, parentRaw) : undefined,
-        messages,
-      };
-      cacheSet(path, meta);
+      meta = await pending.catch(() => undefined);
+      if (!meta) return undefined;
+      if (cache.get(item.name) === previous) cache.set(item.name, meta);
     }
     if (!meta.valid || !meta.id) return undefined;
     if (meta.cwd && meta.cwd !== project && meta.canonicalCwd !== project) return undefined;
@@ -520,6 +636,7 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
       path,
       title: meta.title || tr('新会话', 'New session'),
       ...(meta.customName ? {customName: meta.customName} : {}),
+      firstPrompt: meta.firstPrompt,
       preview: meta.preview || '',
       parent: meta.parent,
       pinned: pins.size > 0 && pins.has(hash),
@@ -531,4 +648,27 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
   });
   const sessions = parsed.filter((item): item is Session => item !== undefined);
   return sessions.sort((a, b) => b.modified - a.modified || b.path.localeCompare(a.path));
+}
+
+// Use Pi's append-only session_info format for an inactive history entry.
+// Refuse changed files instead of attaching a rename to a stale branch.
+export async function renameStoredSession(session: Session, value: string) {
+  const name = oneLine(value);
+  const path = resolve(session.path);
+  const meta = directories.get(dirname(path))?.get(basename(path));
+  const changed = () => new Error(tr('会话已变化，请刷新后重试', 'Session changed. Refresh and retry.'));
+  if (!name || !meta?.valid || meta.incomplete || meta.id !== session.id || !meta.size || meta.mtimeMs !== session.modified) throw changed();
+  const handle = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+  try {
+    const last = Buffer.alloc(1);
+    await handle.read(last, 0, 1, meta.size - 1);
+    const info = await handle.stat();
+    if (!info.isFile() || last[0] !== 10 || info.ino !== meta.ino || info.size !== meta.size ||
+        info.ctimeMs !== meta.ctimeMs || info.mtimeMs !== meta.mtimeMs) throw changed();
+    const entry = {type: 'session_info', id: randomUUID(), parentId: meta.leaf ?? null,
+      timestamp: new Date().toISOString(), name};
+    await handle.appendFile(JSON.stringify(entry) + '\n');
+  } finally {
+    await handle.close();
+  }
 }

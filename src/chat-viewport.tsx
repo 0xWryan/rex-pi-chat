@@ -10,7 +10,6 @@ import {Welcome, WorkspaceLabel, type Choice} from './panels.js';
 import {HitBox, type Point} from './pointer.js';
 import {hasTarget} from './references.js';
 import {lineSelection, type Range} from './selection.js';
-import type {Session} from './sessions.js';
 import type {UiSettings} from './settings.js';
 import {ActivityLine} from './spinner.js';
 import {cellWindow, cleanText, oneLine, widthOf} from './text.js';
@@ -96,13 +95,17 @@ export function stickyPromptFor(
   if (userAnchor < 0) return undefined;
   const userItem = items[userAnchor];
   if (!userItem || userItem.kind !== 'user') return undefined;
-  const userStart = content.findIndex(r => r.anchor === userAnchor && r.bubble);
-  if (userStart < 0) return undefined;
-  let userEnd = userStart;
-  while (userEnd + 1 < content.length && content[userEnd + 1]?.anchor === userAnchor && content[userEnd + 1]?.bubble) {
-    userEnd++;
+  // Most frames are near the tail. Only walk back through the current turn.
+  let userStart = top - 1;
+  while (userStart >= 0) {
+    const row = content[userStart]!;
+    if (row.anchor === userAnchor && row.bubble) break;
+    userStart--;
   }
-  if (userEnd >= top) return undefined;
+  if (userStart < 0) return undefined;
+  while (userStart > 0 && content[userStart - 1]?.anchor === userAnchor && content[userStart - 1]?.bubble) {
+    userStart--;
+  }
   const text = oneLine(userItem.text);
   return text ? {text, rowIndex: userStart, anchor: userAnchor} : undefined;
 }
@@ -110,7 +113,7 @@ export function stickyPromptFor(
 export const ChatViewport = memo(function ChatViewport({
   width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
   focusedTool, ready, theme, showWelcome, setupHint, listenStatus, hasModal, overlayRect,
-  onAction, onJumpRow, onModel, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree,
+  onAction, onJumpRow, onModel, onResume, project,
 }: {
   width: number; chatY: number; chatRows: number; laneLeft: number;
   content: ChatRow[]; top: number; items: Item[];
@@ -128,18 +131,11 @@ export const ChatViewport = memo(function ChatViewport({
   onJumpRow?: (rowIndex: number) => void;
   onModel: () => void;
   project: string;
-  recent: Session[];
-  onSelect: (session: Session) => void;
-  onWorktree?: () => void;
   onResume: () => void;
-  onCollab: () => void;
-  onTools: () => void;
-  onChangelog: () => void;
-  onQuit: () => void;
 }) {
   if (showWelcome) {
-    return <Welcome project={project} recent={recent} onSelect={onSelect} onWorktree={onWorktree} width={width} height={visibleRows}
-      setupHint={setupHint} listenStatus={listenStatus} theme={theme} onResume={onResume} onCollab={onCollab} onTools={onTools} onChangelog={onChangelog} onQuit={onQuit}/>;
+    return <Welcome project={project} width={width} height={visibleRows}
+      setupHint={setupHint} listenStatus={listenStatus} theme={theme} onResume={onResume}/>;
   }
   const sticky = !hasModal && !selectionSpan ? stickyPromptFor(content, items, top, visibleRows) : undefined;
   const rows: ReactNode[] = [];
@@ -221,12 +217,7 @@ export const ChatViewport = memo(function ChatViewport({
     return prev.project === next.project
       && prev.setupHint === next.setupHint
       && prev.listenStatus === next.listenStatus
-      && prev.recent === next.recent
-      && prev.onSelect === next.onSelect
-      && prev.onWorktree === next.onWorktree
-      && prev.onResume === next.onResume && prev.onTools === next.onTools && prev.onCollab === next.onCollab
-      && prev.onChangelog === next.onChangelog
-      && prev.onQuit === next.onQuit;
+      && prev.onResume === next.onResume;
   }
   if (prev.content === next.content && (!next.check || prev.items === next.items)) return true;
   for (let slot = 0; slot < next.chatRows; slot++) {
@@ -322,15 +313,15 @@ export const StatusBar = memo(function StatusBar({
 });
 
 export const FooterBar = memo(function FooterBar({
-  width, sidebarOpen, cwd, branch, git, ctxGauge, hasWorkspace, mode, cost,
-  onToggleSidebar, onBranch, onProject, onContext, onActions, onPeerSettings,
+  width, cwd, branch, git, ctxGauge, hasWorkspace, mode, cost,
+  onSessions, onBranch, onProject, onContext, onActions, onPeerSettings,
 }: {
-  width: number; sidebarOpen: boolean; cwd: string; mode: UiSettings['statusLine']; cost?: number;
+  width: number; cwd: string; mode: UiSettings['statusLine']; cost?: number;
   branch?: Snapshot['branch']; git?: Snapshot['git'];
   ctxGauge?: ReturnType<typeof contextGauge>;
   hasWorkspace: boolean;
   theme: typeof color;
-  onToggleSidebar: () => void;
+  onSessions: () => void;
   onBranch: () => void;
   onProject: () => void;
   onContext: () => void;
@@ -348,12 +339,11 @@ export const FooterBar = memo(function FooterBar({
     return () => { current = false; };
   }, [cwd, git, mode]);
   const {usage, extra, badge, workspaceWidth} = footerMetrics(width, ctxGauge, mode, git, cost, git?.dirty && stats?.cwd === cwd ? stats.value : undefined, Boolean(onPeerSettings));
-  const sidebarIcon = sidebarOpen ? '«' : '»';
   return <Row width={width}>
     <Between
       left={<Box>
-        <Action label={sidebarIcon + '  '} padding={0} ariaLabel={sidebarOpen ? tr('收起会话', 'Hide sessions') : tr('打开会话', 'Sessions')}
-          onPress={onToggleSidebar} tone={color.secondary}/>
+        <Action label="◷   " padding={0} ariaLabel={tr('会话中心', 'Session hub')}
+          onPress={onSessions} tone={color.muted}/>
         <WorkspaceLabel width={workspaceWidth} cwd={mode === 'default' ? cwd : basename(cwd) || '/'}
           branch={branch} git={git} onBranch={onBranch} onProject={hasWorkspace ? onProject : undefined}/>
       </Box>}
@@ -362,7 +352,7 @@ export const FooterBar = memo(function FooterBar({
         {extra && <Text color={color.muted}>{extra}</Text>}
         {usage && ctxGauge && <Action label={usage} ariaLabel={'Context window · ' + ctxGauge.label + ' used'} padding={0}
           tone={ctxGauge.tone} onPress={onContext}/>}
-        <Action label="  ···" padding={0} ariaLabel={tr('会话操作与快捷键', 'Actions and shortcuts')} onPress={onActions} tone={color.muted}/>
+        <Action label="   ☰" padding={0} ariaLabel={tr('会话操作与快捷键', 'Actions and shortcuts')} onPress={onActions} tone={color.muted}/>
       </Box>}/>
   </Row>;
 });

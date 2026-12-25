@@ -1,4 +1,5 @@
 import {tr} from './locale.js';
+import {sessionTabs} from './workbench.js';
 import {Box, Text} from 'ink';
 import {homedir} from 'node:os';
 import {sep} from 'node:path';
@@ -10,9 +11,9 @@ import {editorView, type Draft} from './editor.js';
 import type {GitHead, GitStatus} from './git.js';
 import type {ContextSegment, TodoSummary} from './inspector.js';
 import {HitBox, LAYER, type Point} from './pointer.js';
-import {sessionGroup, type Session} from './sessions.js';
+import type {Session} from './sessions.js';
 import {modalLineHighlight, type ModalDragRect, type Range} from './selection.js';
-import {cellWindow, clip, oneLine, relativeTime, widthOf, wrap} from './text.js';
+import {cellWindow, clip, oneLine, widthOf, wrap} from './text.js';
 import {Action, Between, color, Cut, PromptText, Row, type ContextGauge, type Layout} from './views.js';
 import {rexContext} from './workspace.js';
 import {createDiffClassifier} from './turn-changes.js';
@@ -22,9 +23,8 @@ const IS_REX = Boolean(rexContext());
 // Four logical pixels across, with half blocks to compensate for tall terminal cells.
 const PI_MARK = ['█████████', '███▀▀▀███', '███   ███', '██████   ███', '███▀▀▀   ███', '███      ███'];
 
-export const Welcome = memo(function Welcome({width, height, onResume, onCollab, onTools, onChangelog, onQuit, project, recent, onSelect, onWorktree, setupHint, listenStatus}: {
-  width: number; height: number; onResume: () => void; onCollab?: () => void; onTools?: () => void; onChangelog: () => void; onQuit: () => void;
-  project?: string; recent?: Session[]; onSelect?: (session: Session) => void; onWorktree?: () => void;
+export const Welcome = memo(function Welcome({width, height, onResume, project, setupHint, listenStatus}: {
+  width: number; height: number; onResume: () => void; project?: string;
   setupHint?: boolean; listenStatus?: 'online' | 'auto' | 'disabled' | 'failed';
   theme?: typeof color;
 }) {
@@ -35,54 +35,31 @@ export const Welcome = memo(function Welcome({width, height, onResume, onCollab,
     hints.push(width >= 56 ? tr('首次登录？退出后运行 pi-chat pi，再输入 /login', 'Sign in with pi-chat pi, then enter /login') : 'pi-chat pi → /login');
   }
   if (listenStatus === 'failed') hints.push(tr('窗口监听失败 · /peer 查看提示', 'Listener failed · /peer'));
-  if (listenStatus === 'disabled') hints.push(tr('已关闭本窗口监听', 'Incoming tasks off'));
-  if (listenStatus === 'online' && width >= 56) hints.push(tr('接收任务前确认 · --no-listen 关闭监听', 'Ask before running tasks · --no-listen to disable'));
   if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
   const visibleHints = width >= 24 && height >= 12 ? hints.slice(0, height - 11) : [];
-  const showLinks = width >= 52 && height >= 18 + visibleHints.length && onCollab && onTools;
-  const history = width >= 48 && height >= 16 && onSelect ? recent?.slice(0, Math.min(3, height - (showLinks ? 15 : 13) - visibleHints.length)) : undefined;
   const frame = height >= 8;
   const logo = height >= 10 && width >= 52;
-  const gap = height >= 9;
-  const actions: [string, string, () => void][] = [
-    [tr('恢复会话', 'Resume session'), 'Ctrl+R', onResume],
-    [tr('更新日志', 'Release notes'), '', onChangelog],
-    [tr('退出', 'Quit'), 'Ctrl+Q', onQuit],
-  ];
-  if (showLinks) actions.splice(1,0,
-    [tr('协作中心','Agent hub'),'/collab',onCollab],
-    [tr('工具记录','Tool log'),'/tools',onTools]);
-  if (onWorktree && height >= 10) actions.splice(1, 0, [tr('新建工作树', 'New worktree'), '', onWorktree]);
   return <Box width={width} height={height} flexDirection="column" justifyContent="center" alignItems="center">
     {height >= 4 && <Box width={Math.min(68, width)} alignItems="center"
       borderStyle={frame ? 'round' : undefined} borderColor={color.border}
       paddingY={frame ? 1 : 0} paddingX={logo ? 4 : 2}>
       {logo && <Box marginRight={5}><Text color={color.secondary}>{PI_MARK.join('\n')}</Text></Box>}
       <Box flexDirection="column" flexGrow={1}>
-        <Box marginBottom={gap && !(logo && project) ? 1 : 0}>
+        <Box>
           <Text color={color.text} bold>Pi Chat</Text>
           <Text color={color.muted}>{'  ' + (width >= 68 ? buildLabel : 'v' + pkg.version)}</Text>
         </Box>
-        {logo && project && <Cut text={project} width={card - 27} tone={color.muted}/>}
-        {actions.map(([label, shortcut, onPress]) =>
-          <HitBox key={label} height={1} onPress={onPress} aria-role="button" aria-label={label}>
-            <Between left={<Text color={color.brand}>{label}</Text>}
-              right={<Text color={color.muted}>{shortcut}</Text>}/>
-          </HitBox>)}
+        {project && <Cut text={project} width={card - (logo ? 27 : frame ? 6 : 4)} tone={color.muted}/>}
+        <Box marginTop={height >= 9 ? 1 : 0}>
+          <HitBox height={1} onPress={onResume} aria-role="button" aria-label={tr('恢复会话', 'Resume session')}>
+            <Text color={color.brand}>{tr('恢复会话', 'Resume session')}</Text>
+            <Text color={color.muted}>{'  Ctrl+R'}</Text>
+          </HitBox>
+        </Box>
       </Box>
     </Box>}
     {!!visibleHints.length && <Box flexDirection="column" width={card} alignItems="center" marginTop={1}>
       {visibleHints.map(hint => <Cut key={hint} text={hint} width={Math.min(card, widthOf(hint))} tone={color.muted}/>)}
-    </Box>}
-    {!!history?.length && <Box flexDirection="column" width={card} paddingX={2} marginTop={1}>
-      <Text color={color.muted}>{tr('最近会话', 'Recent sessions')}</Text>
-      {history.map(session => {
-        const time = relativeTime(session.modified);
-        return <HitBox key={session.id} height={1} onPress={() => onSelect?.(session)} aria-role="button" aria-label={session.title}>
-          <Between left={<Cut text={oneLine(session.title)} width={card - 6 - widthOf(time)}/>}
-            right={<Text color={color.muted}>{time}</Text>}/>
-        </HitBox>;
-      })}
     </Box>}
   </Box>;
 });
@@ -112,6 +89,7 @@ export const CHANGELOG = [
 
 export type Choice = {
   session?: Session;
+  snippet?: string;
   toolItem?: import('./transcript.js').ToolItem;
   diffFile?: import('./git.js').GitDiffFile;
   openFile?: () => void;
@@ -120,6 +98,8 @@ export type Choice = {
   active?: boolean; keepOpen?: boolean; preview?: string[]; action?: () => void;
 };
 export type ChoicePanel = {
+  sessionHub?: boolean;
+  sessionTab?: number;
   title?: string;
   groupLabel?: string;
   description?: string;
@@ -323,79 +303,6 @@ export const Composer = memo(function Composer({
   </Box>;
 });
 
-export type SidebarLine = {group?: string; session?: Session; suffix?: string};
-
-export function sidebarLines(sessions: Session[], activeId?: string, now = new Date()): SidebarLine[] {
-  const visible = sessions.filter(s => !s.archived)
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
-  const counts = new Map<string, number>();
-  for (const s of visible) counts.set(s.title, (counts.get(s.title) ?? 0) + 1);
-  let previous = '';
-  const lines: SidebarLine[] = [];
-  for (const session of visible) {
-    const group = session.pinned ? tr('置顶', 'Pinned') : sessionGroup(session.modified, now);
-    if (group !== previous) {
-      if (previous) lines.push({});
-      lines.push({group});
-      previous = group;
-    }
-    const stamp = new Date(session.modified).toTimeString().slice(0, 5);
-    const suffix = counts.get(session.title)! > 1 && session.id !== activeId ? stamp : '';
-    lines.push({}, {session, suffix});
-  }
-  return lines;
-}
-
-export const Sidebar = memo(function Sidebar({
-  width, height, topPad, lines, activeId, offset, ready,
-  onNew, onSelect, onCollapse, onSearch, onActions, onArchive,
-}: {
-  width: number; height: number; topPad: number; lines: SidebarLine[];
-  activeId?: string; offset: number; ready: boolean; theme?: typeof color;
-  onNew: () => void; onSelect: (session: Session) => void; onCollapse: () => void;
-  onSearch: () => void; onActions: () => void; onArchive: () => void;
-}) {
-  const inner = width - 2;
-  const available = Math.max(1, height - topPad - 5);
-  const start = Math.max(0, Math.min(offset, lines.length - available));
-  const slice = lines.slice(start, start + available);
-  return <Box width={width} height={height} flexDirection="column" overflow="hidden">
-    {topPad > 0 && <Row width={width}/>}
-    <Row width={width} padding={1}>
-      <Between left={<Action label={tr('+ 新建会话', '+ New session')} tone={ready ? color.text : color.muted} onPress={onNew}/>}
-        right={<Action label="«" ariaLabel={tr('收起侧边栏', 'Hide sidebar')} tone={color.muted} onPress={onCollapse}/>}/>
-    </Row>
-    <Row width={width}/>
-    <Box flexDirection="column" flexGrow={1} overflow="hidden" paddingX={1}>
-      {slice.map(({session, group, suffix}, index) => {
-        if (!session) return <Row key={index} width={inner} padding={1}>
-          {group && <>
-            <Text bold color={color.text}>{group}</Text>
-            <Text color={color.border}>  {'─'.repeat(Math.max(0, inner - 4 - widthOf(group)))}</Text>
-          </>}
-        </Row>;
-        const active = session.id === activeId;
-        const bg = active ? color.selected : undefined;
-        const titleWidth = inner - 2 - (active ? 4 : 0) - (suffix ? widthOf(suffix) + 1 : 0);
-        return <Row key={session.id} width={inner} background={bg}>
-          <HitBox scope="main" width={inner - (active ? 4 : 0)} height={1} paddingX={1}
-            onPress={() => onSelect(session)} aria-role="button" aria-label={session.title} aria-state={{selected: active}}>
-            <Between left={<Cut text={session.title} width={titleWidth} tone={active ? color.text : color.secondary} bold={active}/>}
-              right={suffix && <Text color={color.muted}>{suffix}</Text>}/>
-          </HitBox>
-          {active && <Action label="···" padding={0} ariaLabel={tr('会话操作', 'Session actions')} tone={color.secondary} onPress={onActions}/>}
-        </Row>;
-      })}
-      {!slice.length && <Row width={inner} padding={1}><Text color={color.muted}>{tr('暂无会话', 'No sessions')}</Text></Row>}
-    </Box>
-    <Row width={width} padding={1}>
-      <Between left={<Action label={tr('搜索会话', 'Search sessions')} onPress={onSearch} tone={color.secondary}/>}
-        right={<Action label={tr('已归档', 'Archived')} onPress={onArchive} tone={color.muted}/>}/>
-    </Row>
-    <Row width={width}/>
-  </Box>;
-});
-
 export function slashBounds(layout: Layout, count: number) {
   const hint = Number(layout.formY >= 6);
   const height = Math.min(count, Math.max(1, Math.min(7, layout.formY - 3 - hint))) + 2 + hint;
@@ -453,7 +360,8 @@ function choiceWindow(options: Choice[], selected: number, available: number, li
   const maxSelect = Math.max(0, total - (scrollOnly ? count : 1));
   const active = Math.max(0, Math.min(selected, maxSelect));
   const first = scrollOnly ? active : Math.max(0, Math.min(active - Math.floor(count / 2), total - count));
-  if (!options[active]?.group || available < 2) return {first, count, maxSelect, headings: [], listHeight: Math.max(1, count)};
+  const excerpts = Boolean(options[active]?.session && !options[active]?.group && !scrollOnly);
+  if ((!excerpts && !options[active]?.group) || available < 2) return {first, count, maxSelect, headings: [], listHeight: Math.max(1, count)};
   if (scrollOnly) {
     const gap = available >= 12 ? 1 : 0;
     const fitFrom = (startIdx: number) => {
@@ -479,12 +387,13 @@ function choiceWindow(options: Choice[], selected: number, available: number, li
 
   let start = active;
   let end = active + 1;
-  let used = 2;
+  const rowCost = (i: number) => excerpts && options[i]?.snippet ? 2 : 1;
+  let used = excerpts ? rowCost(active) : 2;
   const gap = available >= 12 ? 1 : 0;
   const cost = (i: number) => options[i]?.group === options[i - 1]?.group ? 1 : 2 + gap;
   while (end - start < limit) {
-    const before = start > 0 ? cost(start) : Infinity;
-    const after = end < total ? cost(end) : Infinity;
+    const before = start > 0 ? (excerpts ? rowCost(start - 1) : cost(start)) : Infinity;
+    const after = end < total ? (excerpts ? rowCost(end) : cost(end)) : Infinity;
     if (used + Math.min(before, after) > available) break;
     if (used + after > available || (used + before <= available && active - start < end - active - 1)) {
       start--;
@@ -504,10 +413,10 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
   const planView = panel.variant === 'plan';
-  const splitMode = dashboard || diffView || planView;
-  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : planView ? 98 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
+  const splitMode = !panel.sessionHub && (dashboard || diffView || planView);
+  const targetWidth = panel.compact ? 36 : actions || panel.variant === 'context' ? 56 : diffView ? 104 : planView ? 98 : panel.sessionHub ? 72 : dashboard ? 92 : panel.variant === 'picker' ? 72 : 66;
   const width = panel.codeOffset !== undefined
-    ? Math.max(layout.lane, layout.columns - layout.mainLeft - 2)
+    ? Math.max(layout.lane, layout.columns - 2)
     : Math.min(layout.lane, targetWidth);
   const padX = width >= 36 ? 3 : 2;
   const bodyWidth = width - 2 - padX * 2;
@@ -520,10 +429,11 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const searchRows = panel.search ? 1 + topPad : 0;
   const descriptionRows = panel.variant === 'context' ? 1 : maxHeight >= 10 ? panel.descriptionRows ?? 2 : 2;
   const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, descriptionRows) : [];
+  const descriptionHeight = panel.sessionHub ? 1 : description.length;
   const stats = panel.metrics ?? [];
-  const descriptionGap = description.length > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
+  const descriptionGap = descriptionHeight > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
   const hasGroup = Boolean(panel.groupLabel && roomy);
-  const leadingBase = searchY + searchRows + description.length + descriptionGap + Number(hasGroup);
+  const leadingBase = searchY + searchRows + descriptionHeight + descriptionGap + Number(hasGroup);
   const footerRows = bottomPad + (hasFooter ? 2 : 0) + 1;
   const showMeter = maxHeight >= 9;
   const showBreakdown = Boolean(panel.breakdown?.length && showMeter && maxHeight >= 14);
@@ -536,13 +446,14 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const limit = panel.codeOffset !== undefined || actions ? available : diffView ? Math.min(16, available) : dashboard ? Math.min(12, available) : panel.variant === 'picker' ? 14 : 9;
   const window = choiceWindow(panel.options ?? [], selected, available, limit, scrollOnly);
   const splitActive = splitMode && bodyWidth >= 56 && (panel.options?.length ?? 0) > 0;
+  const listWidth = splitActive ? Math.floor(bodyWidth * (planView ? 0.34 : diffView ? 0.38 : 0.5)) : bodyWidth;
   const minSplitRows = diffView || planView ? 14 : 10;
   const dashboardRows = splitActive ? Math.min(available, Math.max(window.listHeight, minSplitRows)) : window.listHeight;
   const height = leading + (fieldRows || dashboardRows) + footerRows;
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   return {
-    width, padX, bodyWidth, height, x, y, leading, description, descriptionGap, fieldRows, dashboardRows, ...window,
+    splitActive, listWidth, width, padX, bodyWidth, height, x, y, leading, description, descriptionGap, fieldRows, dashboardRows, ...window,
     stats, statsHeading, showMeter, showBreakdown, searchY, hasGroup, hasFooter, topPad, bottomPad, scrollOnly, groupGap: available >= 12,
   };
 }
@@ -659,10 +570,9 @@ export function modalDragSurface(
   const safeSelected = Math.max(0, Math.min(selected, maxSelect));
   const options = panel.options?.slice(first, first + count) ?? [];
   const diffView = panel.variant === 'diff';
-  const planView = panel.variant === 'plan';
-  const splitDashboard = (panel.variant === 'dashboard' || diffView || planView) && bodyWidth >= 56 && options.length > 0;
+  const splitDashboard = metrics.splitActive;
   if (splitDashboard) {
-    const listWidth = Math.floor(bodyWidth * (planView ? 0.34 : diffView ? 0.38 : 0.5));
+    const {listWidth} = metrics;
     const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
     let listRowCount = options.length;
     for (let i = 0; i < options.length; i++) {
@@ -688,8 +598,23 @@ export function modalDragSurface(
   return undefined;
 }
 
+function matchExcerpt(text: string, query: string, width: number) {
+  const offset = text.toLowerCase().indexOf(query.trim().toLowerCase());
+  if (offset <= 0) return clip(text, width);
+  const before = widthOf(text.slice(0, offset));
+  const start = Math.max(0, before - Math.max(0, Math.floor((width - widthOf(query) - 2) / 2)));
+  return start ? '…' + cellWindow(text, start, width - 1) : clip(text, width);
+}
+
+function Matched({text, query}: {text: string; query?: string}) {
+  const needle = query?.trim().toLowerCase();
+  const offset = needle ? text.toLowerCase().indexOf(needle) : -1;
+  if (!needle || offset < 0) return <Text>{text}</Text>;
+  return <Text>{text.slice(0, offset)}<Text color={color.brand} bold>{text.slice(offset, offset + needle.length)}</Text>{text.slice(offset + needle.length)}</Text>;
+}
+
 export const DialogPanel = memo(function DialogPanel({
-  panel, selected, metrics, fieldView, searchView, modalSelection, onClose, onChoose, onNavigate, onSearch, onField,
+  panel, selected, metrics, fieldView, searchView, modalSelection, onSessionTab, onNew, onMore, onClose, onChoose, onNavigate, onSearch, onField,
 }: {
   panel: ChoicePanel;
   selected: number;
@@ -698,6 +623,9 @@ export const DialogPanel = memo(function DialogPanel({
   searchView?: ReturnType<typeof editorView>;
   modalSelection?: Range;
   theme?: typeof color;
+  onSessionTab?: (tab: number) => void;
+  onNew?: () => void;
+  onMore?: (session: Session) => void;
   onClose: () => void;
   onNavigate: (index: number) => void;
   onChoose: (index: number) => void;
@@ -715,23 +643,25 @@ export const DialogPanel = memo(function DialogPanel({
   const actions = panel.variant === 'actions';
   const diffView = panel.variant === 'diff';
   const planView = panel.variant === 'plan';
-  const splitDashboard = (panel.variant === 'dashboard' || diffView || planView) && bodyWidth >= 56 && options.length > 0;
-  const listWidth = splitDashboard ? Math.floor(bodyWidth * (planView ? 0.34 : diffView ? 0.38 : 0.5)) : bodyWidth;
+  const splitDashboard = metrics.splitActive;
+  const {listWidth} = metrics;
   const previewWidth = splitDashboard ? Math.max(12, bodyWidth - listWidth - 3) : 0;
   const totalOptions = panel.options?.length ?? 0;
-  const paged = count < totalOptions;
+  const paged = count < totalOptions && !panel.sessionHub;
+  const add = panel.sessionHub ? (width >= 40 ? tr('+ 新建', '+ New') : '[+]') : '';
+  const addWidth = add ? widthOf(add) + 2 : 0;
   const pageBadge = paged && width >= 44 ? `${first + 1}-${Math.min(totalOptions, first + count)}/${totalOptions}` : '';
-  const pageBadgeReserve = pageBadge ? widthOf(pageBadge) + 1 : 0;
-  const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve));
-  const rule = '─'.repeat(Math.max(0, width - widthOf(title) - (paged ? 17 : 11) - pageBadgeReserve));
+  const pageBadgeReserve = pageBadge ? widthOf(pageBadge) + 2 : 0;
+  const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve - addWidth));
+  const rule = '─'.repeat(Math.max(0, width - widthOf(title) - (paged ? 17 : 11) - pageBadgeReserve - addWidth));
   const hasDetailCol = !panel.readonly && !actions && !splitDashboard && options.some(o => Boolean(o.detail));
   const checkReserve = options.some(o => o.active) ? 3 : 0;
   const labelCol = hasDetailCol
     ? Math.min(Math.floor((listWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
     : Math.max(4, listWidth - checkReserve);
   const blank = <Row width={bodyWidth}/>;
-  const hints = panel.options?.[safeSelected]?.session && !panel.options[safeSelected]?.session?.archived && bodyWidth>=52
-    ? [['Ctrl+P',tr('置顶','Pin')],['Ctrl+D',tr('归档','Archive')],['Enter',tr('切换','Switch')]]
+  const hints = panel.sessionHub
+    ? [['↑↓',tr('选择','Move')],['Enter',panel.options?.[safeSelected]?.session?.archived ? tr('恢复','Restore') : tr('切换','Open')],['Tab',tr('分类','Tabs')]]
     : panel.codeOffset !== undefined ? [['←→',tr('横移', 'Pan')],['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
     : planView ? [['a',tr('批准', 'Approve')],['s',tr('修改', 'Edit')],['v',tr('全文', 'Full')],['c',tr('复制', 'Copy')],['Esc',tr('关闭', 'Close')]]
     : diffView && panel.options?.some(o => o.openFile) ? [['Enter',tr('查看', 'View')],['O',tr('打开文件', 'Open file')],['Esc',tr('关闭', 'Close')]]
@@ -739,7 +669,26 @@ export const DialogPanel = memo(function DialogPanel({
     : panel.readonly ? [['↑↓',tr('滚动', 'Scroll')],['Esc',tr('关闭', 'Close')]]
     : panel.field ? [['Enter',tr('确认', 'Confirm')],['Esc',tr('取消', 'Cancel')]]
     : [['↑↓',tr('移动', 'Move')],['Enter',tr('选择', 'Select')],['Esc',tr('关闭', 'Close')]];
-  const short = bodyWidth < 32;
+  const short = bodyWidth < (panel.sessionHub ? 38 : 32);
+  const tabEdge = (n: number) => Math.round(n * bodyWidth / sessionTabs.length);
+  const tabSize = Math.floor(bodyWidth / sessionTabs.length);
+  function sessionRow(option: Choice, index: number, hovered: boolean) {
+    const session = option.session!;
+    const prefix = (hovered ? '▸' : ' ') + (option.active ? '●' : ' ') + (session.pinned ? '★' : ' ') + ' ';
+    const time = option.detail || '';
+    const more = 5;
+    const title = clip(option.label, Math.max(1, listWidth - widthOf(prefix + time) - more - 1));
+    return <Box key={'session:' + session.id} width={listWidth} height={1} backgroundColor={hovered ? color.selected : undefined}>
+      <HitBox width={listWidth - (hovered ? more : 0)} height={1} scope="dialog" layer={LAYER.dialog}
+        onPress={() => onChoose(index)} aria-role="menuitem" aria-state={{selected: hovered}}>
+        <Between left={<Text color={hovered || option.active ? color.text : color.secondary} bold={hovered}>
+          <Text color={color.brand}>{prefix}</Text><Matched text={title} query={panel.search?.text}/>
+        </Text>} right={<Text color={color.muted}>{time}{!hovered ? '     ' : ''}</Text>}/>
+      </HitBox>
+      {hovered && <Action label="···" scope="dialog" layer={LAYER.dialog} tone={color.brand}
+        ariaLabel={tr('会话操作', 'Session actions')} onPress={() => onMore?.(session)}/>}
+    </Box>;
+  }
   const compactReview = short && diffView && panel.options?.some(o => o.openFile);
 
   return <HitBox scope="dialog" layer={LAYER.dialog} onPress={() => { /* Keep clicks within the panel. */ }} aria-role="menu"
@@ -748,13 +697,14 @@ export const DialogPanel = memo(function DialogPanel({
       <Text color={color.borderActive}>┌─ </Text>
       <Text color={color.text} bold>{title}</Text>
       <Text color={color.borderActive}> {rule}</Text>
-      {pageBadge && <Text color={color.muted}>{pageBadge} </Text>}
+      {pageBadge && <Text color={color.muted}> {pageBadge} </Text>}
       {paged && <>
         <Action label="↑" ariaLabel={tr('上一页', 'Previous')} scope="dialog" layer={LAYER.dialog} disabled={first === 0}
           onPress={() => onNavigate(Math.max(0, first - (metrics.scrollOnly ? count : 1)))}/>
         <Action label="↓" ariaLabel={tr('下一页', 'Next')} scope="dialog" layer={LAYER.dialog} disabled={first + count >= totalOptions}
           onPress={() => onNavigate(Math.min(maxSelect, first + count))}/>
       </>}
+      {add && <Action label={add} ariaLabel={tr('新建会话', 'New session')} scope="dialog" layer={LAYER.dialog} onPress={onNew} tone={color.brand}/>}
       <Action label="[×]" ariaLabel={tr('关闭', 'Close')} scope="dialog" layer={LAYER.dialog} onPress={onClose} tone={color.muted}/>
       <Text color={color.borderActive}>─┐</Text>
     </Row>
@@ -770,7 +720,21 @@ export const DialogPanel = memo(function DialogPanel({
         </HitBox>
         {topPad > 0 && blank}
       </>}
-      {description.map((text, index) => <Row width={bodyWidth} key={index}>
+      {panel.sessionHub ? <Row width={bodyWidth}>
+        {sessionTabs.map((label, i) => {
+          const active = i === (panel.sessionTab ?? 0);
+          const cells = tabEdge(i + 1) - tabEdge(i);
+          const brackets = active && widthOf(label) + 2 < tabSize;
+          const text = widthOf(label) < tabSize ? label : ['Rec.', 'Pins', 'Fork', 'Arch'][i]!;
+          return <HitBox key={label} width={cells} height={1} justifyContent="center"
+            scope="dialog" layer={LAYER.dialog} aria-role="button" aria-label={label} aria-state={{selected: active}}
+            onPress={() => onSessionTab?.(i)}>
+            <Text color={active ? color.brand : color.muted} bold={active} underline={active && !brackets}>
+              {brackets ? '[' + label + ']' : clip(text, cells)}
+            </Text>
+          </HitBox>;
+        })}
+      </Row> : description.map((text, index) => <Row width={bodyWidth} key={index}>
         <Cut text={text} width={bodyWidth} tone={color.muted}/>
       </Row>)}
       {metrics.descriptionGap > 0 && blank}
@@ -851,7 +815,15 @@ export const DialogPanel = memo(function DialogPanel({
             {index > 0 && metrics.groupGap && blank}
             <GroupRule label={headings[index]!} width={bodyWidth}/>
           </>}
-          <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
+          {option.session ? <>
+            {sessionRow(option, first + index, hovered)}
+            {option.snippet && metrics.listHeight > count && <HitBox scope="dialog" layer={LAYER.dialog}
+              width={bodyWidth} height={1} onPress={() => onChoose(first + index)} backgroundColor={rowBg}>
+              <Text color={color.muted}>    ↳ <Matched
+                text={matchExcerpt(option.snippet, panel.search?.text ?? '', bodyWidth - 6)}
+                query={panel.search?.text}/></Text>
+            </HitBox>}
+          </> : <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={bodyWidth} height={1} backgroundColor={rowBg}
             aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
@@ -871,7 +843,7 @@ export const DialogPanel = memo(function DialogPanel({
               {!hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
               {option.active && <Text color={color.text}>✓</Text>}
             </Box>}/>
-          </HitBox>
+          </HitBox>}
         </Box>;
       })}
       {!field && !options.length && <Row width={bodyWidth}>
@@ -880,7 +852,9 @@ export const DialogPanel = memo(function DialogPanel({
       {hasFooter && <>
         {blank}
         <Box width={bodyWidth} height={1} justifyContent="center" columnGap={short ? 1 : 3}>
-          {compactReview ? <Text color={color.secondary}>{tr('Enter 查看 · O 打开', 'Enter View · O Open')}</Text> : hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
+          {panel.sessionHub && short
+            ? <Cut width={bodyWidth} text="↑↓  Enter  Tab" tone={color.secondary}/>
+            : compactReview ? <Text color={color.secondary}>{tr('Enter 查看 · O 打开', 'Enter View · O Open')}</Text> : hints.map(([key, label]) => <Text key={key} color={color.secondary} bold>{key}
             {!short && <Text color={color.muted} bold={false}> {label}</Text>}
           </Text>)}
         </Box>

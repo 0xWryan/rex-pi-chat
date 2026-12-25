@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 import test from 'node:test';
+import {stickyPromptFor} from '../dist/chat-viewport.js';
 import {findMatches} from '../dist/selection.js';
 import {createChatLayout} from '../dist/views.js';
 
@@ -19,6 +20,15 @@ for (const size of full ? [1000, 10000] : [100]) {
     const matches = findMatches(rows, 92, 'Review request');
     const searched = performance.now();
     assert.equal(matches.length, size / 2);
+    const top = rows.findLastIndex(row => row.anchor === size - 1 && !row.bubble);
+    let reads = 0;
+    const counted = new Proxy(rows, {get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+      return target[key];
+    }});
+    assert.equal(stickyPromptFor(counted, history, top, 15)?.anchor, size - 2);
+    assert.ok(reads < 20, 'sticky prompt should only inspect the final turn');
+    t.diagnostic('sticky row reads: ' + reads);
     const samples = [];
     for (let i = 2; i <= 31; i++) {
       const before = performance.now();

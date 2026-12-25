@@ -34,6 +34,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             dict(type='message',id='m2',parentId='m1',timestamp=stamp,message=dict(role='assistant',content=[dict(type='text',text='Sample answer')],stopReason='stop',timestamp=2)),
         ]
         session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
+        other = pathlib.Path(project,'other.jsonl')
+        other.write_text(session.read_text().replace('test-rename','test-other').replace('Original prompt','Other prompt'))
         args.extend(['--session',str(session),'--no-listen'])
     if sys.argv[1]=='draft':
         env['SSH_TTY'] = '/dev/test'  # Capture OSC 52 without changing the host clipboard.
@@ -248,9 +250,41 @@ for line in sys.stdin:
             send(b'\x12')
             screen=expect('Session hub')
             assert b'Renamed-123' in screen,screen[-1600:]
+            if b'Other prompt' not in screen: expect('Other prompt')
+            send(b'Other')
+            expect('↳')
+            send(b'\x0f')
+            expect('Open and clone')
+            send(b'\r')
+            expect('Rename session')
+            send(b'\x15')
+            time.sleep(.12)
+            send(b'Other-456')
+            expect('Other-456')
+            send(b'\r')
+            expect('Session hub')
+            assert json.loads(other.read_text().splitlines()[-1])['name']=='Other-456',other.read_text()[-240:]
             assert any(e.get('type')=='session_info' and e.get('name')=='Renamed-123' for e in map(json.loads,session.read_text().splitlines()))
+            send(b'\x0f')
+            expect('Open and clone')
+            for _ in range(2):
+                send(b'\x1b[B')
+                time.sleep(.15)
+            send(b'\r')
+            expect('Choose fork point')
             send(b'\x1b')
             expect('Sample answer')
+            send(b'\x02')
+            expect('Session hub')
+            send(b'Original')
+            expect('↳')
+            send(b'\x0f')
+            expect('Open and clone')
+            for _ in range(3):
+                send(b'\x1b[B')
+                time.sleep(.15)
+            send(b'\r')
+            expect('Forked from')
             send(b'\x11')
             expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
@@ -263,10 +297,10 @@ for line in sys.stdin:
                 expect('Stay off')
             send(b'\x1b' if sys.argv[1]=='skip' else b'\r')
         if sys.argv[1]=='workbench':
-            expect('What’s new',20)
-            send(b'\r')
-            expect('pi-chat pi')
-            for key,label in [(b'\x1bOR','Session hub'),(b'\x1bOS','Collaboration'),(b'\x1b[15~','Tool log'),(b'\x1b[17~','Prompt history')]:
+            screen = expect('pi-chat pi',20)
+            assert 'What’s new'.encode() not in screen
+            assert not list(profile.glob('seen-*'))
+            for key,label in [(b'\x02','Session hub'),(b'\x1bOR','Session hub'),(b'\x1bOS','Collaboration'),(b'\x1b[15~','Tool log'),(b'\x1b[17~','Prompt history')]:
                 send(key)
                 expect(label)
                 if key==b'\x1bOR':

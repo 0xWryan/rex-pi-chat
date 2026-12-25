@@ -141,13 +141,3 @@ export function writeUiSettingsAsync(settings: UiSettings, filePath = uiSettings
   });
   return entry.done;
 }
-
-// One notice per release or feature milestone, even when several windows start together.
-export function claimUpdateNotice(version: string, existingProfile: boolean, directory = join(agentDir(), 'pi-chat')) {
-  if (!/^[\w.-]+$/.test(version)) return false;
-  try {
-    mkdirSync(directory, {recursive: true, mode: 0o700});
-    writeFileSync(join(directory, 'seen-' + version), '', {flag: 'wx', mode: 0o600});
-    return existingProfile;
-  } catch { return false; }
-}

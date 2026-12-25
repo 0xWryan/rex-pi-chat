@@ -7,8 +7,9 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {Chat} from '../dist/chat.js';
 import guard from '../dist/orchestrator-extension.js';
-import {gitDiffFiles,gitDiffIndex,diffPage} from '../dist/git.js';
-import {searchHistory,clearHistoryIndex} from '../dist/sessions.js';
+import {gitDiffIndex,diffPage} from '../dist/git.js';
+import {chatActivity} from '../dist/app-helpers.js';
+import {listSessions,searchHistory,clearHistoryIndex} from '../dist/sessions.js';
 import {matchPaths,projectFiles,referencePreview,searchPaths} from '../dist/references.js';
 import {recoverDraftFiles} from '../dist/attachments.js';
 import {Jobs} from '../dist/jobs.js';
@@ -22,6 +23,93 @@ async function workspace(t) {
   git(['init','-q']);
   return {cwd,git};
 }
+
+test('chat activity follows running tools and unresolved supervisor requests', () => {
+  const pending = {kind:'supervisor',runId:'one'};
+  const latest = {kind:'supervisor'};
+  const resolved = {...pending,resolved:true};
+  const waiting = {kind:'tool',status:'waiting'};
+  const activity = chatActivity([pending,waiting,latest,resolved]);
+  assert.equal(activity.pendingSupervisorByRun.get('one'),pending);
+  assert.equal(activity.latestUnresolvedSupervisor,latest);
+  assert.equal(activity.hasActiveTool,true);
+  assert.equal(activity.hasRunningTool,false);
+  assert.equal(activity.lastToolIndex,1);
+  assert.equal(chatActivity([{...waiting,status:'running'}]).hasRunningTool,true);
+  assert.equal(chatActivity([resolved]).pendingSupervisorByRun.size,0);
+  assert.equal(chatActivity([{kind:'thinking'}]).hasExpandableSteps,true);
+});
+
+test('session list caches over 512 files and reads only a linear append on large sessions', async t => {
+  const {cwd} = await workspace(t);
+  const line = entry => JSON.stringify(entry)+'\n';
+  const file = join(cwd,'big.jsonl');
+  const list = () => listSessions(cwd,file);
+  for (let i=0;i<520;i++) await writeFile(join(cwd,i+'.jsonl'),line({type:'session',id:String(i)}));
+  const header = line({type:'session',id:'big'});
+  const prompt = line({type:'message',id:'u',parentId:null,message:{role:'user',content:'First question'}});
+  const answer = line({type:'message',id:'a',parentId:'u',message:{role:'assistant',content:'x'.repeat(200000)}});
+  await writeFile(file,header+prompt+answer);
+  assert.equal((await list()).length,521);
+  const fs = (await import('node:fs/promises')).default;
+  const {syncBuiltinESMExports} = await import('node:module');
+  const {open,readFile} = fs;
+  let bytes = 0;
+  const paths = [];
+  try {
+    fs.readFile = (path,...args) => { paths.push(path); return readFile(path,...args); };
+    fs.open = async (path,...args) => {
+      paths.push(path);
+      const handle = await open(path,...args);
+      const read = handle.read.bind(handle);
+      handle.read = async (...params) => {
+        const result = await read(...params);
+        bytes += result.bytesRead;
+        return result;
+      };
+      return handle;
+    };
+    syncBuiltinESMExports();
+    assert.equal((await list()).length,521);
+    assert.deepEqual(paths,[]);
+    await appendFile(file,line({type:'session_info',id:'n',parentId:'a',name:'改名'}));
+    const renamed = (await list()).find(s=>s.id==='big');
+    assert.equal(renamed.title,'改名');
+    assert.equal(renamed.messages,2);
+    assert.deepEqual(paths,[file]);
+    assert.ok(bytes > 0 && bytes < 4096);
+    await appendFile(file,line({type:'message',id:'fork',parentId:'u',message:{role:'user',content:'Branch'}}));
+    const branch = (await list()).find(s=>s.id==='big');
+    assert.equal(branch.messages,2);
+    assert.equal(branch.preview,'Branch');
+    assert.equal(branch.title,'改名');
+    await appendFile(file,line({type:'session_info',id:'clear',parentId:'fork',name:''}));
+    assert.equal((await list()).find(s=>s.id==='big').title,'First question');
+  } finally {
+    fs.open = open;
+    fs.readFile = readFile;
+    syncBuiltinESMExports();
+  }
+});
+
+test('session metadata handles split headers, interrupted appends and truncation', async t => {
+  const {cwd} = await workspace(t);
+  const file = join(cwd,'split.jsonl');
+  const list = async () => (await listSessions(cwd,file))[0];
+  const header = JSON.stringify({type:'session',id:'split'});
+  const answer = JSON.stringify({type:'message',id:'a',parentId:null,
+    message:{role:'assistant',content:'x'.repeat(150000)}});
+  await writeFile(file,header.padEnd(65520)+'\n'+answer+'\r\n');
+  assert.equal((await list()).messages,1);
+  const name = JSON.stringify({type:'session_info',id:'n',parentId:'a',name:'新标题'});
+  await appendFile(file,name.slice(0,-1));
+  assert.equal((await list()).customName,undefined);
+  await appendFile(file,'}\n');
+  assert.equal((await list()).title,'新标题');
+  await writeFile(file,header+'\n');
+  assert.equal((await list()).messages,0);
+  assert.equal((await list()).customName,undefined);
+});
 
 test('plan blocks shell, edits and arbitrary extension tools until explicitly released', async () => {
   const hooks = {};
@@ -45,8 +133,8 @@ test('Git lists untracked files after 50 and pages literal paths',async t=>{
   await appendFile(join(cwd,'中文.txt'),'two\n');
   const files = await gitDiffIndex(cwd);
   assert.equal(files.length,65);
-  assert.equal((await gitDiffFiles(cwd)).filter(f=>f.section==='Untracked').length,63);
-  assert.ok(files.every(f=>!f.lines.length));
+  assert.equal(files.filter(f=>f.section==='Untracked').length,63);
+  assert.ok(files.every(f=>!('lines' in f)));
   const literal = files.find(f=>f.path==='[literal]');
   const page = await diffPage(cwd,literal);
   assert.ok(page.more);

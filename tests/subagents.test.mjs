@@ -360,13 +360,13 @@ test('chatRows hides nested parentId tools, renders expandable multi-subagent ro
 });
 
 test('layoutFor reserves dockHeight cleanly and clampDragPoint stops above dock', () => {
-  const docked = layoutFor(100, 30, 1, 0, false, 11);
+  const docked = layoutFor(100, 30, 1, false, 11);
   assert.equal(docked.dockHeight, 11);
   assert.equal(docked.dockY, docked.chatY + docked.chatRows);
   assert.equal(docked.dockY + docked.dockHeight, docked.statusY);
 
   // Too short terminal collapses dock to 0 so chat keeps space
-  const cramped = layoutFor(100, 14, 1, 0, false, 11);
+  const cramped = layoutFor(100, 14, 1, false, 11);
   assert.equal(cramped.dockHeight, 0);
 
   // Drag clamping stays inside ChatViewport (above dockY)
@@ -720,9 +720,8 @@ test('Feature 3: Generic setWidget updates Chat.snapshot().widgets and Extension
     '    if (cmd.type === "get_state") send({id: cmd.id, type: "response", command: "get_state", success: true, data: {sessionId: "s1", thinkingLevel: "off", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0}});',
     '    else if (cmd.type === "get_entries") send({id: cmd.id, type: "response", command: "get_entries", success: true, data: {entries: [], leafId: null}});',
     '    else if (cmd.type === "get_session_stats") send({id: cmd.id, type: "response", command: "get_session_stats", success: true, data: {tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}});',
-    '    else if (cmd.type === "get_commands") send({id: cmd.id, type: "response", command: "get_commands", success: true, data: {commands: []}});',
-    '    else if (cmd.type === "get_available_models") {',
-    '      send({id: cmd.id, type: "response", command: "get_available_models", success: true, data: {models: []}});',
+    '    else if (cmd.type === "get_commands") {',
+    '      send({id: cmd.id, type: "response", command: "get_commands", success: true, data: {commands: []}});',
     '      setTimeout(() => send({type: "extension_ui_request", id: "w1", method: "setWidget", widgetKey: "todo", widgetLines: ["Plan 2/4", "✓ Step 1"], widgetPlacement: "aboveEditor"}), 20);',
     '      setTimeout(() => send({type: "extension_ui_request", id: "w2", method: "setWidget", widgetKey: "todo", widgetLines: undefined}), 80);',
     '    }',

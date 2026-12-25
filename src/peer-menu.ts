@@ -6,6 +6,7 @@ import {
   callPeer,
   findPeer,
   listPeers,
+  peerPhaseLabel,
   type PeerServer,
   type PeerInfo,
 } from './peer-bus.js';
@@ -105,7 +106,7 @@ export function handoffCommand(
           ...peers.map<Choice>((peer) => ({
             group: tr('交接到在线伙伴', 'Online peer'),
             label: tr(`交接到 @${peer.name}（请求执行）`, `Request handoff to @${peer.name}`),
-            detail: peer.phase === 'working' ? tr('运行中', 'Running') : tr('空闲', 'Idle'),
+            detail: peerPhaseLabel(peer.phase),
             action: () => void sendHandoff(actions, peer, packet, true, goal),
           })),
           {
@@ -137,12 +138,7 @@ export function peerChoices(
   const {chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback} = actions;
   return [
     ...peers.map<Choice>((peer) => {
-      const phaseLabel =
-        peer.phase === 'working'
-          ? tr('运行中', 'Running')
-          : peer.phase === 'ready'
-            ? tr('空闲', 'Idle')
-            : peer.phase;
+      const phaseLabel = peerPhaseLabel(peer.phase);
       const preview = [
         `@${peer.name} (${peer.id})`,
         `${phaseLabel} · ${peer.branch ?? tr('无分支', 'No branch')} · ${peer.model ?? tr('默认模型', 'Default model')}`,
@@ -151,7 +147,10 @@ export function peerChoices(
         peer.cwd,
         ...(peer.title ? ['', tr('当前会话', 'Current session'), peer.title] : []),
         '',
-        tr('按 Enter 选择协作操作（发任务 / Handoff / 查看回复 / AI 编排）', 'Enter for peer actions'),
+        tr(
+          '按 Enter 选择发送任务、交接上下文或查看回复。',
+          'Enter to send a task, hand off context or read a reply.',
+        ),
       ];
       return {
         group: tr('在线伙伴', 'Online peers'),
@@ -166,7 +165,7 @@ export function peerChoices(
               {
                 group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
                 label: tr('直接发送任务指令', 'Send task'),
-                detail: 'Socket',
+                detail: tr('填写任务', 'Compose task'),
                 action: () => {
                   actions.message(peer);
                 },
@@ -250,7 +249,7 @@ export function peerChoices(
           : tr('已关闭监听', 'Listener disabled'),
       active: true,
       preview: [
-        tr(`本窗口角色名：@${selfName}`, `Window name: @${selfName}`),
+        tr(`当前窗口 @${selfName}`, `Window name: @${selfName}`),
         peerServer
           ? peerServer.isListening()
             ? `Peer ID: ${peerServer.id}`
@@ -258,7 +257,7 @@ export function peerChoices(
           : noListener,
         '',
         tr('用法提示', 'Tips'),
-        ...(peerServer ? [tr('• /peer coder  修改本窗口角色名', '• /peer coder  Rename')] : []),
+        ...(peerServer ? [tr('• /peer coder  修改窗口名称', '• /peer coder  Rename')] : []),
         tr('• /peer-to-peer @伙伴 下一步目标  直接交接', '• /peer-to-peer @peer goal  Request handoff'),
         tr('• /claude <任务> 或 /codex <任务>  直连 CLI', '• /claude or /codex  Direct CLI'),
       ],

@@ -27,7 +27,6 @@ export {color};
 
 export type Layout = {
   columns: number; rows: number;
-  sidebarWidth: number; mainLeft: number;
   lane: number; laneLeft: number;
   footerY: number;
   inputRows: number; inputY: number; formY: number; formHeight: number; statusY: number;
@@ -37,11 +36,8 @@ export type Layout = {
 
 export const laneWidth = (columns: number) => Math.max(8, Math.min(columns - 4, Math.floor(columns * 0.91), 152));
 
-export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth = 0, attachments = false, requestedDock = 0): Layout {
-  const sidebar = sidebarWidth > 0 && columns - sidebarWidth - 1 >= 34 ? sidebarWidth : 0;
-  const mainLeft = sidebar > 0 ? sidebar + 1 : 0;
-  const mainWidth = columns - mainLeft;
-  const lane = laneWidth(mainWidth);
+export function layoutFor(columns: number, rows: number, lines = 1, attachments = false, requestedDock = 0): Layout {
+  const lane = laneWidth(columns);
   const inputRows = Math.min(Math.max(1, lines), rows >= 24 ? 5 : rows >= 15 ? 2 : 1);
   const formHeight = inputRows + 2 + Number(attachments);
   const footerY = rows - (rows >= 15 ? 2 : 1);
@@ -53,8 +49,8 @@ export function layoutFor(columns: number, rows: number, lines = 1, sidebarWidth
   const chatRows = Math.max(0, available - dockHeight);
   const dockY = chatY + chatRows;
   return {
-    columns, rows, sidebarWidth: sidebar, mainLeft,
-    lane, laneLeft: mainLeft + Math.floor((mainWidth - lane) / 2),
+    columns, rows,
+    lane, laneLeft: Math.floor((columns - lane) / 2),
     footerY,
     inputRows, inputY: formY + 1, formY, formHeight, statusY,
     chatY, chatRows,

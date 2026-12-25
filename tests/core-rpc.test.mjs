@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import {attachmentPayload} from '../dist/attachments.js';
 import {Chat} from '../dist/chat.js';
-import {checkoutBranch, gitReview, gitStatus, gitSummary} from '../dist/git.js';
+import {checkoutBranch, gitDiffIndex, gitStatus, gitSummary} from '../dist/git.js';
 import {PiProcess} from '../dist/rpc.js';
 import {listSessions, readLocal, searchHistory, writeLocal, writeLocalAsync} from '../dist/sessions.js';
 import {openInRex, openWorkspace, rexContext} from '../dist/workspace.js';
@@ -135,6 +135,71 @@ test('PiProcess isolates throwing onEvent callbacks, handles chunked large lines
 // ============================================================================
 // Chat (src/chat.ts)
 // ============================================================================
+
+test('late RPC statistics cannot replace a newer refresh', async () => {
+  const chat = new Chat({cwd: REPO_ROOT});
+  let release;
+  let cost = 1;
+  chat.rpc.call = async ({type}) => {
+    if (type === 'get_state') return {sessionId:'one'};
+    if (cost === 1) return new Promise(resolve => { release = () => resolve({cost:1}); });
+    return {cost};
+  };
+  const earlier = chat.refreshState();
+  chat.event({type:'queue_update',steering:[],followUp:[]});
+  cost = 2;
+  await chat.refreshState();
+  release();
+  await earlier;
+  assert.equal(chat.snapshot().stats.cost,2);
+});
+
+test('empty startup defers model and session lists, shares requests and resets metadata on reload', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'pi-chat-lazy-'));
+  t.after(() => rm(cwd, {recursive:true, force:true}));
+  const file = join(cwd,'one.jsonl');
+  await writeFile(file, JSON.stringify({type:'session',id:'one'}) + '\n');
+  const log = join(cwd,'calls');
+  const executable = await makeFixture(cwd, 'pi-mock', [
+    'const file = ' + JSON.stringify(file) + ';',
+    'const log = ' + JSON.stringify(log) + ';',
+    'require("node:readline").createInterface({input:process.stdin}).on("line", line=>{',
+    '  const {type:command,id} = JSON.parse(line);',
+    '  require("node:fs").appendFileSync(log,command+"\\n");',
+    '  const data = {get_state:{sessionId:"one",sessionFile:file,model:{id:"current"}},',
+    '    get_entries:{entries:[],leafId:null},get_session_stats:{cost:0},get_commands:{commands:[{name:"custom"}]},',
+    '    get_available_models:{models:[{id:"other",name:"Other"}]},new_session:{cancelled:false}}[command];',
+    '  console.log(JSON.stringify({type:"response",command,id,success:true,data}));',
+    '});',
+  ]);
+  const chat = new Chat({cwd,executable});
+  t.after(() => chat.close());
+  const calls = async () => (await readFile(log,'utf8')).trim().split('\n');
+  await chat.start();
+  await waitFor(()=>chat.snapshot().commands.length);
+  assert.deepEqual(await calls(), ['get_state','get_entries','get_session_stats','get_commands']);
+  assert.equal(chat.snapshot().state.model.id,'current');
+  assert.deepEqual(chat.snapshot().sessions,[]);
+  const scan = chat.refreshSessions();
+  assert.equal(chat.refreshSessions(),scan);
+  await scan;
+  assert.equal(chat.snapshot().sessions[0].id,'one');
+  const git = chat.refreshGit();
+  assert.equal(chat.refreshGit(),git);
+  await git;
+  await Promise.all([chat.models(),chat.models()]);
+  assert.equal((await chat.models())[0].id,'other');
+  assert.ok(await chat.switchSession());
+  await waitFor(()=>chat.snapshot().stats);
+  const before = await calls();
+  assert.equal(before.filter(c=>c==='get_commands').length,1);
+  assert.equal(before.filter(c=>c==='get_available_models').length,1);
+  assert.ok(await chat.reload());
+  await chat.models();
+  const after = await calls();
+  assert.equal(after.filter(c=>c==='get_commands').length,2);
+  assert.equal(after.filter(c=>c==='get_available_models').length,2);
+});
 
 test('rename updates the active title and list together even without a Pi change event', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-rename-'));
@@ -354,6 +419,13 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
 
   // 6. setPinned optimistically updates sessions in-place and persists pin marker.
   await chat.refreshSessions();
+  const pin = chat.setPinned('s1', true);
+  const unpin = chat.setPinned('s1', false);
+  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
+  await Promise.all([pin, unpin, chat.refreshSessions()]);
+  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
+  await chat.refreshSessions();
+  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
   await chat.setPinned({id: 's1', path: join(dir, 's1.jsonl'), title: 's1', modified: 0}, true);
   assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, true);
   await chat.refreshSessions();
@@ -487,8 +559,8 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
   const sessDir = join(fakeHome, '.pi-custom', 'sessions', '--' + slug + '--');
   await mkdir(sessDir, {recursive: true});
 
-  // Tree session with abandoned branch + emoji right at preview index 99/100 boundary
-  const emojiPreview = 'a'.repeat(99) + '🚀tail';
+  // Tree session with abandoned branch + emoji right at preview index 119/120 boundary
+  const emojiPreview = 'a'.repeat(119) + '🚀tail';
   const treeLines = [
     {type: 'session', id: 'tree-1', cwd: realProj},
     {type: 'message', id: 'e1', parentId: null, message: {role: 'user', content: 'Root question'}},
@@ -507,7 +579,7 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
   assert.equal(list1[0].id, 'tree-1');
   assert.equal(list1[0].title, 'Session-wide Title'); // Pi keeps the name across branches.
   assert.equal(list1[0].messages, 3); // e1 + e4 + e5 (NOT e2)
-  assert.equal(list1[0].preview, 'a'.repeat(99)); // Did NOT leave a lone high surrogate!
+  assert.equal(list1[0].preview, 'a'.repeat(119)); // Did NOT leave a lone high surrogate!
 
   // Second call hits cache and matches identically
   const list2 = await listSessions(project);
@@ -606,9 +678,9 @@ test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without do
   assert.equal(statusConflict?.modified, 1);
   run('merge', '--abort');
 
-  // Verify gitReview shows unescaped Chinese filename
+  // Verify gitDiffIndex shows unescaped Chinese filename
   await writeFile(join(repo, '中文文件.txt'), 'edited\n');
-  const review = (await gitReview(repo)).join('\n');
+  const review = (await gitDiffIndex(repo)).map(f=>f.path);
   assert.ok(review.includes('中文文件.txt'));
   run('restore', '中文文件.txt');
 

@@ -3,7 +3,6 @@ import type {MenuKind} from './app-helpers.js';
 type ShortcutActions = {
   openMenu: (kind: MenuKind) => void;
   toggleAgents: () => void;
-  toggleSidebar: () => void;
   externalEditor: () => void;
   pasteImage: () => void;
   attachments: () => void;
@@ -33,7 +32,7 @@ export function dispatchControl(input: string, end: boolean, editing: boolean, a
       actions.attachments();
       break;
     case 'b':
-      actions.toggleSidebar();
+      actions.openMenu('sessions');
       break;
     case 'k':
       actions.openMenu('commands');

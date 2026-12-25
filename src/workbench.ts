@@ -1,9 +1,9 @@
 import type {Choice} from './panels.js';
-import type {Session} from './sessions.js';
+import {sessionGroup, type Session} from './sessions.js';
 import type {SubagentRun, SubagentAgent} from './subagents.js';
-import type {PeerInfo} from './peer-bus.js';
+import {peerPhaseLabel, type PeerInfo} from './peer-bus.js';
 import {toolArguments, type Item, type ToolItem} from './transcript.js';
-import {cleanText, formatDuration, oneLine, redactError, relativeTime} from './text.js';
+import {cleanText, formatDuration, oneLine, redactError} from './text.js';
 import {tr} from './locale.js';
 
 export const sessionTabs = [
@@ -41,41 +41,28 @@ export function sessionRows(
   const list = sessions.filter((s) =>
     tab === 3 ? s.archived : !s.archived && (tab === 1 ? s.pinned : tab === 2 ? s.parent : true),
   );
+  const now = new Date();
   const rank = (s: Session) => (tab === 3 ? 0 : s.id === current ? 0 : s.pinned ? 1 : 2);
   return list
-    .sort((a, b) => rank(a) - rank(b))
+    .sort((a, b) => b.modified - a.modified || rank(a) - rank(b))
     .map((s) => {
-      const here = s.id === current;
-      const date = relativeTime(s.modified);
-      const title = s.title;
-      const parent = s.parent && byPath.get(s.parent);
-      const meta = [s.pinned ? '★' : '', s.parent ? '⑂' : '', date].filter(Boolean).join(' ');
+      const parentTitle = s.parent ? byPath.get(s.parent) : undefined;
+      const seconds = Math.max(0, Math.floor((+now - s.modified) / 1000));
+      const age =
+        seconds < 60
+          ? tr('刚刚', 'now')
+          : seconds < 3600
+            ? Math.floor(seconds / 60) + 'm'
+            : seconds < 86400
+              ? Math.floor(seconds / 3600) + 'h'
+              : Math.floor(seconds / 86400) + 'd';
       return {
         session: s,
-        label: title,
-        detail: meta,
-        active: here,
-        search: [s.preview, parent, s.id].join(' '),
-        group:
-          tab === 3
-            ? sessionTabs[3]
-            : here
-              ? tr('当前会话', 'Current')
-              : tab === 0 && s.pinned
-                ? sessionTabs[1]
-                : sessionTabs[tab],
-        preview: [
-          title,
-          meta + (s.messages === undefined ? '' : ' · ' + s.messages + tr(' 条消息', ' messages')),
-          ...(s.parent ? [tr('分叉自 ', 'From ') + (parent || s.parent.split('/').pop())] : []),
-          s.archived
-            ? tr('Enter 恢复归档', 'Enter to restore')
-            : here
-              ? tr('正在查看', 'Current session')
-              : tr('Enter 切换', 'Enter to switch'),
-          '',
-          oneLine(s.preview || tr('暂无预览', 'No preview')),
-        ],
+        label: s.title,
+        detail: age,
+        active: s.id === current,
+        search: [s.firstPrompt, s.preview, parentTitle, s.id].join(' '),
+        group: sessionGroup(s.modified, now),
         action: () => choose(s),
       };
     });
@@ -177,10 +164,10 @@ export function activityRows(
     rows.push({
       group: tr('在线窗口', 'Live windows'),
       label: '@' + p.name,
-      detail: p.phase,
+      detail: peerPhaseLabel(p.phase),
       search: [p.cwd, p.branch, p.model].join(' '),
       preview: [
-        '@' + p.name + ' · ' + p.phase,
+        '@' + p.name + ' · ' + peerPhaseLabel(p.phase),
         oneLine(p.title || ''),
         p.cwd,
         p.branch || '',

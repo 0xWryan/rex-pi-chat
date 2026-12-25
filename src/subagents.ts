@@ -881,14 +881,10 @@ type SubagentCacheSlot = {
 const subagentIndexCache: SubagentCacheSlot[] = [];
 const MAX_SUBAGENT_CACHE = 4;
 
-export function indexSubagents(items: readonly Item[], asyncSnapshot?: AsyncStatusSnapshot): SubagentIndex {
-  let lastToolIdx = -1;
-  for (let i = items.length - 1; i >= 0; i--) {
-    if (items[i]!.kind === 'tool') {
-      lastToolIdx = i;
-      break;
-    }
-  }
+export function indexSubagents(
+  items: readonly Item[], asyncSnapshot?: AsyncStatusSnapshot,
+  lastToolIdx = items.findLastIndex(item => item.kind === 'tool'),
+): SubagentIndex {
   const hasAsyncRuns = Boolean(asyncSnapshot?.runs?.length);
   if (lastToolIdx < 0 && !hasAsyncRuns) return EMPTY_SUBAGENT_INDEX;
 

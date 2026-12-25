@@ -14,14 +14,15 @@ import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../
 import {Chat} from '../dist/chat.js';
 import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor} from '../dist/editor.js';
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
-import {checkoutBranch, gitHead, gitReview, gitStatus, localBranches} from '../dist/git.js';
+import {checkoutBranch, gitHead, gitDiffIndex, diffPage, gitStatus, localBranches} from '../dist/git.js';
 import {renderMarkdown} from '../dist/markdown.js';
-import {Composer, composerTriggerLayout, DialogPanel, measurePanel, Sidebar, sidebarLines, WorkspaceLabel} from '../dist/panels.js';
+import {Composer, composerTriggerLayout, DialogPanel, measurePanel, WorkspaceLabel} from '../dist/panels.js';
+import {sessionRows} from '../dist/workbench.js';
 import {matchPaths, projectFiles, targetAt} from '../dist/references.js';
 import {IconContext, IconLayer, IconOverlay} from '../dist/icons.js';
 import {Pointer, PointerContext} from '../dist/pointer.js';
 import {PiProcess} from '../dist/rpc.js';
-import {activeMessages, archiveSession, listSessions, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
+import {activeMessages, archiveSession, listSessions, renameStoredSession, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
 import {TerminalInput} from '../dist/terminal.js';
 import {applyScheme, ansi} from '../dist/theme.js';
 import {cellWindow, cleanText, clip, parseError, promptTitle, widthOf, wrap} from '../dist/text.js';
@@ -193,7 +194,7 @@ test('coalesce trackpad drift by region but preserve boundaries, reversals and c
   input.setRawMode(true);
   t.after(() => input.setRawMode(false));
   const events = [];
-  input.listen(e => events.push(e), x => x < 20 ? 'sidebar' : 'chat');
+  input.listen(e => events.push(e), x => x < 20 ? 'menu' : 'chat');
   const swipe = Array.from({length: 100}, (_, i) => '\x1b[<64;' + (30 + i % 5) + ';' + (5 + i % 7) + 'M').join('');
   raw.emit('data', Buffer.from(swipe + '\x1b[<64;2;3M\x1b[<65;3;3M\x1b[<0;3;3M'));
   assert.deepEqual(events.map(e => e.delta ?? e.kind), [-100, -1, 1, 'click']);
@@ -611,39 +612,121 @@ test('reply statistics fit without partial units when the model is unavailable',
   }
 });
 
-test('layout and render collapsible left session sidebar', () => {
-  const split = layoutFor(110, 30, 1, 26);
-  assert.equal(split.sidebarWidth, 26);
-  assert.equal(split.mainLeft, 27);
-  assert.ok(split.laneLeft >= split.mainLeft);
+test('session hub keeps new, close and selected-row actions in narrow and wide terminals', () => {
+  const data = Array.from({length:30}, (_,i)=>({
+    id:String(i),path:'/session/'+i,title:'项目 '+i,modified:Date.now()-i*60000,
+    firstPrompt:'最初的问题',preview:'最后的问题',messages:6,pinned:i===1,
+  }));
+  const options = sessionRows(data,'0',0,()=>{});
+  for (const columns of [32,36,48,60,80,90,100,130]) {
+    const layout = layoutFor(columns,28);
+    const panel = {sessionHub:true,title:'会话中心',options,variant:'dashboard',search:draft()};
+    const metrics = measurePanel(layout,panel,1);
+    const out = cleanText(renderToString(createElement(Box,{width:columns,height:28},
+      createElement(DialogPanel,{panel,metrics,selected:1})),{columns}));
+    assert.match(out,/\[×\]/);
+    assert.ok(out.includes(metrics.width < 40 ? '[+]' : '+ 新建'),out);
+    assert.equal(out.match(/···/g)?.length,1,out);
+    assert.ok(out.includes('●') && out.includes('▸') && out.includes('★'),out);
+    assert.equal(metrics.splitActive,false);
+    assert.ok(metrics.width<=72);
+    assert.doesNotMatch(out,/最近提问|最初的问题|\d+-\d+\/30|Ctrl\+O/);
+    assert.ok(out.split('\n').every(line=>widthOf(line)<=columns));
+    if (columns>=60) {
+      const times = out.split('\n').filter(line=>line.includes('项目 ')).slice(1,3);
+      assert.equal(times.length,2);
+      assert.equal(widthOf(times[0].split('1m')[0]),widthOf(times[1].split('2m')[0]));
+    }
+    const tabLine = out.split('\n').find(line=>line.includes('最近'));
+    const left = metrics.x + 1 + metrics.padX;
+    const edge = i=>left + Math.round(i*metrics.bodyWidth/4);
+    for (const [i,label] of ['最近','置顶','分叉','归档'].entries()) {
+      assert.ok(tabLine.includes(label),out);
+      const center = widthOf(tabLine.split(label)[0]) + widthOf(label)/2;
+      assert.ok(Math.abs(center-(edge(i)+edge(i+1))/2)<=0.5,out);
+    }
+    if (![32, 48, 130].includes(columns)) continue;
+    const pointer = new Pointer();
+    const stdout = new PassThrough();
+    stdout.columns = columns;
+    stdout.rows = 30;
+    const hits = [];
+    const view = render(createElement(PointerContext.Provider, {value:pointer},
+      createElement(Box, {width:columns,height:28}, createElement(DialogPanel, {
+        panel, metrics, selected:1, onSessionTab:i=>hits.push('tab '+i), onNew:()=>hits.push('new'), onClose:()=>hits.push('close'),
+        onMore:s=>hits.push('more '+s.id), onChoose:i=>hits.push('choose '+i),
+      }))), {stdout, debug:true, patchConsole:false, exitOnCtrlC:false});
+    try {
+      const lines = out.split('\n');
+      for (const label of ['+', '×', '···', '▸']) {
+        const y = lines.findIndex(line=>line.includes(label));
+        const x = widthOf(lines[y].split(label)[0]);
+        pointer.press({x,y}, 'dialog');
+      }
+      assert.deepEqual(hits, ['new','close','more 1','choose 1'],out);
+      const y = lines.indexOf(tabLine);
+      for (let i=0;i<4;i++) {
+        for (let x=edge(i);x<edge(i+1);x++) {
+          pointer.press({x,y},'dialog');
+          assert.equal(hits.pop(),'tab '+i,'column '+x);
+        }
+      }
+    } finally {
+      view.unmount();
+      view.cleanup();
+    }
+  }
+});
 
-  const narrow = layoutFor(50, 30, 1, 26);
-  assert.equal(narrow.sidebarWidth, 0);
-  assert.equal(narrow.mainLeft, 0);
+test('session body matches stay visible in a single column while paging mixed results', () => {
+  const options = Array.from({length: 25}, (_, i) => ({
+    session:{id:String(i)}, label:'会话 '+i, snippet:i%2 ? '前文'.repeat(14)+'关键词和后文' : undefined,
+  }));
+  const panel = {sessionHub:true, title:'会话中心', options, variant:'dashboard', search:draft('关键词')};
+  for (const [columns,rows] of [[32,16],[120,30]]) {
+    for (const selected of [0,13,23,24]) {
+      const metrics = measurePanel(layoutFor(columns,rows),panel,selected);
+      const visible = options.slice(metrics.first,metrics.first+metrics.count);
+      assert.ok(visible.includes(options[selected]));
+      const excerpts = visible.filter(o=>o.snippet).length;
+      assert.equal(metrics.listHeight, visible.length + excerpts);
+      const out = cleanText(renderToString(createElement(Box,{width:columns,height:rows},
+        createElement(DialogPanel,{panel,metrics,selected})),{columns}));
+      assert.equal(out.match(/↳.*关键词/g)?.length ?? 0,excerpts,out);
+      assert.equal(out.match(/···/g)?.length,1,out);
+      assert.ok(out.includes('└') && out.includes('┘'),out);
+    }
+  }
+});
 
-  const now = Date.now();
-  const sidebarText = cleanText(renderToString(createElement(Sidebar, {
-    width: 26,
-    height: 16,
-    topPad: 1,
-    project: 'rex-pi-chat',
-    activeId: 's1',
-    offset: 0,
-    ready: true,
-    lines: sidebarLines([
-      {id: 's1', path: '/a', title: '当前对话标题', modified: now - 3600_000},
-      {id: 's2', path: '/b', title: '历史问候', modified: now - 5 * 86400_000},
-    ]),
-    onNew: () => {},
-    onSelect: () => {},
-    onCollapse: () => {},
-  }), {columns: 26}));
-  assert.match(sidebarText, /\+ 新建会话/);
-  assert.match(sidebarText, /最近/);
-  assert.match(sidebarText, /当前对话标题/);
-  assert.doesNotMatch(sidebarText, /rex-pi-chat|小时/);
-  assert.match(sidebarText, /历史问候/);
-  assert.match(sidebarText, /已归档/);
+test('history rename appends metadata to the selected leaf and refuses concurrent changes', async t => {
+  const root = await mkdtemp(join(tmpdir(),'pi-chat-session-actions-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const file = join(root,'session.jsonl');
+  const source = [
+    {type:'session',id:'stored'},
+    ...['请帮我检查这个项目','第二次','最后一次'].map((content,i)=>({
+      type:'message',id:String(i+1),parentId:i ? String(i) : null,message:{role:'user',content},
+    })),
+  ].map(entry=>JSON.stringify(entry)).join('\n')+'\n';
+  await writeFile(file,source);
+  const [session] = await listSessions(root,file);
+  await renameStoredSession(session,'历史会话');
+  const raw = await readFile(file,'utf8');
+  assert.equal(raw.slice(0,source.length),source);
+  assert.equal(JSON.parse(raw.slice(source.length)).parentId,'3');
+  const [changed] = await listSessions(root,file);
+  assert.equal(changed.title,'历史会话');
+  assert.equal(changed.firstPrompt,'请帮我检查这个项目');
+  assert.equal(changed.preview,'最后一次');
+  await writeFile(file,source+'{"type":');
+  await assert.rejects(renameStoredSession(changed,'拒绝过期写入'));
+  assert.equal(await readFile(file,'utf8'),source+'{"type":');
+  const broken = source+'{"type":\n';
+  await writeFile(file,broken);
+  const [partial] = await listSessions(root,file);
+  await assert.rejects(renameStoredSession(partial,'拒绝写入残缺记录'));
+  assert.equal(await readFile(file,'utf8'),broken);
 });
 
 test('parse nested API JSON errors into readable structured error cards', () => {
@@ -841,13 +924,13 @@ test('archive is reversible without changing Pi history or showing hidden sessio
   await archiveSession('abc', true);
   const sessions = await listSessions(root, path);
   assert.equal(sessions[0].archived, true);
-  assert.equal(sidebarLines(sessions).length, 0);
-  assert.deepEqual(sidebarLines(sessions,'abc'), []);
+  assert.deepEqual(sessionRows(sessions,'abc',0,()=>{}), []);
+  assert.equal(sessionRows(sessions,'abc',3,()=>{}).length,1);
   await archiveSession('abc', false);
   assert.equal((await listSessions(root, path))[0].archived, false);
   assert.equal(await readFile(path,'utf8'), original);
   await pinSession('abc', true);
-  assert.equal(sidebarLines(await listSessions(root,path))[0].group,'置顶');
+  assert.equal(sessionRows(await listSessions(root,path),'abc',1,()=>{})[0].session.id,'abc');
   await pinSession('abc', false);
   assert.equal((await listSessions(root,path))[0].pinned,false);
   assert.equal(await readFile(path,'utf8'), original);
@@ -876,8 +959,8 @@ test('archive the open pinned session immediately, even during a concurrent refr
   await pinSession('abc', true);
   const chat = new Chat({cwd,executable:'pi'});
   await chat.refreshSessions();
-  const lines = () => sidebarLines(chat.snapshot().sessions, 'abc');
-  assert.equal(lines()[0].group,'置顶');
+  const lines = () => sessionRows(chat.snapshot().sessions, 'abc', 0, ()=>{});
+  assert.ok(lines().find(line=>line.session.id==='abc').session.pinned);
   const pending = chat.refreshSessions();
   await chat.setArchived('abc',true);
   const ids = () => lines().flatMap(line=>line.session ? [line.session.id] : []);
@@ -887,27 +970,21 @@ test('archive the open pinned session immediately, even during a concurrent refr
   await chat.refreshSessions();
   assert.deepEqual(ids(),['other']);
   await chat.setArchived('abc',false);
-  assert.deepEqual(ids(),['abc','other']);
-  assert.equal(lines()[0].group,'置顶');
+  assert.deepEqual(ids().sort(),['abc','other']);
+  assert.ok(lines().find(line=>line.session.id==='abc').session.pinned);
 });
 
 test('group by calendar day, keep named sessions and distinguish duplicates', () => {
   const now = new Date(2026, 11, 13, 0, 5);
   assert.equal(sessionGroup(now.getTime() - 600000, now), '昨天');
   assert.equal(sessionGroup(now.getTime() - 7 * 86400000, now), '更早');
-  const rows = sidebarLines([
+  const rows = sessionRows([
     {id:'a',title:'hello',modified:+now,preview:'修复点击'},
     {id:'b',title:'hello',modified:+now-60000},
     {id:'c',title:'later',modified:+now-600000},
-  ], undefined, now);
-  assert.equal(rows[0].group, '今天');
-  assert.deepEqual(rows[1], {});
-  assert.equal(rows[2].suffix, '00:05');
-  assert.deepEqual(rows[3], {});
-  assert.equal(rows[4].suffix, '00:04');
-  assert.deepEqual(rows[5], {});
-  assert.equal(rows[6].group, '昨天');
-  assert.equal(rows[8].suffix, '');
+  ], undefined, 0, ()=>{});
+  assert.equal(rows.length,3);
+  assert.deepEqual(rows.map(r=>r.session.id),['a','b','c']);
   assert.equal(promptTitle('请帮我调整侧栏布局。'), '调整侧栏布局');
   assert.deepEqual(wrap('中文排版。',8), ['中文排','版。']);
   assert.deepEqual(wrap('中文排版。',8,true), ['中文排版','。']);
@@ -1062,7 +1139,7 @@ test('send file contents through Pi and show only compact attachment names in ch
 
 test('show pending attachments and management even without a caption', () => {
   for (const columns of [32,48,80,144]) {
-    const layout = layoutFor(columns,24,1,0,true);
+    const layout = layoutFor(columns,24,1,true);
     const screen = cleanText(renderToString(createElement(Composer, {
       layout, value:'', view:editorView(draft(),layout.lane-6,1), model:'Local', thinking:'High',
       filenames:['剪贴板.png','note.txt'],ready:true,busy:false,
@@ -1186,9 +1263,12 @@ test('match file paths with line ranges, locate clicked cells and review Git sec
   run('add','panels.tsx');
   await writeFile(join(root,'panels.tsx'),'two\n');
   await writeFile(join(root,'notes.txt'),'not included');
-  const review=(await gitReview(root)).join('\n');
-  assert.match(review,/Unstaged[\s\S]*\+two[\s\S]*Staged[\s\S]*\+one[\s\S]*Untracked[\s\S]*notes\.txt/);
-  assert.ok(!review.includes('not included'));
+  const review=await gitDiffIndex(root);
+  assert.deepEqual(review.map(f=>f.section),['Unstaged','Staged','Untracked']);
+  assert.ok((await diffPage(root,review[0])).lines.includes('+two'));
+  assert.ok((await diffPage(root,review[1])).lines.includes('+one'));
+  assert.equal(review[2].path,'notes.txt');
+  assert.ok(!JSON.stringify(review).includes('not included'));
   const files=await projectFiles(root,'',new AbortController().signal);
   assert.deepEqual(matchPaths(files,'pnls:14-19'),['panels.tsx:14-19']);
   assert.equal(targetAt('入口 src/panels.tsx:31。',7),'src/panels.tsx:31');

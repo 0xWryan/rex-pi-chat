@@ -8,7 +8,6 @@ export const shortcutNames = {
   commands: tr('命令面板', 'Commands'),
   models: tr('模型', 'Models'),
   attachments: tr('附件', 'Attachments'),
-  sidebar: tr('侧栏', 'Sidebar'),
   none: tr('禁用', 'Disabled'),
 };
 export type Shortcut = keyof typeof shortcutNames;
@@ -22,12 +21,12 @@ export const defaultKeys: Shortcut[] = [
   'models',
   'attachments',
 ];
+function binding(value: unknown, fallback: Shortcut): Shortcut {
+  if (value === 'sidebar') return 'sessions';
+  return typeof value === 'string' && Object.hasOwn(shortcutNames, value) ? (value as Shortcut) : fallback;
+}
 export function parseKeys(value: unknown): Shortcut[] {
-  return defaultKeys.map((fallback, i) =>
-    Array.isArray(value) && typeof value[i] === 'string' && Object.hasOwn(shortcutNames, value[i])
-      ? (value[i] as Shortcut)
-      : fallback,
-  );
+  return defaultKeys.map((fallback, i) => binding(Array.isArray(value) ? value[i] : undefined, fallback));
 }
 export function functionKey(seq: string) {
   const named = ['OR', 'OS', '[R', '[S'];
@@ -38,11 +37,7 @@ export function functionKey(seq: string) {
 }
 
 export const controlLetters = ['k', 'r', 'g', 'b', 'l'];
-export const defaultControls: Shortcut[] = ['commands', 'sessions', 'attachments', 'sidebar', 'models'];
-export function parseControls(input: unknown) {
-  return defaultControls.map((original, i) =>
-    Array.isArray(input) && typeof input[i] === 'string' && Object.hasOwn(shortcutNames, input[i])
-      ? (input[i] as Shortcut)
-      : original,
-  );
+export const defaultControls: Shortcut[] = ['commands', 'sessions', 'attachments', 'sessions', 'models'];
+export function parseControls(value: unknown) {
+  return defaultControls.map((fallback, i) => binding(Array.isArray(value) ? value[i] : undefined, fallback));
 }

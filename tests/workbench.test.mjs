@@ -13,7 +13,7 @@ import {
   toolDetail,
   promptRows,
 } from '../dist/workbench.js';
-import {claimUpdateNotice, readUiSettings, writeUiSettings, DEFAULT_UI_SETTINGS} from '../dist/settings.js';
+import {readUiSettings, writeUiSettings, DEFAULT_UI_SETTINGS} from '../dist/settings.js';
 import {parseKeys, defaultKeys} from '../dist/shortcuts.js';
 import {edit, draft, insert} from '../dist/editor.js';
 import {widthOf} from '../dist/text.js';
@@ -25,7 +25,7 @@ test('Session filters keep archives isolated, order active and pinned, and inclu
     id,
     title: id,
     path: '/repo/' + id,
-    modified: Date.now(),
+    modified: new Date().setHours(12, 0, 0, 0),
     archived: id === 'old' || id === 'old-pin',
     pinned: id === 'pin' || id === 'old-pin',
     parent: id === 'child' ? '/repo/current' : undefined,
@@ -54,7 +54,7 @@ test('Session filters keep archives isolated, order active and pinned, and inclu
   );
   assert.deepEqual(
     list(3).map((r) => r.group),
-    [sessionTabs[3], sessionTabs[3]],
+    ['今天', '今天'],
   );
   list(3)[0].action();
   assert.equal(chosen, 'old');
@@ -131,19 +131,14 @@ test('Prompt history deduplicates newest first and inserts multiline prompts wit
   assert.equal(edit(current, '', {meta: true, end: true}, 30).cursor, 5);
 });
 
-test('Key bindings round-trip, unknown actions fall back and release notices are claimed once', (t) => {
+test('Key bindings round-trip and unknown actions fall back', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-test-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const file = join(dir, 'settings.json');
   const keys = parseKeys(['sidebar', 'none', 'constructor', null]);
-  assert.deepEqual(keys, ['sidebar', 'none', ...defaultKeys.slice(2)]);
+  assert.deepEqual(keys, ['sessions', 'none', ...defaultKeys.slice(2)]);
   writeUiSettings({...DEFAULT_UI_SETTINGS, keys}, file);
   assert.deepEqual(readUiSettings(file).keys, keys);
-  assert.equal(claimUpdateNotice('0.2.0', false, dir), false);
-  assert.equal(claimUpdateNotice('0.2.0', true, dir), false);
-  assert.equal(claimUpdateNotice('0.3.0', true, dir), true);
-  assert.equal(claimUpdateNotice('0.3.0', true, dir), false);
-  assert.equal(claimUpdateNotice('../unsafe', true, dir), false);
 });
 
 test('Slash completion prioritizes exact commands ahead of longer names and descriptions', () => {

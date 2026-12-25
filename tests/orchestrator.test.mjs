@@ -20,13 +20,13 @@ import {
 } from '../dist/orchestrator.js';
 import orchestratorExtension from '../dist/orchestrator-extension.js';
 import {
-  buildHandoffPacket, callPeer, createChatPeerServer, findPeer, isAbortError, listPeers, PeerServer,
+  buildHandoffPacket, callPeer, createChatPeerServer, createPeerReader, findPeer, isAbortError, listPeers, PeerServer,
 } from '../dist/peer-bus.js';
 import {SubagentPanel, subagentPanelLayout} from '../dist/subagent-panel.js';
 import {
   formatRunSummary, indexSubagents, isOrchestratedPanelRun, parseAsyncWidgetSnapshot, readSubagentTrace, runCounts,
 } from '../dist/subagents.js';
-import {cleanText} from '../dist/text.js';
+import {cleanText, widthOf} from '../dist/text.js';
 import {Transcript} from '../dist/transcript.js';
 
 const noop = () => {};
@@ -1036,8 +1036,38 @@ test('Codex CLI runner streams JSONL events, writes trace, parses direct flags, 
   assert.deepEqual(rewindCheckpoints(tr.snapshot()).map(c => [c.turnIndex, c.text]), [[0, 'native']]);
 });
 
+test('peer views share verified scans, refresh changed windows and retry on failure', async t => {
+  t.mock.timers.enable({apis:['Date'], now:10000});
+  const calls = [];
+  let phase = 'ready';
+  const read = createPeerReader('self', async options => {
+    calls.push(options);
+    if (phase === 'error') throw new Error('scan failed');
+    return phase ? [{id:'peer', phase}] : [];
+  });
+  const first = read();
+  assert.equal(read(), first);
+  const windows = await first;
+  assert.equal(await read(true), windows);
+  assert.deepEqual(calls, [{excludeId:'self',verifySocket:true,pingTimeoutMs:500}]);
+  t.mock.timers.tick(3000);
+  assert.equal(await read(), windows);
+  assert.equal(calls.length, 2);
+  phase = 'working';
+  t.mock.timers.tick(3000);
+  assert.equal((await read())[0].phase, 'working');
+  phase = 'error';
+  t.mock.timers.tick(3000);
+  await assert.rejects(read(), /scan failed/);
+  phase = '';
+  assert.deepEqual(await read(), []);
+  phase = 'ready';
+  assert.equal((await read(true)).length, 1);
+  assert.equal(calls.at(-1).pingTimeoutMs, 1500);
+});
+
 test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, previews, and actions via /collab', () => {
-  assert.equal(MENU_NAMES.collab, '多 Agent 协作中心');
+  assert.equal(MENU_NAMES.collab, '协作中心');
   assert.equal(BUILTIN_COMMANDS.has('/collab'), true);
   assert.equal(BUILTIN_COMMANDS.has('/orch'), false);
 
@@ -1061,19 +1091,29 @@ test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, preview
 
   assert.equal(choices.length, 8);
   assert.ok(choices.every(c => Array.isArray(c.preview) && c.preview.length >= 4));
-  const peerChoice = choices.find(c => c.label === '在线 Pi Chat 伙伴');
+  const peerChoice = choices.find(c => c.label === '查看所有在线窗口');
   assert.equal(peerChoice?.detail, '1 在线');
   assert.ok(peerChoice?.preview?.some(line => line.includes('@coder') && line.includes('运行中')));
 
-  choices[0].action?.();
-  peerChoice?.action?.();
-  assert.deepEqual(triggered, ['prefill:/codex ', 'peers']);
+  for (const choice of choices) {
+    for (const line of choice.preview.slice(0,2)) assert.ok(widthOf(line) <= 25, line);
+  }
+  assert.match(choices[0].preview[0], /填入 \/codex/);
+  assert.match(choices[1].preview[0], /填入 \/claude/);
+  assert.match(choices[3].preview[1], /新建本地会话/);
+  assert.match(choices[5].preview[0], /右侧打开终端/);
+  assert.doesNotMatch(JSON.stringify(choices), /0 延迟|0 主模型|立即启动进程/);
+  for (const choice of choices) choice.action();
+  assert.deepEqual(triggered, [
+    'prefill:/codex ', 'prefill:/claude ', 'peers', 'handoff', 'prefill:/peer ', 'split',
+    'prefill:' + choices[6].preview.at(-1), 'agents',
+  ]);
 });
 
 test('collaboration distinguishes disabled and failed listeners and hides rename for both', () => {
   for (const [listenStatus, label] of [['disabled', '已关闭监听'], ['failed', '监听启动失败']]) {
     const choices = buildCollabChoices({selfName: 'a', listenStatus, onlinePeers: [], actions: {}});
-    assert.ok(choices.find(c => c.label === '在线 Pi Chat 伙伴').preview[0].includes(label));
-    assert.ok(!choices.some(c => c.label === '修改本窗口角色名'));
+    assert.ok(choices.find(c => c.label === '查看所有在线窗口').preview[0].includes(label));
+    assert.ok(!choices.some(c => c.label === '修改窗口名称'));
   }
 });

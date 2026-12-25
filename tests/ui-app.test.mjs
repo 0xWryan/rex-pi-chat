@@ -85,8 +85,7 @@ test('center the welcome panel and keep its actions visible on short or narrow s
     const screen = cleanText(renderToString(createElement(Welcome, {width, height}), {columns: width}));
     assert.ok(screen.includes('Pi Chat  v' + pkg.version));
     assert.match(screen, /恢复会话 +Ctrl\+R/);
-    assert.match(screen, /更新日志/);
-    assert.match(screen, /退出 +Ctrl\+Q/);
+    assert.doesNotMatch(screen, /更新日志|退出|工具记录|协作中心|最近会话/);
     assert.equal(screen.includes('███'), height >= 10 && width >= 52);
     const lines = screen.split('\n');
     assert.ok(lines.length <= height && lines.every(line => widthOf(line) <= width));
@@ -105,18 +104,17 @@ test('welcome distinguishes Pi placeholder models and reports inbound collaborat
   assert.equal(hasSelectedModel({id: 'real-model'}), true);
   const view = (listenStatus, setupHint, width = 100, height = 24) =>
     cleanText(renderToString(createElement(Welcome, {
-      width, height, setupHint, listenStatus, project: 'project', onWorktree() {}, onSelect() {},
-      recent: [1, 2, 3].map(id => ({id: String(id), modified: Date.now(), title: 'session ' + id})),
+      width, height, setupHint, listenStatus, project: 'project',
     }), {columns: width}));
   assert.match(view('online', true), /pi-chat pi.*\/login/);
-  assert.match(view('online', true), /--no-listen/);
+  assert.doesNotMatch(view('online', true), /--no-listen/);
   assert.doesNotMatch(view('disabled', false), /\/login|--no-listen/);
-  assert.match(view('disabled', false), /已关闭本窗口监听/);
+  assert.match(view('auto', false), /自动接收任务/);
   assert.match(view('failed', true), /窗口监听失败/);
   for (const [width, height] of [[28, 12], [48, 16], [56, 17], [80, 24]]) {
     const lines = view('online', true, width, height).split('\n');
     assert.ok(lines.length <= height && lines.every(line => widthOf(line) <= width));
-    assert.match(lines.join('\n'), /Ctrl\+Q/);
+    assert.match(lines.join('\n'), /Ctrl\+R/);
   }
 });
 
@@ -212,7 +210,7 @@ test('findMatches does not concatenate unrelated tool/thinking/table/notice line
   assert.ok(lineSelection(truncatedRows[headHits[0].start.y], headHits[0].start.y, 40, headHits[0]));
 });
 
-test('center pickers in the chat pane with or without a sidebar, including short terminals', () => {
+test('center pickers in the chat pane, including short terminals', () => {
   const options = Array.from({length: 20}, (_, i) => ({label: `Model ${i}`, detail: `provider/m-${i}`}));
   const modelPanel = {
     title: '选择模型',
@@ -221,8 +219,8 @@ test('center pickers in the chat pane with or without a sidebar, including short
     variant: 'picker',
     options,
   };
-  for (const rows of [10, 12, 16, 18, 24, 30]) for (const sidebar of [0, 26]) {
-    const layout = layoutFor(112, rows, 1, sidebar);
+  for (const rows of [10, 12, 16, 18, 24, 30]) for (const width of [86, 112]) {
+    const layout = layoutFor(width, rows, 1);
     const metrics = measurePanel(layout, modelPanel, 0);
     assert.ok(metrics.y >= 0, `rows=${rows}: y=${metrics.y}`);
     assert.equal(metrics.x, layout.laneLeft + Math.floor((layout.lane - metrics.width) / 2));

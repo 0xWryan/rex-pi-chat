@@ -2,7 +2,7 @@ import {createReadStream} from 'node:fs';
 import {tr} from './locale.js';
 import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
-import {lstat, open, realpath} from 'node:fs/promises';
+import {lstat, realpath} from 'node:fs/promises';
 import {basename, dirname, join, resolve, sep} from 'node:path';
 
 export type GitHead = {name: string; detached: boolean};
@@ -233,90 +233,12 @@ export async function checkoutBranch(cwd: string, name: string): Promise<void> {
   await git(cwd, ['switch', '--no-guess', '--', name], 30_000);
 }
 
-// Review staged and unstaged changes separately, including before the first commit.
-export async function gitReview(cwd: string): Promise<string[]> {
-  const sections: string[] = [];
-  for (const staged of [false, true]) {
-    const flags = staged ? ['--cached'] : [];
-    const diff = await git(cwd, [...SAFE_READ_FLAGS, 'diff', ...flags, '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--'], 10_000);
-    if (diff) sections.push(staged ? 'Staged' : 'Unstaged', '', ...diff.split('\n'), '');
-  }
-  const untracked = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard','-z'], 10_000);
-  if (untracked) sections.push('Untracked', '', ...untracked.split('\0').filter(Boolean));
-  return sections;
-}
-
 export type GitDiffFile = {
   path: string;
   section: 'Unstaged' | 'Staged' | 'Untracked';
   added: number;
   deleted: number;
-  lines: string[];
 };
-
-function parseUnifiedDiffBlocks(raw: string, section: 'Unstaged' | 'Staged'): GitDiffFile[] {
-  if (!raw.trim()) return [];
-  const blocks: string[][] = [];
-  for (const line of raw.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      blocks.push([line]);
-    } else if (blocks.length) {
-      blocks[blocks.length - 1]!.push(line);
-    }
-  }
-  const files: GitDiffFile[] = [];
-  for (const lines of blocks) {
-    let filePath = '';
-    let added = 0;
-    let deleted = 0;
-    let inHunk = false;
-    for (const line of lines) {
-      if (line.startsWith('@@')) {
-        inHunk = true;
-        continue;
-      }
-      if (!inHunk) {
-        if (line.startsWith('+++ b/')) filePath = line.slice('+++ b/'.length);
-        else if (!filePath && line.startsWith('--- a/')) filePath = line.slice('--- a/'.length);
-      } else {
-        if (line.startsWith('+')) added++;
-        else if (line.startsWith('-')) deleted++;
-      }
-    }
-    if (!filePath) {
-      const header = lines[0] ?? '';
-      const bIdx = header.lastIndexOf(' b/');
-      filePath = bIdx >= 0 ? header.slice(bIdx + 3) : header.slice('diff --git '.length);
-    }
-    files.push({path: filePath, section, added, deleted, lines});
-  }
-  return files;
-}
-
-async function readUntrackedPreview(cwd: string, relPath: string): Promise<{added: number; lines: string[]}> {
-  let fh: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    const fullPath = join(cwd, relPath);
-    const info = await lstat(fullPath);
-    if (!info.isFile()) return {added: 0, lines: [tr('(非普通文件)', '(not a regular file)')]};
-    fh = await open(fullPath, 'r');
-    const buf = Buffer.alloc(32 * 1024);
-    const {bytesRead} = await fh.read(buf, 0, buf.length, 0);
-    const slice = buf.subarray(0, bytesRead);
-    if (slice.includes(0)) return {added: 0, lines: [tr('(二进制新文件)', '(new binary file)')]};
-    const text = slice.toString('utf8').replace(/\r\n?/g, '\n');
-    const rawLines = text.split('\n');
-    if (rawLines.length > 1 && rawLines.at(-1) === '') rawLines.pop();
-    const preview = rawLines.slice(0, 160).map(line => '+' + line);
-    if (info.size > buf.length) preview.push(tr('… 文件较大，仅预览前 32 KiB', '… First 32 KiB only'));
-    else if (rawLines.length > 160) preview.push(tr(`… 其余 ${rawLines.length - 160} 行已省略`, `… ${rawLines.length - 160} lines omitted`));
-    return {added: rawLines.length, lines: [`diff --git a/${relPath} b/${relPath}`, 'new file (untracked)', ...preview]};
-  } catch {
-    return {added: 0, lines: [tr('(无法读取文件内容)', '(cannot read)')]};
-  } finally {
-    await fh?.close().catch(() => undefined);
-  }
-}
 
 export async function gitDiffIndex(cwd: string): Promise<GitDiffFile[]> {
   const flags = [...SAFE_READ_FLAGS, 'diff','--relative','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z'];
@@ -327,10 +249,10 @@ export async function gitDiffIndex(cwd: string): Promise<GitDiffFile[]> {
     const raw = await git(cwd, [...flags, ...(section === 'Staged' ? ['--cached'] : []), '--'],10000);
     for (const row of raw.split('\0')) {
       const match = /^([^\t]+)\t([^\t]+)\t(.+)$/s.exec(row);
-      if (match) result.push({section,path:match[3]!,added:Number(match[1])||0,deleted:Number(match[2])||0,lines:[]});
+      if (match) result.push({section,path:match[3]!,added:Number(match[1])||0,deleted:Number(match[2])||0});
     }
   }
-  for (const path of untracked.split('\0')) if (path) result.push({section:'Untracked',path,added:0,deleted:0,lines:[]});
+  for (const path of untracked.split('\0')) if (path) result.push({section:'Untracked',path,added:0,deleted:0});
   return result;
 }
 
@@ -409,36 +331,6 @@ export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit =
     stream.destroy();
     child?.kill();
   }
-}
-
-export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
-  const results = await Promise.allSettled([
-    git(cwd, [...SAFE_READ_FLAGS, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
-    git(cwd, [...SAFE_READ_FLAGS, 'diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
-    git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard','-z'], 10_000),
-  ]);
-  // Outside a repository, diff --cached can report an option error before ls-files fails.
-  if (results.some(r => r.status === 'rejected' && /not a git repository/i.test(r.reason?.stderr ?? ''))) {
-    throw new Error(tr('当前目录不是 Git 仓库', 'Not a Git repository'));
-  }
-  const [unstagedDiff, stagedDiff, untrackedRaw] = results.map(result => {
-    if (result.status === 'rejected') throw result.reason;
-    return result.value;
-  });
-  const files: GitDiffFile[] = [];
-  if (unstagedDiff) files.push(...parseUnifiedDiffBlocks(unstagedDiff, 'Unstaged'));
-  if (stagedDiff) files.push(...parseUnifiedDiffBlocks(stagedDiff, 'Staged'));
-  const untrackedList = untrackedRaw ? untrackedRaw.split('\0').filter(Boolean) : [];
-  const CONCURRENCY = 8;
-  for (let i = 0; i < untrackedList.length; i += CONCURRENCY) {
-    const batch = untrackedList.slice(i, i + CONCURRENCY);
-    const previews = await Promise.all(batch.map(async relPath => {
-      const {added, lines} = await readUntrackedPreview(cwd, relPath);
-      return {path: relPath, section: 'Untracked' as const, added, deleted: 0, lines};
-    }));
-    files.push(...previews);
-  }
-  return files;
 }
 
 export type GitWorktree = {
