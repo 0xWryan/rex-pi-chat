@@ -1,6 +1,7 @@
 import {Box, measureElement, Text, type DOMElement} from 'ink';
 import {createContext, memo, useCallback, useContext} from 'react';
 
+import {ImageLayer} from './image-layer.js';
 import {color} from './theme.js';
 
 const shapes = {copy, fork, fullscreen};
@@ -69,7 +70,10 @@ export class IconLayer {
   private dirty = false;
   private generation = 0;
 
-  constructor(private readonly output = process.stdout) {}
+  readonly images: ImageLayer;
+  constructor(private readonly output = process.stdout) {
+    this.images = new ImageLayer(output);
+  }
 
   add(node: DOMElement, name: IconName, overlay?: Rect) {
     this.nodes.set(node, {name, overlay});
@@ -85,7 +89,10 @@ export class IconLayer {
     this.dirty = true;
     this.scheduled = false;
     this.generation++;
-    if (reupload) this.tint = undefined;
+    if (reupload) {
+      this.tint = undefined;
+      this.images.invalidate();
+    }
   }
 
   private clear(free: boolean) {
@@ -101,6 +108,7 @@ export class IconLayer {
     queueMicrotask(() => {
       if (gen !== this.generation) return;
       this.paint();
+      this.images.paint();
     });
   };
 
@@ -143,6 +151,7 @@ export class IconLayer {
 
   close() {
     this.closed = true;
+    this.images.close();
     this.frame = '';
     if (this.tint) this.output.write(this.clear(true));
   }

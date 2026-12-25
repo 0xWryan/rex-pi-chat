@@ -4,6 +4,7 @@ import {basename} from 'node:path';
 import {memo, useCallback, useEffect, useState, type ReactNode} from 'react';
 import {gitLineStats} from './git.js';
 import type {Snapshot} from './chat.js';
+import {PictureTile} from './pictures.js';
 import type {IconName} from './icons.js';
 import {Welcome, WorkspaceLabel, type Choice} from './panels.js';
 import {HitBox, type Point} from './pointer.js';
@@ -173,6 +174,19 @@ export const ChatViewport = memo(function ChatViewport({
           <Text color={color.backdrop}>{cellWindow(text, rightStart, width - 4 - rightStart)}</Text>
         </Box>}
       </Row>);
+      continue;
+    }
+    if (row?.picture && row.pictureRows && row.pictureOffset !== undefined) {
+      let height = 1;
+      while (height < row.pictureRows - row.pictureOffset && slot + height < visibleRows) {
+        if (overlayRect && y + height >= overlayRect.y - 1 && y + height <= overlayRect.y + overlayRect.height) break;
+        height++;
+      }
+      rows.push(<Box key={'slot:' + slot} height={height} width={width} paddingLeft={4} flexShrink={0}>
+        <PictureTile picture={row.picture} offset={row.pictureOffset} rows={row.pictureRows}
+          width={Math.min(width - 8, 48)} height={height} onPress={() => onAction(row, 'press')}/>
+      </Box>);
+      slot += height - 1;
       continue;
     }
     rows.push(row

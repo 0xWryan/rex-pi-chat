@@ -573,8 +573,12 @@ function inline(tokens?: Token[], style: InlineStyle = {}): string {
         }
         return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
       }
-      case 'image':
-        return wrapStyle(style, {fg: ansi.fgMuted}, () => tr('[图片] ', '[Image] ') + decodeEntities(cleanText((token as Tokens.Image).text ?? '')));
+      case 'image': {
+        const {href, text} = token as Tokens.Image;
+        const label = decodeEntities(cleanText(text ?? ''));
+        const path = !/^(?:[a-z]+:|\/\/)/i.test(href) && /\.(?:png|jpe?g|webp|gif)$/i.test(href) ? cleanText(href) : '';
+        return wrapStyle(style, {fg: ansi.fgMuted}, () => tr('[图片] ', '[Image] ') + [label, path !== label ? path : ''].filter(Boolean).join(' · '));
+      }
       case 'escape':
         return cleanText((token as Tokens.Escape).text);
       default:

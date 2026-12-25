@@ -35,6 +35,34 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         subprocess.run(['git','init','-q'],cwd=project,check=True,env=env)
         for name in ('delta-a.txt','delta-b.txt'):
             pathlib.Path(project,name).write_text(name)
+    startup = sys.argv[1].startswith('startup-')
+    if sys.argv[1]=='startup-images': env['REX_BLOCK']='image-test'
+    if startup:
+        gate = pathlib.Path(project, 'release')
+        sent = pathlib.Path(project, 'sent')
+        fake = pathlib.Path(home, 'test-pi')
+        fake.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    cmd = req['type']
+    if cmd == 'get_state':
+        while not pathlib.Path('release').exists():
+            if os.getppid()==1: sys.exit(0)
+            time.sleep(.01)
+        if pathlib.Path('release').read_text() == 'fail': sys.exit(1)
+        data = dict(sessionId='test', model=dict(id='mock', name='Mock Model', provider='test', input=['text','image']))
+    elif cmd == 'get_entries':
+        history = pathlib.Path('history')
+        data = dict(entries=json.loads(history.read_text()) if history.exists() else [],leafId='m1' if history.exists() else None)
+    elif cmd == 'prompt':
+        with open('sent','a') as out: print(json.dumps(req),file=out)
+        data = dict(disposition='started')
+    else: continue  # Leave all metadata pending to verify that it never blocks sending.
+    print(json.dumps(dict(type='response',command=cmd,id=req['id'],success=True,data=data)),flush=True)
+""")
+        fake.chmod(0o755)
+        args.extend(['--pi',str(fake),'--no-listen','--profile-startup'])
     proc = subprocess.Popen(args, cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
     def expect(text, timeout=10):
@@ -45,7 +73,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             chunk = os.read(master,65536)
             if not chunk: break
             buf += chunk
-            if text.encode() in buf and (text.startswith('\x1b') or b'\x1b[?2026l' in buf.split(text.encode(),1)[1]): return
+            if text.encode() in buf and (text.startswith(('\x1b','[pi-chat startup]')) or b'\x1b[?2026l' in buf.split(text.encode(),1)[1]): return buf
         raise AssertionError((text,buf[-1000:].decode(errors="replace")))
     def send(b):
         os.write(master,b)
@@ -56,6 +84,89 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         s.sendall(json.dumps(payload).encode()+b'\n')
         return s
     try:
+        if startup:
+            expect('Edit draft')
+            send(b'early-message')
+            expect('early-message')
+            if sys.argv[1]=='startup-images':
+                import re, base64
+                picture = pathlib.Path(project,'shot.png')
+                picture.write_bytes(pathlib.Path(root,'docs/assets/commands.png').read_bytes())
+                def click_image(history=False):
+                    buf = b''
+                    end = time.monotonic()+5
+                    while time.monotonic()<end:
+                        if not select.select([master],[],[],.1)[0]: continue
+                        buf += os.read(master,65536)
+                        hits = re.findall(rb'\x1b\[(\d+);(\d+)H\x1b_Gq=2,a=p,C=1,c=\d+,r=\d+,x=0',buf)
+                        matches = [(r,c) for r,c in hits if (int(r)<16)==history]
+                        if matches: break
+                    else: raise AssertionError(buf[-300:])
+                    row,col=matches[0]
+                    click=b'\x1b[<0;'+col+b';'+row
+                    send(click+b'M'+click+b'm')
+                    expect('Esc Back')
+                    expect('a=p,C=1,c=',5)
+                    send(b'\x1b')
+                    expect('early-message')
+                send(b'\x1b[200~'+str(picture).encode()+b'\x1b[201~')
+                click_image()
+                block=dict(type='image',data=base64.b64encode(picture.read_bytes()).decode(),mimeType='image/png')
+                entry=dict(type='message',id='m1',parentId=None,message=dict(role='user',content=[block]))
+                pathlib.Path(project,'history').write_text(json.dumps([entry]))
+                gate.touch()
+                click_image(True)
+                send(b'\x11')
+                expect('Ctrl+Q')
+                send(b'\x11')
+                expect('[pi-chat startup]')
+                assert proc.wait(timeout=6)==0 and not sent.exists()
+                sys.exit(0)
+            if sys.argv[1]=='startup-send':
+                image = pathlib.Path(project,'photo.png')
+                image.write_bytes(b'\x89PNG\r\n\x1a\n' + bytes(32))
+                send(b'\x1b[200~'+str(image).encode()+b'\x1b[201~')
+                expect('photo.png')
+            send(b'\r')
+            expect('when ready')
+            if sys.argv[1]=='startup-retry':
+                gate.write_text('fail')
+                expect('Ctrl+R Retry')
+                gate.write_text('ok')
+                send(b'\x12')
+                expect('Mock Model')
+                assert not sent.exists()
+                send(b'\r')
+            elif sys.argv[1]=='startup-cancel':
+                send(b'\x1b')
+                time.sleep(.2)
+                gate.touch()
+                expect('Mock Model')
+                assert not sent.exists()
+                send(b'\r')
+            elif sys.argv[1]=='startup-edit':
+                send(b'-edited')
+                expect('-edited')
+                gate.touch()
+                expect('Mock Model')
+                assert not sent.exists()
+                send(b'\r')
+            else:
+                send(b'\r')
+                gate.touch()
+            end = time.monotonic()+4
+            while not sent.exists() and time.monotonic()<end: time.sleep(.02)
+            time.sleep(.1)
+            requests = [json.loads(line) for line in sent.read_text().splitlines()]
+            assert len(requests)==1, requests
+            assert requests[0]['message']==('early-message-edited' if sys.argv[1]=='startup-edit' else 'early-message')
+            if sys.argv[1]=='startup-send': assert len(requests[0]['images'])==1
+            send(b'\x11')
+            expect('Ctrl+Q')
+            send(b'\x11')
+            expect('[pi-chat startup] rpc_start=')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
         if sys.argv[1] not in ('off','workbench','draft'):
             expect('Enable and ask each time',20)
             assert not list(pathlib.Path(home+'/peers').glob('*'))
@@ -267,7 +378,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

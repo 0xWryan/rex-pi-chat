@@ -26,7 +26,7 @@ import {
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, resolveOutlinePreviewOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
-import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment} from './attachments.js';
+import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment, type Picture} from './attachments.js';
 import type {Chat} from './chat.js';
 import {
   createDraftHistory, createEditorLayout, draft, edit, editorView, insert, mentionAtCursor,
@@ -34,6 +34,8 @@ import {
   prependDraft, selectAll, selectionRange, type Draft, type DraftHistory,
 } from './editor.js';
 import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
+import {inlineImages} from './image-layer.js';
+import {PictureStrip, PictureViewer} from './pictures.js';
 import {IconOverlay, type IconName} from './icons.js';
 import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
 import {renderMarkdown} from './markdown.js';
@@ -46,7 +48,7 @@ import {canExecute, executeBuiltin} from './command-executor.js';
 import {handoffCommand, peerChoices} from './peer-menu.js';
 import {callPeer, listPeers, type PeerInfo} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
-import {matchPaths, openProjectFile, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
+import {matchPaths, openProjectFile, projectFilePath, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
 import {findMatches, modalSelectedText, modalTextEndpoint, range, selectedText, type Range} from './selection.js';
 import {readLocal, searchHistory, type Session} from './sessions.js';
 import {claimUpdateNotice, findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
@@ -133,6 +135,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }, [check]);
   const [uiSettings, setUiSettings] = useState<UiSettings>(() => readUiSettings());
   const [palette, setPalette] = useState(() => applyThemePreset(uiSettings.theme));
+  const [showImages] = useState(() => inlineImages());
+  const [preview, setPreview] = useState<Picture>();
+  const [previewError, setPreviewError] = useState<string>();
   const [planMode, setPlanMode] = useState(false);
   const [todoExpanded, setTodoExpanded] = useState(false);
   const pendingPlanReviewRef = useRef(false);
@@ -143,6 +148,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const picking = useRef(false);
+  const resolvingPastes = useRef(0);
+  const [startupSend, setStartupSend] = useState<{text: string; files: Attachment[]; plan: boolean}>();
   const [focus, setFocus] = useState<'draft' | 'tools' | 'subagents'>('draft');
   const [subagentPanelOpen, setSubagentPanelOpen] = useState(false);
   const [subagentRunId, setSubagentRunId] = useState<string>();
@@ -260,22 +267,30 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [layoutEditor] = useState(createEditorLayout);
   const fullEditor = useMemo(() => layoutEditor(value, draftWidth, 5), [layoutEditor, value, draftWidth]);
   const sessionId = state.state?.sessionId;
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+  // The initial editor exists before Pi assigns a session ID. Keep the same
+  // attachment bucket through that transition, even for an in-flight picker.
+  const firstSession = useRef<string>(undefined);
+  firstSession.current ??= sessionId;
+  function attachmentKey(id?: string) {
+    return id === firstSession.current ? '' : id ?? '';
+  }
+  const fileKey = attachmentKey(sessionId);
+  const liveFileKey = () => attachmentKey(chat.snapshot().state?.sessionId);
   const firstQuestion = state.items.find(item => item.kind === 'user');
   const hasConversation = Boolean(firstQuestion);
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
-  const files = useMemo(() => attachments.get(sessionId ?? '') ?? [], [attachments, sessionId]);
+  const files = useMemo(() => attachments.get(fileKey) ?? [], [attachments, fileKey]);
   useLayoutEffect(() => {
     if (!peerServer) return;
     peerServer.isComposerBusy = () => Boolean(
       currentValue.current.text
-      || (attachmentsRef.current.get(sessionIdRef.current ?? '')?.length ?? 0)
+      || (attachmentsRef.current.get(liveFileKey())?.length ?? 0)
       || picking.current,
     );
     return () => { peerServer.isComposerBusy = undefined; };
   }, [peerServer]);
   const filenames = useMemo(() => files.map(file => file.name), [files]);
+  const pictures = useMemo(() => files.filter((file): file is Picture => 'image' in file), [files]);
   const aboveWidgets = state.widgets;
   const widgetDockRows = extensionWidgetsHeight(aboveWidgets);
   const baseLayout = useMemo(
@@ -299,11 +314,12 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const dockBudget = Math.max(0, baseLayout.chatRows - 4);
   const effectiveWidgetRows = widgetDockRows > 0 && widgetDockRows <= dockBudget ? widgetDockRows : 0;
   const effectiveTodoRows = rawTodoRows > 0 && rawTodoRows <= Math.max(0, dockBudget - effectiveWidgetRows) ? rawTodoRows : 0;
-  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows - effectiveTodoRows));
+  const previewRows = showImages && pictures.length && dockBudget >= effectiveWidgetRows + effectiveTodoRows + 4 ? 4 : 0;
+  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows - effectiveTodoRows - previewRows));
   const subagentDockRequested = subagentPanelOpen && activeSubagentRun && maxSubagentDock >= 8
     ? subagentPanelLayout(activeSubagentRun, baseLayout.lane, maxSubagentDock).totalHeight
     : 0;
-  const requestedDock = subagentDockRequested + effectiveTodoRows + effectiveWidgetRows;
+  const requestedDock = subagentDockRequested + effectiveTodoRows + effectiveWidgetRows + previewRows;
   const layout = useMemo(
     () => requestedDock > 0
       ? layoutFor(columns, height, fullEditor.lineCount, requestedSidebar, files.length > 0, requestedDock)
@@ -313,7 +329,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const showWidgetDock = layout.dockHeight > 0 && effectiveWidgetRows > 0;
   const showTodoDock = layout.dockHeight > 0 && effectiveTodoRows > 0 && Boolean(turnTodos);
   const subagentDockHeight = layout.dockHeight > 0
-    ? Math.max(0, layout.dockHeight - (showWidgetDock ? effectiveWidgetRows : 0) - (showTodoDock ? effectiveTodoRows : 0))
+    ? Math.max(0, layout.dockHeight - previewRows - (showWidgetDock ? effectiveWidgetRows : 0) - (showTodoDock ? effectiveTodoRows : 0))
     : 0;
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
@@ -408,9 +424,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     const restored = !old || hasConversation ? readLocal(draftKey) : '';
     const saved = values.current.get(sessionId) ?? draft(restored);
-    if (old || !currentValue.current.text) {
+    if (old || (!currentValue.current.text && !startupSend && !files.length)) {
       currentValue.current = saved;
       setValue(saved);
+    }
+    // Do not mix an older saved draft into the message submitted at startup.
+    if (!old && saved.text && saved !== currentValue.current && !stashedDraftRef.current) {
+      stashedDraftRef.current = saved;
     }
     if (old) clearFeedback();
     setFind(undefined);
@@ -450,8 +470,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       if (targetId) {
         const restored = update.files;
         setAttachments(old => {
-          const {files: merged} = mergeAttachments(old.get(targetId) ?? [], restored, update.mode, maxBytes);
-          return setBoundedMap(old, targetId, merged, MAX_ATTACHMENT_SESSIONS);
+          const {files: merged} = mergeAttachments(old.get(attachmentKey(targetId)) ?? [], restored, update.mode, maxBytes);
+          return setBoundedMap(old, attachmentKey(targetId), merged, MAX_ATTACHMENT_SESSIONS);
         });
       }
     }
@@ -911,7 +931,22 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   } else if (!small && !panel && focus === 'draft') {
     cursor = {x: layout.laneLeft + 4 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
-  setCursorPosition(cursor);
+  setCursorPosition(preview ? undefined : cursor);
+
+  useEffect(() => {
+    if (extension) setPreview(undefined);
+  }, [extension]);
+  useEffect(() => {
+    setPreview(undefined);
+  }, [fileKey]);
+  function showPicture(picture: Picture) {
+    setPreviewError(undefined);
+    setPreview(picture);
+  }
+  function viewPicture(picture: Picture) {
+    if (showImages) showPicture(picture);
+    else void previewImage(picture).catch(error => showFeedback(errorText(error), 'warning'));
+  }
 
   useEffect(() => {
     if (!onBindPeerNotice) return;
@@ -946,7 +981,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     showFeedback(phase === 'working' || phase === 'stopping'
       ? tr('这轮结束后可以', 'After this turn you can ') + action
-      : phase === 'offline' ? tr('Pi 已断开 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+Q to quit') : tr('请稍候 · Pi 正在准备', 'Pi is starting…'));
+      : phase === 'offline' ? tr('Pi 已断开 · Ctrl+R 重试 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+R Retry · Ctrl+Q Quit') : tr('请稍候 · Pi 正在准备', 'Pi is starting…'));
     return false;
   }
 
@@ -1003,7 +1038,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   useEffect(() => {
-    if (!ready || extension || menu || small) return;
+    if (!ready || extension || menu || small || startupSend) return;
     if (peerIntro.current) {
       peerIntro.current = false;
       openPeerSettings(true);
@@ -1013,7 +1048,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     checkedUpdates.current = true;
     const existingProfile = !listener.initial.firstRun && !listener.initial.invalid && listenStatus !== 'failed';
     const hasPendingDraft = Boolean(
-      currentValue.current.text || (attachmentsRef.current.get(sessionIdRef.current ?? '')?.length ?? 0),
+      currentValue.current.text || (attachmentsRef.current.get(liveFileKey())?.length ?? 0),
     );
     if ((!existingProfile || !hasPendingDraft) && claimUpdateNotice(pkg.version + '-workbench', existingProfile)) {
       showOptions(
@@ -1028,7 +1063,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ),
       );
     }
-  }, [ready, extension, menu, small]);
+  }, [ready, extension, menu, small, startupSend]);
 
   function renamePeer(name: string) {
     if (!peerServer) return showFeedback(noListener);
@@ -1038,14 +1073,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   async function pickAttachment(source: 'disk' | 'clipboard') {
-    const currentSession = chat.snapshot().state?.sessionId;
-    if (!currentSession) return showFeedback(tr('Pi 尚未就绪，请连接后再添加附件', 'Wait for Pi before adding files'), 'input');
+    const currentSession = liveFileKey();
     if (picking.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
+    setStartupSend(undefined);
     picking.current = true;
     try {
       const added = await pickNativeAttachments(source);
       if (!added.length) return;
-      if (chat.snapshot().state?.sessionId !== currentSession) {
+      if (liveFileKey() !== currentSession) {
         showFeedback(tr('会话已切换，请重新添加附件', 'Session changed. Attach again'), 'input');
         return;
       }
@@ -1070,7 +1105,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   function manageAttachments() {
     clearFeedback();
     if (!attachmentTools.disk && !attachmentTools.clipboard && !files.length) return pickReference();
-    const targetSession = sessionId;
+    const targetSession = fileKey;
     const size = (n: number) =>
       n < 1024 ? n + ' B' : n < 1048576 ? Math.ceil(n / 1024) + ' KiB' : (n / 1048576).toFixed(1) + ' MiB';
     showOptions(
@@ -1082,18 +1117,17 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ...(attachmentTools.clipboard
           ? [{label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')}]
           : []),
-        ...files
-          .filter((f) => attachmentTools.preview && 'image' in f)
+        ...pictures
+          .filter(() => showImages || attachmentTools.preview)
           .map((file) => ({
             label: file.name,
             detail: tr('预览', 'Preview'),
-            action: () => void previewImage(file).catch((e) => showFeedback(errorText(e), 'warning')),
+            action: () => viewPicture(file),
           })),
         ...files.map((file) => ({
           label: file.name,
           detail: size(file.size) + ' · ' + tr('移除', 'Remove'),
           action: () => {
-            if (!targetSession) return;
             setAttachments((old) => {
               const remaining = (old.get(targetSession) ?? []).filter((f) => f !== file);
               const next = new Map(old);
@@ -1108,7 +1142,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               {
                 label: tr('移除所有附件', 'Remove all attachments'),
                 action: () => {
-                  if (!targetSession) return;
                   showOptions('attachments', [
                     {label: tr('取消', 'Cancel'), action: () => {}},
                     {
@@ -1998,8 +2031,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     if (prevFiles.length && targetSession) {
       setAttachments(old => {
-        const {files: merged} = mergeAttachments(old.get(targetSession) ?? [], prevFiles, 'prepend', maxBytes);
-        return setBoundedMap(old, targetSession, merged, MAX_ATTACHMENT_SESSIONS);
+        const {files: merged} = mergeAttachments(old.get(attachmentKey(targetSession)) ?? [], prevFiles, 'prepend', maxBytes);
+        return setBoundedMap(old, attachmentKey(targetSession), merged, MAX_ATTACHMENT_SESSIONS);
       });
     }
   }
@@ -2237,7 +2270,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
-    if (picking.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
+    if (picking.current || resolvingPastes.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
+    if (state.phase === 'connecting' && !state.state && (value.text.trim() || files.length)
+        && !/^[!/]/.test(value.text.trimStart())) {
+      clearFeedback();
+      setStartupSend({text: value.text, files, plan: planMode});
+      return;
+    }
     if (!files.length) return executeCommand(value.text, mode, value);
     const live = chat.snapshot();
     const liveSession = live.state?.sessionId;
@@ -2260,7 +2299,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     const prevDraftSeq = live.draft?.sequence ?? 0;
     setAttachments(old => {
       const next = new Map(old);
-      next.delete(liveSession);
+      next.delete(attachmentKey(liveSession));
       return next;
     });
     if (value.text.trim()) pushBoundedHistory(historyRef.current, value.text);
@@ -2294,6 +2333,19 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       });
     }
   }
+
+  // Keep the submitted draft visible. Never send edits, restored drafts or
+  // commands automatically, or carry an armed submission across a failed start.
+  useEffect(() => {
+    if (!startupSend) return;
+    if (startupSend.text !== value.text || startupSend.files !== files || startupSend.plan !== planMode) {
+      setStartupSend(undefined);
+      return;
+    }
+    if (state.phase === 'connecting') return;
+    setStartupSend(undefined);
+    if (ready && chat.snapshot().phase === 'ready' && !extension && !menu && !picking.current && !resolvingPastes.current) submit();
+  }, [startupSend, value.text, files, planMode, state.phase, extension, menu]);
 
   function runWithDraft(item: SlashItem, saved: Draft) {
     if (item.fromPi) {
@@ -2439,6 +2491,22 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
     endDraftDrag();
+    if (preview) {
+      if (key.escape || (key.ctrl && (input === 'c' || input === 'q'))) setPreview(undefined);
+      else if (!key.ctrl && input.toLowerCase() === 'o' && attachmentTools.preview) {
+        void previewImage(preview).catch(error => setPreviewError(errorText(error)));
+      }
+      return;
+    }
+    if (startupSend && (key.escape || (key.ctrl && input === 'c'))) {
+      setStartupSend(undefined);
+      return;
+    }
+    if (!panel && state.phase === 'offline' && key.ctrl && input.toLowerCase() === 'r') {
+      setStartupSend(undefined);
+      void chat.reload();
+      return;
+    }
     if (!small && !panel && !find && focus === 'draft') {
       if (key.super && input.toLowerCase() === 'a') return setValue(selectAll(value));
       if (key.super && input.toLowerCase() === 'c') return copyDraftSelection();
@@ -2866,7 +2934,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   useInput(keyInput);
   usePaste(text => {
-    if (small) return;
+    if (small || preview) return;
     if (panel?.field) setField(old => insert(old, extension?.method === 'input' || menu?.kind === 'rename' || menu?.kind === 'peerName' ? oneLine(text) : text));
     else if (panel?.search) {
       setQuery(old => insert(old, oneLine(text)));
@@ -2885,9 +2953,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         });
         return;
       }
-      const pasteSession = chat.snapshot().state?.sessionId;
+      const pasteSession = liveFileKey();
+      resolvingPastes.current++;
+      setStartupSend(undefined);
       void resolvePastedPaths(text, chat.options.cwd).then(async resolved => {
-        if (chat.snapshot().state?.sessionId !== pasteSession) return;
+        if (liveFileKey() !== pasteSession) return;
         if (!resolved) {
           historyIndex.current = -1;
           setValue(old => pasteDraft(old, text));
@@ -2895,15 +2965,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         }
         const notes: string[] = [];
         if (resolved.imagePaths.length > 0) {
-          if (!pasteSession) {
-            historyIndex.current = -1;
-            setValue(old => pasteDraft(old, text));
-            showFeedback(tr('Pi 尚未就绪，图片暂以路径粘贴', 'Pi not ready. Pasting the path'), 'input');
-            return;
-          }
           try {
             const added = await readAttachments(resolved.imagePaths);
-            if (chat.snapshot().state?.sessionId !== pasteSession) return;
+            if (liveFileKey() !== pasteSession) return;
             if (added.length) {
               const existing = attachmentsRef.current.get(pasteSession) ?? [];
               const merged = mergeAttachments(existing, added, 'append', maxBytes);
@@ -2917,14 +2981,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               }
             }
           } catch (error) {
-            if (chat.snapshot().state?.sessionId !== pasteSession) return;
+            if (liveFileKey() !== pasteSession) return;
             showFeedback(tr('挂载图片失败 · ', 'Image failed · ') + errorText(error), 'warning');
           }
         }
         const mentionTokens = resolved.mentions.map(rel => '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel));
         const inlineParts = [...mentionTokens, ...resolved.passthrough];
         if (inlineParts.length > 0) {
-          if (chat.snapshot().state?.sessionId !== pasteSession) return;
+          if (liveFileKey() !== pasteSession) return;
           const joined = inlineParts.join(' ');
           historyIndex.current = -1;
           setValue(old => {
@@ -2943,10 +3007,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         }
         if (notes.length > 0) showFeedback(notes.join(' · '), 'success');
       }).catch(() => {
-        if (chat.snapshot().state?.sessionId !== pasteSession) return;
+        if (liveFileKey() !== pasteSession) return;
         historyIndex.current = -1;
         setValue(old => pasteDraft(old, text));
-      });
+      }).finally(() => { resolvingPastes.current--; });
     }
   });
 
@@ -2985,6 +3049,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const terminalEvent = useEffectEvent((event: TerminalEvent) => {
     if (event.kind === 'scheme') {
       setPalette(applyScheme(event.scheme));
+      return;
+    }
+    if (preview) {
+      if (event.kind === 'click') setPreview(undefined);
       return;
     }
     if (small) return;
@@ -3285,13 +3353,16 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const hasExpandableSteps = useMemo(() => items.some(i => i.kind === 'tool' || i.kind === 'thinking'), [items]);
   if (small) return <Text color={color.secondary}>{tr('请放大窗格 · Ctrl+Q 退出', 'Enlarge pane · Ctrl+Q Quit')}</Text>;
 
+  if (preview) return <PictureViewer picture={preview} width={columns} height={height}
+    canOpen={Boolean(attachmentTools.preview)} error={previewError}/>;
+
   const w = layout.lane;
   const toast = feedback?.kind !== 'input' ? feedback : undefined;
   const switching = state.phase === 'switching';
   const offline = state.phase === 'offline';
   const inputWarning = feedback?.kind === 'input' ? feedback.text : '';
   const statusIsLiveActivity = Boolean(animating && !nativeSelect && !inputWarning && state.activity);
-  const statusText = offline ? tr('Pi 已断开 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+Q to quit')
+  const statusText = offline ? tr('Pi 已断开 · Ctrl+R 重试 · Ctrl+Q 退出', 'Pi disconnected · Ctrl+R Retry · Ctrl+Q Quit')
     : nativeSelect ? tr('原生选择模式 · Ctrl+Y 恢复鼠标操作', 'Native selection · Ctrl+Y to restore mouse')
     : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
@@ -3345,7 +3416,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ];
         if (ready && !item.localOnly) options.unshift({label: tr('编辑', 'Edit'), detail: tr('分叉并编辑', 'Fork and edit'), action: () => void chat.revisit(turn, false)});
         if (!item.localOnly && item.failed) options.unshift({label: tr('重试', 'Retry'), action: () => retry(turn)});
-        if (attachmentTools.preview && !item.localOnly && item.text.includes('[图片]') && item.id !== 'pending-prompt') {
+        if ((showImages || attachmentTools.preview) && item.pictures?.length) {
+          const pictures = item.pictures;
+          options.push({label: tr('预览图片', 'Preview image'), action: () => {
+            if (pictures.length === 1) return viewPicture(pictures[0]!);
+            showOptions('message', pictures.map(file => ({label: file.name, action: () => viewPicture(file)})));
+          }});
+        } else if (attachmentTools.preview && !item.localOnly && item.text.includes('[图片]') && item.id !== 'pending-prompt') {
           options.push({label: tr('预览图片', 'Preview image'), action: () => {
             const reqId = ++serial.current;
             const reqSession = chat.snapshot().state?.sessionId;
@@ -3388,6 +3465,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         return showOptions('code', rendered.map(r => ({label: cleanText(r.text)})), subtitle);
       }
     } else if (action === 'press') {
+      if (row.picture) return viewPicture(row.picture);
       if (row.supervisor && !row.supervisor.resolved) {
         return openSupervisorDecision(row.supervisor.requestId, row.supervisor.agent);
       }
@@ -3403,6 +3481,17 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       }
       const target = targetAt(row.text, x - (row.marker ? 3 : 0));
       if (!target) return;
+      if (showImages && !/^https?:/.test(target) && /\.(png|jpe?g|gif|webp)$/i.test(target)) {
+        const req = ++serial.current;
+        try {
+          const [file] = await readAttachments([await projectFilePath(chat.options.cwd, target)]);
+          if (!file || !('image' in file)) throw new Error(tr('图片格式不受支持', 'Unsupported image format'));
+          if (req === serial.current && sessionId === chat.snapshot().state?.sessionId) showPicture(file);
+        } catch (error) {
+          showFeedback(errorText(error), 'warning');
+        }
+        return;
+      }
       const opening = /^https?:/.test(target)
         ? workspace ? openInRex(workspace, target) : undefined
         : openProjectFile(chat.options.cwd, target);
@@ -3470,12 +3559,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
                   onPrevRun={ui.onPrevSubagentRun}
                   onNextRun={ui.onNextSubagentRun}/>}
                 {showTodoDock && turnTodos && <TodoDock summary={turnTodos} width={w} expanded={todoExpanded} theme={palette} onToggle={ui.onToggleTodos}/>}
+                {previewRows > 0 && (overlayRect ? <Box height={previewRows}/> :
+                  <PictureStrip pictures={pictures} width={w} onSelect={showPicture}/>)}
                 {showWidgetDock && <ExtensionWidgets widgets={aboveWidgets} width={w} theme={palette}/>}
               </Box>
           )}
           <StatusBar width={w} hidden={Boolean(modal)} find={Boolean(find && findView)} findRow={findView?.rows[0]}
             matchCount={matches.length} matchIndex={matchIndex}
-            toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={state.activity}
+            toast={toast} statusIsLiveActivity={statusIsLiveActivity} activity={startupSend ? tr('连接后发送 · Esc 取消', 'Send when ready · Esc Cancel') : state.activity}
             startedAt={state.turnStartedAt} streamChars={liveStreamChars} showRate={!hasRunningTool} animating={animating}
             statusText={statusText} idleHints={idleHints} statusTone={statusTone}
             subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} scrollPercent={scrollPercent} showStop={showStop} theme={palette}

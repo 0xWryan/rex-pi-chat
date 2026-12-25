@@ -1,3 +1,4 @@
+import {messagePictures, type Picture} from './attachments.js';
 import {tr} from './locale.js';
 import type {PiEvent} from './rpc.js';
 import type {activeEntries, PiMessage} from './sessions.js';
@@ -6,7 +7,7 @@ import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js'
 export type ReplyDetails = {model?: string; provider?: string; durationMs?: number; input?: number; output?: number; cost?: number; turnIndex?: number};
 export type ModelState = {provider?: string; id: string; name?: string; level?: string};
 export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
-type MessageItem = {kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; localOnly?: boolean; reply?: ReplyDetails};
+type MessageItem = {pictures?: Picture[]; kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; localOnly?: boolean; reply?: ReplyDetails};
 export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean; durationMs?: number};
 export type SupervisorRequestItem = {
   kind: 'supervisor';
@@ -20,6 +21,7 @@ export type SupervisorRequestItem = {
   replyText?: string;
 };
 export type ToolItem = {
+  pictures?: Picture[];
   kind: 'tool'; id: string; name: string; args?: unknown;
   status: 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'incomplete';
   output: string; duration?: number;
@@ -318,6 +320,8 @@ export class Transcript {
       case 'user': {
         const item = this.add('user', userText(message.content));
         if (item) {
+          const pictures = messagePictures(message.content);
+          if (pictures) item.pictures = pictures;
           item.timestamp = message.timestamp;
           this.userTurns++;
           this.lastUser = this.entries.length - 1;
@@ -361,6 +365,8 @@ export class Transcript {
           }
           last = this.add('assistant', contentText(blocks)) ?? last;
         }
+        const pictures = messagePictures(message.content);
+        if (last && pictures) last.pictures = pictures;
         if (last && message.stopReason !== 'toolUse' && message.stopReason !== 'pending' && message.stopReason !== 'deferred') {
           last.reply = {
             model: message.model,
@@ -385,6 +391,7 @@ export class Transcript {
         this.tool(message.toolCallId, {
           name: message.toolName,
           output: contentText(message.content),
+          pictures: messagePictures(message.content),
           status: message.isError ? 'failed' : 'done',
           ...('details' in message && message.details !== undefined ? {details: message.details} : {}),
         });
@@ -415,6 +422,7 @@ export class Transcript {
 
   tool(id: string, update: Partial<Omit<ToolItem, 'kind' | 'id'>>): void {
     const cleanUpdate: Partial<Omit<ToolItem, 'kind' | 'id'>> = {};
+    if (update.pictures) cleanUpdate.pictures = update.pictures;
     if (update.name !== undefined) cleanUpdate.name = update.name;
     if (update.args !== undefined) cleanUpdate.args = update.args;
     if (update.status !== undefined) cleanUpdate.status = update.status;

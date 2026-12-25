@@ -30,6 +30,10 @@ Run `pi-chat login PROVIDER --lang en` with your Pi provider ID to sign in and l
 pi-chat --lang en
 ```
 
+While connecting, type, paste, or attach files. Press Enter to send one message when Pi is ready. Esc or editing cancels automatic sending and keeps the draft. Commands starting with `/` or `!` are never queued at startup. If startup fails, press Ctrl+R to retry, then Enter to send the draft.
+
+Run `pi-chat --profile-startup` and quit with Ctrl+Q to see elapsed milliseconds since Node.js started. Subtract `rpc_start` from `get_state` for the first Pi response and `ui_ready` from `ready` for the remaining wait after UI initialization. A negative wait means Pi finished first. The launcher respects `NODE_COMPILE_CACHE` and otherwise uses `${XDG_CACHE_HOME:-$HOME/.cache}/rex-pi-chat/node`. Set `NODE_DISABLE_COMPILE_CACHE=1` to compare without caching.
+
 Ask “Where do the tests live in this project?” Press Esc to stop generation, F1 for help or Ctrl+Q to quit.
 
 | Goal | Action |

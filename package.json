@@ -53,6 +53,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
+    "@silvia-odwyer/photon-node": "0.3.4",
     "ink": "8.0.0",
     "marked": "18.4.1",
     "react": "19.3.1",

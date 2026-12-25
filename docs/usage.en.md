@@ -53,7 +53,11 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 
 Type `@` at the start or after whitespace to browse project paths. Type a second `@` in the empty picker for a literal character. Search for `app:120-180` to insert a path and line range. Pi reads referenced files on demand. Search skips hidden entries, symlinks and node_modules, with limits of 3,000 directories and 15,000 files.
 
-Use **Ctrl+G** to manage attachments or choose a path. On macOS, select multiple files from disk, paste text with Cmd+V and images with Ctrl+V. Linux uses Zenity or KDialog for one file at a time, wl-paste or xclip for PNGs and xdg-open for previews. Over SSH, these tools use the desktop of the machine running Pi Chat. Path selection works without a GUI.
+Use **Ctrl+G** to manage attachments or choose a path. On macOS, select multiple files from disk, paste text with Cmd+V and images with Ctrl+V. Linux uses Zenity or KDialog for one file at a time, wl-paste or xclip for PNGs and xdg-open to open originals. Over SSH, these tools use the desktop of the machine running Pi Chat. Path selection works without a GUI.
+
+Rex and Kitty display attachment thumbnails and inline pictures from messages and tool results. Click a picture or a project image path in a reply to enlarge it. Esc or another click returns to chat. O opens the original in a desktop viewer when available. Use Ctrl+G if the pane is too small for thumbnails. Remote images are never fetched automatically.
+
+PNG, JPEG, GIF and WebP previews are static and limited to 24 megapixels per picture. History previews show up to 32 pictures totaling 16 MiB per message. Use `PI_CHAT_IMAGES=0 pi-chat` to disable inline pictures. Other terminals, tmux and screen default to text. Use `PI_CHAT_IMAGES=1 pi-chat` only if your terminal supports Kitty graphics.
 
 Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB and attachments together up to 16 MiB per message. Sending shares content with Pi and the model and stores it in session history. Use an image-capable model for images. Unsent attachments and scroll positions last for this run. Text drafts persist in plain text under `pi-chat/local` with mode `0600`. Blank sessions share a draft per project. Clearing the composer removes the saved draft.
 

@@ -10,7 +10,7 @@ import type {RpcCommand} from '@earendil-works/pi-coding-agent';
 import {attachmentMarker, oneLine} from './text.js';
 import {executable} from './doctor.js';
 
-type Image = NonNullable<Extract<RpcCommand, {type: 'prompt'}>['images']>[number];
+export type Image = NonNullable<Extract<RpcCommand, {type: 'prompt'}>['images']>[number];
 export type Attachment = {name: string; size: number} & ({image: Image} | {text: string});
 const execute = promisify(execFile);
 export const maxBytes = 16 * 1024 * 1024;
@@ -59,6 +59,27 @@ function base64DecodedSize(base64: string): number {
   if (!len) return 0;
   const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   return Math.max(0, Math.floor((len * 3) / 4) - pad);
+}
+
+export type Picture = Attachment & {image: Image};
+
+// Keep references to existing RPC data. Only visible pictures are decoded.
+export function messagePictures(content: unknown): Picture[] | undefined {
+  if (!Array.isArray(content)) return;
+  const pictures: Picture[] = [];
+  let total = 0;
+  for (const block of content) {
+    if (pictures.length >= 32) break;
+    if (block?.type !== 'image' || typeof block.data !== 'string') continue;
+    const size = base64DecodedSize(block.data);
+    if (!size || size > maxBytes - total) continue;
+    const mimeType = imageType(Buffer.from(block.data.slice(0, 16), 'base64'));
+    if (!mimeType) continue;
+    total += size;
+    const name = tr('图片 ', 'Image ') + (pictures.length + 1) + '.' + mimeType.slice(6);
+    pictures.push({name, size, image: {type: 'image', mimeType, data: block.data}});
+  }
+  return pictures.length ? pictures : undefined;
 }
 
 export function attachment(name: string, bytes: Buffer): Attachment {

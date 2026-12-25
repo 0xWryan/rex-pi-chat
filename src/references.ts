@@ -201,15 +201,20 @@ async function findInPath(name: string): Promise<string | undefined> {
   }
 }
 
-export async function openProjectFile(cwd: string, target: string): Promise<void> {
-  const lineMatch = target.match(/:(\d+)(?::(\d+)|-\d+)?$/);
-  const suffix = lineMatch?.[0] ?? '';
-  const gotoLine = lineMatch ? `:${lineMatch[1]}${lineMatch[2] ? ':' + lineMatch[2] : ''}` : '';
-  const file = await realpath(resolve(cwd, target.slice(0, target.length - suffix.length)));
+export async function projectFilePath(cwd: string, target: string): Promise<string> {
+  const file = await realpath(resolve(cwd, target));
   const path = relative(await realpath(cwd), file);
   if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path) || !(await stat(file)).isFile()) {
     throw new Error(tr('仅可打开项目内的文件', 'Only project files can be opened'));
   }
+  return file;
+}
+
+export async function openProjectFile(cwd: string, target: string): Promise<void> {
+  const lineMatch = target.match(/:(\d+)(?::(\d+)|-\d+)?$/);
+  const suffix = lineMatch?.[0] ?? '';
+  const gotoLine = lineMatch ? `:${lineMatch[1]}${lineMatch[2] ? ':' + lineMatch[2] : ''}` : '';
+  const file = await projectFilePath(cwd, target.slice(0, target.length - suffix.length));
 
   const gotoArgs = gotoLine ? ['--goto', file + gotoLine] : [file];
   if (process.platform === 'darwin') {

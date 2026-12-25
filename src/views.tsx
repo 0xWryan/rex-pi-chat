@@ -5,6 +5,8 @@ import {memo, type ReactNode} from 'react';
 import type {Snapshot} from './chat.js';
 import type {ForkOrigin} from './sessions.js';
 import {highlightCodeLine, renderDiffLines, renderHistoryMarkdown, renderMarkdown, type RenderedRow} from './markdown.js';
+import type {Picture} from './attachments.js';
+import {inlineImages} from './image-layer.js';
 import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
@@ -129,6 +131,9 @@ export const Toast = memo(function Toast({feedback, width, onQuote}: {
 
 
 export type ChatRow = RenderedRow & {
+  picture?: Picture;
+  pictureOffset?: number;
+  pictureRows?: number;
   bubble?: {textWidth: number; turn: number; edge?: 'top' | 'bottom'; first?: boolean; time?: string};
   status?: {text: string; tone: string; delta?: boolean};
   copy?: string;
@@ -890,7 +895,7 @@ function isStep(item?: Item): item is Step {
 }
 
 function isExploration(item?: Item): item is ToolItem {
-  return item?.kind === 'tool' && !item.parentId && item.status === 'done'
+  return item?.kind === 'tool' && !item.parentId && !item.pictures?.length && item.status === 'done'
     && ['read', 'ls', 'find', 'grep'].includes(item.name);
 }
 
@@ -1093,6 +1098,16 @@ function chatRowsAt(
   const isPlainStep = (item?: Item): item is Step =>
     isStep(item) && (item.kind === 'thinking' ? !item.streaming
       : !subagents.nestedToolIds.has(item.id) && !isMultiSubagentTool(item));
+  const picturesEnabled = inlineImages();
+  function pushPictures(pictures: Picture[] | undefined, anchor: number) {
+    if (!picturesEnabled || !pictures) return;
+    const pictureRows = Math.min(10, Math.max(5, Math.floor(width / 5)));
+    for (const picture of pictures) {
+      for (let pictureOffset = 0; pictureOffset < pictureRows; pictureOffset++) {
+        rows.push({text: '', skipSelection: true, anchor, picture, pictureOffset, pictureRows});
+      }
+    }
+  }
   const pushForkBanner = () => {
     rows.push(FORK_BANNER_ROW, BLANK_ROW);
   };
@@ -1144,6 +1159,7 @@ function chatRowsAt(
         failedCommands.clear();
         if (!item.localOnly) turn++;
         pushCached(userRows(item, width, anchor, item.localOnly ? -1 : turn));
+        pushPictures(item.pictures, anchor);
         break;
       case 'thinking':
         if (item.streaming) continue;
@@ -1151,6 +1167,7 @@ function chatRowsAt(
         break;
       case 'assistant':
         pushCached(assistantRows(item, width, expanded, anchor));
+        pushPictures(item.pictures, anchor);
         if (item.reply) {
           const changedFiles = turnFileChanges(items, i);
           if (rows.at(-1)?.text || rows.at(-1)?.codeEnd) rows.push(BLANK_ROW);
@@ -1175,6 +1192,7 @@ function chatRowsAt(
           }
         }
         pushCached(toolRows(item, width, expanded.has(item.id), spinner, anchor, subagents.childrenByParent.get(item.id)));
+        pushPictures(item.pictures, anchor);
         break;
       }
       case 'error':
@@ -1192,7 +1210,7 @@ function chatRowsAt(
     }
     if (isPlainStep(item) && isPlainStep(items[i + 1])) continue;
     const last = rows.at(-1);
-    if (last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push(BLANK_ROW);
+    if (last?.picture || last?.text || last?.bubble || last?.copy || last?.surface || last?.codeEnd) rows.push(BLANK_ROW);
   }
   if (forkIndex === items.length) pushForkBanner();
   return rows;

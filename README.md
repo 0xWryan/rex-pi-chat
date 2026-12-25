@@ -60,7 +60,11 @@ pi-chat
 
 遇到启动问题时，运行 `pi-chat doctor --json` 获取便于反馈的诊断信息。源码环境可用 `npm run --silent start -- doctor --json`。检查只判断可执行文件是否存在且有执行权限，不启动外部工具，也不验证登录或模型可用性。找不到 Pi 或 Git 时退出码为 1，缺少可选工具或重定向输出不影响结果。进入会话后可用 `/inspect` 查看详细状态，其中可能有会话标识，请勿直接公开截图。
 
+运行 `pi-chat --profile-startup`，按 Ctrl+Q 正常退出后可看到各阶段相对 Node.js 进程启动的累计毫秒数。用 `get_state - rpc_start` 估算 Pi 首次响应耗时，用 `ready - ui_ready` 估算界面启动后还要等多久（负数表示 Pi 已提前就绪）。计时不包含 Shell 启动和终端绘制。启动脚本默认把 Node.js 编译缓存放在 `${XDG_CACHE_HOME:-$HOME/.cache}/rex-pi-chat/node`，保留已有的 `NODE_COMPILE_CACHE` 设置。可用 `NODE_DISABLE_COMPILE_CACHE=1 pi-chat --profile-startup` 对照测试。
+
 ### 第一次对话
+
+看到 Connecting 时就能输入、粘贴和添加附件。按 Enter 可让一条普通消息在连接成功后发送，按 Esc 或修改内容会取消自动发送并保留草稿。以 `/` 或 `!` 开头的命令不会自动排队。如果连接失败，按 Ctrl+R 重试，确认草稿后再按 Enter。
 
 可以先问「请说明这个项目的启动入口和测试命令，暂时不要修改文件」。按 `Esc` 停止生成，`F1` 查看帮助，`Ctrl+Q` 退出。更多操作见[快捷键与数据保存说明](docs/usage.md)。
 

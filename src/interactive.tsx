@@ -1,16 +1,13 @@
 import {render} from 'ink';
-import {basename, resolve, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {type ReactNode, useLayoutEffect} from 'react';
 
 import {App} from './app.js';
-import {Chat} from './chat.js';
+import type {Chat} from './chat.js';
 import {IconContext, IconLayer} from './icons.js';
-import type {Language} from './locale.js';
-import {makePeerId, peersDir} from './peer-bus.js';
 import {type PeerPolicy, startPeerListener} from './peer-listener.js';
 import {frameRate, mouseOff, mouseOn, schemeOff, TerminalInput} from './terminal.js';
-import {errorText, oneLine} from './text.js';
+import {errorText} from './text.js';
+import {inlineImages} from './image-layer.js';
 import {rexContext} from './workspace.js';
 
 const SIGNAL_EXIT_CODE: Record<'SIGINT' | 'SIGHUP' | 'SIGTERM', number> = {
@@ -42,42 +39,15 @@ function IconTeardown({
   return <IconContext.Provider value={icons}>{children}</IconContext.Provider>;
 }
 
-export type InteractiveOptions = {
-  cwd: string;
-  language: Language;
-  pi: string;
-  session?: string;
-  name?: string;
-  noListen: boolean;
-  policy?: 'confirm' | 'auto';
-};
-
-export async function runInteractive(options: InteractiveOptions): Promise<void> {
-  const {cwd, language, pi, session, name, noListen, policy} = options;
-  const executable = pi.includes(sep) || pi.includes('/') ? resolve(pi) : pi;
+export async function runTerminal(
+  chat: Chat,
+  peerId: string,
+  peerName: string,
+  override: PeerPolicy | undefined,
+  mark?: (stage: string) => void,
+): Promise<void> {
   const terminal = new TerminalInput(process.stdin);
-  const peerId = makePeerId();
-  const peerName =
-    oneLine(name ?? '')
-      .replace(/^@+/, '')
-      .trim() ||
-    basename(cwd).replace(/^@+/, '') ||
-    peerId;
-  const orchestratorExt = fileURLToPath(new URL('./orchestrator-extension.js', import.meta.url));
-  const chat = new Chat({
-    cwd,
-    executable,
-    session,
-    extensions: [orchestratorExt],
-    env: {
-      PI_CHAT_LANG: language,
-      PI_CHAT_PEER_ID: peerId,
-      PI_CHAT_PEER_NAME: peerName,
-      PI_CHAT_PEERS_DIR: peersDir(),
-    },
-  });
   let onPeerNotice: ((note: string) => void) | undefined;
-  const override: PeerPolicy | undefined = noListen ? 'off' : policy;
   const listener = await startPeerListener(chat, {
     id: peerId,
     name: peerName,
@@ -86,7 +56,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
   });
   // Ink probes the keyboard during render. Disable TTY echo before the reply
   // arrives so it cannot leave visible control codes on the transparent top row.
-  const icons = rexContext() ? new IconLayer() : undefined;
+  const icons = rexContext() || inlineImages() ? new IconLayer() : undefined;
   let iconsClosed = false;
   let mouseActive = false;
   let rawActive = false;
@@ -193,7 +163,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
     safeStdoutWrite(mouseOn + '\x1b[6 q');
     mouseActive = true;
     try {
-      void chat.start();
+      mark?.('ui_ready');
       await app.waitUntilExit();
     } finally {
       process.stdout.off('resize', onResize);
@@ -208,7 +178,6 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
     restoreTerminal();
     process.off('exit', restoreTerminal);
     await listener.dispose().catch(() => undefined);
-    await chat.close();
     process.stdout.off('error', ignoreStdoutError);
   }
   if (fatalError !== undefined) throw fatalError;

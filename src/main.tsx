@@ -38,6 +38,7 @@ async function main(): Promise<void> {
       pi: {type: 'string', default: 'pi'},
       session: {type: 'string'},
       name: {type: 'string', short: 'n'},
+      'profile-startup': {type: 'boolean'},
       'no-listen': {type: 'boolean'},
       'peer-policy': {type: 'string'},
       help: {type: 'boolean', short: 'h'},
@@ -83,6 +84,7 @@ async function main(): Promise<void> {
           '  --pi           Pi 可执行文件的名称或路径，默认使用随附版本',
           '  --pi           Pi executable (defaults to bundled Pi)',
         ),
+        tr('  --profile-startup  退出时显示启动耗时', '  --profile-startup  Print startup timings on exit'),
         tr('  --session      启动时恢复的 Pi 会话文件或 ID', '  --session      Session file or ID'),
         tr('  --lang         界面语言 zh-CN 或 en', '  --lang         UI language en or zh-CN'),
         tr(
@@ -115,13 +117,14 @@ async function main(): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error(tr('请在 Rex 或其他交互式终端中启动。', 'Run in an interactive terminal.'));
   }
-  const {runInteractive} = await import('./interactive.js');
+  const {runInteractive} = await import('./startup.js');
   await runInteractive({
     cwd,
     language,
     pi: values.pi,
     session: values.session,
     name: values.name,
+    profile: Boolean(values['profile-startup']),
     noListen: Boolean(values['no-listen']),
     policy,
   });

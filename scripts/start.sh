@@ -96,6 +96,11 @@ if [ ! -f "$root/dist/main.js" ]; then
   fi
 fi
 
+# Share compiled modules with the bundled Pi across launches. Respect Node overrides.
+if [ -z "${NODE_COMPILE_CACHE+x}" ] && [ "${NODE_DISABLE_COMPILE_CACHE:-}" != 1 ] && [ -n "${HOME:-}" ]; then
+  export NODE_COMPILE_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rex-pi-chat/node"
+fi
+
 # Rex chooses the pane icon from the foreground job. Replace this shell directly
 # for normal launches so signals reach Node without an orphan wrapper; under
 # `npm start`, isolate it in its own foreground group so Rex sees `pi` over npm.

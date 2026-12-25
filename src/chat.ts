@@ -4,7 +4,7 @@ import type {
   RpcExtensionUIRequest, RpcExtensionUIResponse, RpcSessionState,
 } from '@earendil-works/pi-coding-agent';
 
-import {attachmentPayload, recoverPrompt, type Attachment} from './attachments.js';
+import {attachmentPayload, messagePictures, recoverPrompt, type Attachment} from './attachments.js';
 import {checkoutBranch, gitSummary, localBranches, type GitHead, type GitStatus} from './git.js';
 import {
   buildOrchestrationDetails, directActivity, OrchestratorWidgetTracker, runClaudeCli, runCodexCli, type ClaudeStreamState,
@@ -99,7 +99,7 @@ export class Chat {
   private pendingActivity?: string;
   private disposed = false;
 
-  constructor(readonly options: PiOptions) {
+  constructor(readonly options: PiOptions, private readonly markStartup?: (stage: string) => void) {
     this.rpc = this.createRpc(options.session);
   }
 
@@ -121,8 +121,9 @@ export class Chat {
 
   async start(): Promise<void> {
     try {
+      this.markStartup?.('rpc_start');
       this.rpc.start();
-      await this.loadHistory();
+      await this.loadHistory(this.markStartup);
     } catch (error) {
       this.offline(error);
     }
@@ -1064,26 +1065,19 @@ export class Chat {
     }
   }
 
-  private async loadHistory(): Promise<void> {
+  private async loadHistory(mark?: (stage: string) => void): Promise<void> {
     this.localApproval?.finish(false);
     const epoch = ++this.version;
     const state = await this.rpc.call({type: 'get_state'});
-    const [history, stats, commands, forkOrigin, availableModels] = await Promise.all([
-      this.rpc.call({type: 'get_entries'}).then(data => ({entries: activeEntries(data)}))
-        .catch(() => this.rpc.call({type: 'get_messages'}).then(data => ({messages: data.messages}))),
-      this.rpc.call({type: 'get_session_stats'}).catch(() => undefined),
-      this.rpc.call({type: 'get_commands'}).then(res => res.commands).catch(() => this.value.commands),
-      readSessionOrigin(state.sessionFile),
-      this.modelsLoaded
-        ? Promise.resolve(undefined)
-        : this.rpc.call({type: 'get_available_models'}).then(res => res?.models).catch(() => undefined),
-    ]);
-    if (epoch !== this.version || this.disposed || this.snapshot().phase === 'offline') return;
-    if (Array.isArray(availableModels)) {
-      this.modelsLoaded = true;
-      this.registerModels(availableModels);
-    }
-    const catalogChanged = this.registerModel(state.model) || Array.isArray(availableModels);
+    mark?.('get_state');
+    const rpc = this.rpc;
+    const current = () => epoch === this.version && !this.disposed && this.value.phase !== 'offline';
+    if (!current()) return;
+    const history = await rpc.call({type: 'get_entries'}).then(data => ({entries: activeEntries(data)}))
+      .catch(() => rpc.call({type: 'get_messages'}).then(data => ({messages: data.messages})));
+    mark?.('history');
+    if (!current()) return;
+    const catalogChanged = this.registerModel(state.model);
     this.cancelFlush();
     this.workEpoch++;
     this.stateRefreshEpoch++;
@@ -1102,7 +1096,7 @@ export class Chat {
       this.transcript.reset(history.messages);
     }
     this.set({
-      state, stats, commands, forkOrigin,
+      state, stats: undefined, forkOrigin: undefined,
       ...(catalogChanged ? {modelNames: new Map(this.modelCatalog)} : {}),
       items: this.transcript.snapshot(),
       pending: undefined,
@@ -1113,6 +1107,29 @@ export class Chat {
       phase: state.isStreaming ? 'working' : 'ready',
       activity: state.isStreaming ? 'Running…' : this.statusLine(),
       turnStartedAt: state.isStreaming ? (this.value.turnStartedAt ?? Date.now()) : undefined,
+    });
+    mark?.('ready');
+
+    // Metadata must not hold up the editor or overwrite a newer session/turn.
+    const refreshEpoch = this.stateRefreshEpoch;
+    void rpc.call({type: 'get_session_stats'}).then(stats => {
+      mark?.('stats');
+      if (current() && refreshEpoch === this.stateRefreshEpoch) this.set({stats});
+    }).catch(() => undefined);
+    void rpc.call({type: 'get_commands'}).then(({commands}) => {
+      mark?.('commands');
+      if (current()) this.set({commands});
+    }).catch(() => undefined);
+    if (!this.modelsLoaded) {
+      void rpc.call({type: 'get_available_models'}).then(({models}) => {
+        mark?.('models');
+        if (!current() || this.modelsLoaded || !Array.isArray(models)) return;
+        this.modelsLoaded = true;
+        if (this.registerModels(models)) this.set({modelNames: new Map(this.modelCatalog)});
+      }).catch(() => undefined);
+    }
+    void readSessionOrigin(state.sessionFile).then(forkOrigin => {
+      if (current() && forkOrigin) this.set({forkOrigin});
     });
     void this.refreshGit();
     void this.refreshSessions();
@@ -1264,6 +1281,7 @@ export class Chat {
           name: event.toolName,
           status: event.isError ? 'failed' : 'done',
           output: contentText(result?.content),
+          pictures: messagePictures(result?.content),
           duration: event.durationMs,
           ...(parentId ? {parentId} : {}),
           ...(result && 'details' in result ? {details: result.details} : {}),
@@ -1443,6 +1461,7 @@ export class Chat {
 
   private offline(error: unknown): void {
     if (this.value.phase === 'offline' || this.disposed) return;
+    if (this.value.phase === 'connecting') this.markStartup?.('offline');
     clearTimeout(this.legacyTimer);
     this.cancelFlush();
     this.workEpoch++;
