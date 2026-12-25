@@ -36,6 +36,7 @@ Existing users with a saved peer preference see an update summary once per relea
 | Complete a command | Type `/` at the start, after whitespace or directly after Chinese text. Tab completes, Enter selects and Esc dismisses |
 | Switch model or thinking | Ctrl+L or `/model` opens model selection. Ctrl+P switches quickly. Shift+Tab cycles thinking levels. Ctrl+T or `/thinking` opens the list |
 | Edit a draft | Up and Down recall prompts. Ctrl+X opens your external editor |
+| Cut selected draft text | Right-click and choose Cut, or press Cmd+X if your terminal forwards Command keys. Ctrl+Z undoes the cut |
 
 Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi skill or template moves to the beginning of the draft for review. Pastes over 12 lines or 1,200 characters fold until expanded. Backspace immediately after a folded block removes it. Sending preserves the full text.
 

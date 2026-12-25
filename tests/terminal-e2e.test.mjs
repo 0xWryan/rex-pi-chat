@@ -232,9 +232,14 @@ for line in sys.stdin:
             expect('\x1b[7m')
             send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
             expect('Select all')
-            send(b'\x1b[<0;28;14M\x1b[<0;28;14m')
+            send(b'\x1b[<0;28;13M\x1b[<0;28;13m')
             expect('\x1b]52;c;c2F2ZWQt\x1b\\')  # saved-
             expect('Selection copied')
+            send(b'\x1b[120;9u')  # Cmd+X as encoded by Rex
+            cut = expect('draft-before-update')
+            assert b'\x1b]52;c;c2F2ZWQt\x1b\\' in cut
+            send(b'\x1a')  # Ctrl+Z restores the original selection.
+            expect('saved-')
             send(b'\x1b[3~')
             expect('draft-before-update')
             send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
@@ -254,8 +259,8 @@ for line in sys.stdin:
             send(b'\x1b[<0;28;14M\x1b[<0;28;14m')
             import base64
             selected = b'replacement\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8'
-            expect('\x1b]52;c;' + base64.b64encode(selected).decode() + '\x1b\\')
-            send(b'\x1b[3~')
+            cut = expect('@ Files')
+            assert b'\x1b]52;c;' + base64.b64encode(selected) + b'\x1b\\' in cut
             send(b'after-scroll')
             expect('after-scroll')
             assert not list(pathlib.Path(home+'/.pi/agent/pi-chat').glob('seen-*'))

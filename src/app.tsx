@@ -2483,6 +2483,26 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (end > start) copyText(value.text.slice(start, end), () => showFeedback(tr('已复制选中内容', 'Selection copied'), 'success'));
   }
 
+  function cutDraftSelection() {
+    const {start, end} = selectionRange(value);
+    if (start === end) return;
+    setStartupSend(undefined);
+    copyText(value.text.slice(start, end), () => {
+      // Clipboard writes may finish after the selection or session changed.
+      const current = currentValue.current;
+      const range = selectionRange(current);
+      if (current.text !== value.text || range.start !== start || range.end !== end || liveFileKey() !== fileKey) {
+        showFeedback(tr('选区已变化，仅复制原选区', 'Selection changed. Original text copied only'));
+        return;
+      }
+      const next = insert(current, '');
+      historyIndex.current = -1;
+      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, current, next, 'other');
+      setValue(old => old === current ? next : old);
+      showFeedback(tr('已剪切选中内容', 'Selection cut'), 'success');
+    });
+  }
+
   function endDraftDrag() {
     clearInterval(draftDrag.current?.timer);
     draftDrag.current = undefined;
@@ -2491,6 +2511,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
     endDraftDrag();
+    // Always consume Cmd+X so it cannot reach the subagent panel's bare X (stop).
+    if (key.super && input.toLowerCase() === 'x') {
+      if (!key.ctrl && !key.meta && !key.shift && !preview && !small && !panel && !find && focus === 'draft') {
+        cutDraftSelection();
+      }
+      return;
+    }
     if (preview) {
       if (key.escape || (key.ctrl && (input === 'c' || input === 'q'))) setPreview(undefined);
       else if (!key.ctrl && input.toLowerCase() === 'o' && attachmentTools.preview) {
@@ -3076,9 +3103,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           showOptions('draft', [
             {label: tr('复制', 'Copy'), tone: value.anchor === undefined ? 'muted' : 'text',
               action: value.anchor === undefined ? undefined : copyDraftSelection},
+            {label: tr('剪切', 'Cut'), detail: '⌘X', tone: value.anchor === undefined ? 'muted' : 'text',
+              action: value.anchor === undefined ? undefined : cutDraftSelection},
             {label: tr('全选', 'Select all'), action: () => setValue(selectAll(value))},
           ]);
-          if (value.anchor === undefined) setSelection(1);
+          if (value.anchor === undefined) setSelection(2);
         }
         return;
       }
