@@ -37,7 +37,7 @@ import {addWorktree, diffPage, gitDiffIndex, listWorktrees} from './git.js';
 import {inlineImages} from './image-layer.js';
 import {PictureStrip, PictureViewer} from './pictures.js';
 import {IconOverlay, type IconName} from './icons.js';
-import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, environmentDetail, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars, type TodoSummary} from './inspector.js';
 import {renderMarkdown} from './markdown.js';
 import {
   CHANGELOG, Composer, DialogPanel, ExtensionWidgets, extensionWidgetsHeight, measurePanel, modalDragSurface,
@@ -62,7 +62,7 @@ import {
   copyToClipboard, editInExternalEditor, mouseOff, mouseOn, notifyTerminal, schemeOff, schemeOn,
   type TerminalEvent, type TerminalInput,
 } from './terminal.js';
-import {cleanText, errorText, hasSelectedModel, modelName, oneLine, shortTokens, thinkingName, userText, widthOf} from './text.js';
+import {cleanText, errorText, hasSelectedModel, modelName, oneLine, shortTokens, thinkingName, userText, widthOf, wrap} from './text.js';
 import {applyScheme, applyThemePreset, THEME_PRESETS, type ThemePreset} from './theme.js';
 import {titleOf, type Item} from './transcript.js';
 import {useDraftPersistence, writeLocalAsync} from './use-drafts.js';
@@ -79,10 +79,6 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 const GUIDE_LATEST = [tr('Ctrl+End 回到最新', 'Ctrl+End Latest'), 'Ctrl+End'] as const;
 const GUIDE_TOOLS = [tr('↑↓ 选择 · Enter 查看 · Esc 返回', '↑↓ Select · Enter View · Esc Back'), tr('Enter 查看 · Esc 返回', 'Enter View · Esc Back')] as const;
-const GUIDE_SUBAGENTS = [tr('Ctrl+A 子代理 · Ctrl+K 命令', 'Ctrl+A Agents · Ctrl+K Commands'), tr('Ctrl+A 子代理', 'Ctrl+A Agents')] as const;
-const GUIDE_EMPTY = [tr('Ctrl+R 历史会话 · Ctrl+K 命令 · F1 帮助', 'Ctrl+R History · Ctrl+K Commands · F1 Help'), tr('Ctrl+R 历史 · F1 帮助', 'Ctrl+R History · F1 Help')] as const;
-const GUIDE_EXPAND = [tr('Ctrl+O 展开或收起 · Ctrl+K 命令 · F1 帮助', 'Ctrl+O Toggle · Ctrl+K Commands · F1 Help'), tr('Ctrl+O 展开或收起', 'Ctrl+O Toggle')] as const;
-const GUIDE_DEFAULT = [tr('Shift+Tab 推理级别 · Ctrl+K 命令 · F1 帮助', 'Shift+Tab Reasoning · Ctrl+K Commands · F1 Help'), tr('Ctrl+K 命令 · F1 帮助', 'Ctrl+K Commands · F1 Help')] as const;
 
 function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
   if (a === b) return true;
@@ -236,7 +232,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     ? [...state.items, {kind: 'user', id: 'pending-prompt', text: state.pending}]
     : state.items, [state.items, state.pending]);
   const activity = useMemo(() => chatActivity(items), [items]);
-  const {pendingSupervisorByRun, latestUnresolvedSupervisor, hasActiveTool, hasExpandableSteps, lastToolIndex} = activity;
+  const {pendingSupervisorByRun, latestUnresolvedSupervisor, hasActiveTool, lastToolIndex} = activity;
   const subagentRuns = useMemo(() => indexSubagents(items, state.asyncSubagents, lastToolIndex).runs,
     [items, state.asyncSubagents, lastToolIndex]);
   const multiSubagentRuns = useMemo(() => subagentRuns.filter(isOrchestratedPanelRun), [subagentRuns]);
@@ -777,6 +773,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     const options: Choice[] = [
       {label: tr('新建会话', 'New session'), detail: 'Ctrl+N', action: newSession},
       {label: tr('搜索会话', 'Search sessions'), detail: 'Ctrl+R', action: () => openMenu('sessions')},
+      {label: MENU_NAMES.inspect, detail: '/inspect', action: () => openMenu('inspect')},
       {label: tr('重命名', 'Rename'), action: () => openMenu('rename')},
       {label: tr('分叉会话', 'Fork session'), action: () => openMenu('fork')},
     ];
@@ -1014,6 +1011,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       };
     }
     if (!menu) return undefined;
+    if (menu.kind === 'inspectDetail') {
+      const width = Math.min(layout.lane, 66);
+      const text = menu.inspectText;
+      return {
+        title: menu.inspectTitle, readonly: true,
+        options: text === undefined ? undefined : wrap(text, width - (width >= 36 ? 8 : 6)).map(label => ({label})),
+      };
+    }
     const quickPicker = menu.kind === 'models' || menu.kind === 'levels' || menu.kind === 'branches';
     const groupLabels: Partial<Record<MenuKind, string>> = {
       archive: undefined,
@@ -1051,8 +1056,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     };
     return {
       sessionHub: historySearch,
+      inspectOverview: menu.kind === 'inspect',
       sessionTab: historySearch ? tab : undefined,
-      title: historySearch ? MENU_NAMES.dashboard : menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind],
+      title: menu.inspectSection?.label ?? (historySearch ? MENU_NAMES.dashboard : menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind]),
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
       metrics: menu.kind === 'context' && state.stats ? [
@@ -1068,7 +1074,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ? filtered?.map(row=>row.diffFile === selectedDiff ? {...row,preview:diffPreview.lines} : row) : filtered),
       descriptionRows: menu.kind === 'peerPolicy' ? 4 : menu.kind === 'diff' || menu.step ? 3 : undefined,
       description: description(),
-      emptyLabel: query.text ? undefined : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
+      emptyLabel: query.text ? undefined : menu.inspectSection ? tr('暂无条目', 'No entries') : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
         : menu.kind === 'history' ? tr('暂无历史输入', 'No prompts yet')
         : menu.kind === 'diff' && !menu.turnReview ? (menu.options?.length ? tr('此分类暂无变更', 'No changes here') : tr('工作区没有变更', 'No changes'))
         : historySearch ? tr('此分类暂无会话', 'No sessions here') : undefined,
@@ -1076,9 +1082,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       placeholder: menu.kind === 'worktreeAdd' ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
         : menu.kind === 'peerMessage' ? tr('输入要发送给伙伴的任务指令（回车投递）', 'Type a task and press Enter')
         : searchLabel,
-      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent' || menu.kind === 'inspect',
+      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
-      variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan'
+      variant: menu.kind === 'inspect' ? 'actions' : menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan'
         ? menu.kind
         : historySearch || menu.kind === 'tasks' || menu.kind === 'files' || menu.kind === 'tools' || menu.kind === 'history' || menu.kind === 'outline' || menu.kind === 'peers' || menu.kind === 'collab' ? 'dashboard' : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
@@ -1727,9 +1733,27 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     setQuery(draft());
     setSelection(0);
     if (kind === 'inspect') {
-      void collectEnvironmentChoices(chat.options.cwd, state, state.commands).then(options => {
+      void chat.sessionCommands().then(commands => {
         if (serial.current !== id) return;
-        setMenu({id, kind, options});
+        return collectEnvironmentChoices(chat.options.cwd, commands);
+      }).then(sections => {
+        if (!sections || serial.current !== id) return;
+        const overview: Menu = {id, kind};
+        overview.options = sections.map((section, index) => ({
+          label: section.label, detail: section.detail, keepOpen: true,
+          action: () => {
+            setSelection(0);
+            setQuery(draft());
+            setMenu({
+              id: ++serial.current, kind: 'inspectList', inspectSection: section, description: section.note,
+              options: section.entries.map(entry => ({
+                label: entry.label, detail: entry.detail, search: entry.info, inspectEntry: entry,
+              })),
+              back: () => restoreList(overview, draft(), index),
+            });
+          },
+        }));
+        setMenu(overview);
       }).catch(error => menuError(error, id, kind));
     }
     if (kind === 'peers') {
@@ -1901,6 +1925,16 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     const option = panel?.options?.[index];
+    if (!extension && menu?.kind === 'inspectList' && option?.inspectEntry) {
+      const id = ++serial.current;
+      const entry = option.inspectEntry;
+      setSelection(0);
+      setMenu({id, kind:'inspectDetail', inspectTitle:entry.label, back:() => restoreList(menu, query, index)});
+      void environmentDetail(entry).then(inspectText => {
+        setMenu(current => current?.id === id ? {...current, inspectText} : current);
+      });
+      return;
+    }
     if (menu?.kind === 'tools' && option?.toolItem && !extension) {
       const t = option.toolItem;
       setCodeOffset(0);
@@ -3636,6 +3670,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),
     onLatest: () => setOffset(undefined),
+    onInspect: () => openMenu('inspect'),
     onSearchSessions: () => openMenu('sessions'),
     onProject: () => void pickWorkspace(),
     onPeerSettings: () => openPeerSettings(false),
@@ -3683,6 +3718,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     onCloseFind: () => callbacksRef.current.onCloseFind(),
     onQueue: () => callbacksRef.current.onQueue(),
     onLatest: () => callbacksRef.current.onLatest(),
+    onInspect: () => callbacksRef.current.onInspect(),
     onSearchSessions: () => callbacksRef.current.onSearchSessions(),
     onProject: () => callbacksRef.current.onProject(),
     onPeerSettings: () => callbacksRef.current.onPeerSettings(),
@@ -3733,13 +3769,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const showStop = busy && state.phase !== 'stopping';
   const showLatest = top < bottom && (!showStop || !queueBadge || w >= 40);
 
-  const guide = showLatest ? GUIDE_LATEST
-    : focus === 'tools' ? GUIDE_TOOLS
-    : activeSubagentRun && !value.text && focus === 'draft' ? GUIDE_SUBAGENTS
-    : !items.length ? GUIDE_EMPTY
-    : ready && hasExpandableSteps ? GUIDE_EXPAND
-    : GUIDE_DEFAULT;
-  const idleHints = ready && (!value.text || focus === 'tools') && !modal ? guide : undefined;
+  const idleHints = ready && !modal ? focus === 'tools' ? GUIDE_TOOLS : showLatest && !value.text ? GUIDE_LATEST : undefined : undefined;
 
   function retry(turn: number) {
     if (!guardReady(tr('重试', 'Retry'))) return;
@@ -3915,7 +3945,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
             statusText={statusText} idleHints={idleHints} statusTone={statusTone}
             subagentBadge={subagentBadge} queueBadge={queueBadge} showLatest={showLatest} scrollPercent={scrollPercent} showStop={showStop} theme={palette}
             onCloseFind={ui.onCloseFind} onInsertQuote={ui.insertQuote} onSubagents={ui.onSubagents} onQueue={ui.onQueue}
-            onLatest={ui.onLatest} onStop={ui.onStop}/>
+            onInspect={ready && focus === 'draft' ? ui.onInspect : undefined} onLatest={ui.onLatest} onStop={ui.onStop}/>
           {hideComposer
             ? <Box width={w} height={layout.formHeight} flexShrink={0}/>
             : <Composer layout={layout} value={value.text} view={editor}

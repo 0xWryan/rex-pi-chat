@@ -13,7 +13,7 @@ import {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, helpChoices} from '../dist/app-hel
 import {Chat} from '../dist/chat.js';
 import {draft, editorView, mentionAtCursor, pasteDraft, replaceSlash} from '../dist/editor.js';
 import {addWorktree, diffPage, gitDiffIndex, isValidWorktreeBranchName, listWorktrees} from '../dist/git.js';
-import {buildPlanPrompt, collectEnvironmentChoices, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
+import {buildPlanPrompt, collectEnvironmentChoices, environmentDetail, contextBreakdown, conversationOutline, extractTurnTodos, latestTurnAssistantText, rewindCheckpoints, streamOutputChars} from '../dist/inspector.js';
 import {Composer, composerTriggerLayout, DialogPanel, formatSplitPreview, measurePanel, SlashPopup, TodoDock, todoDockHeight} from '../dist/panels.js';
 import {parseDraggedPaths, resolvePastedPaths} from '../dist/references.js';
 import {DEFAULT_UI_SETTINGS, findModelMatch, readUiSettings, recordRecentModel, writeUiSettings} from '../dist/settings.js';
@@ -158,7 +158,7 @@ test('Item 4: SubagentPanel renders pending supervisor badges, aggregated tokens
   assert.ok(out.includes('s steer'));
 });
 
-test('Item 5: collectEnvironmentChoices discovers project rules, agents, extensions, and commands', async t => {
+test('Item 5: session details distinguish MCP config and commands and read documents only on selection', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-inspect-'));
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(dir, 'agent-home');
@@ -169,24 +169,60 @@ test('Item 5: collectEnvironmentChoices discovers project rules, agents, extensi
   });
 
   await mkdir(join(dir, 'agent-home', 'agents'), {recursive: true});
-  await mkdir(join(dir, 'agent-home', 'extensions'), {recursive: true});
+  await mkdir(join(dir,'.pi'));
   await writeFile(join(dir, 'agent-home', 'agents', 'scout.md'), '# scout');
-  await writeFile(join(dir, 'agent-home', 'extensions', 'my-ext.ts'), 'export default {}');
   await writeFile(join(dir, 'AGENTS.md'), '# rules');
-
-  const snapshot = {
-    phase: 'ready', activity: '', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
-    state: {sessionId: 'sess-99', thinkingLevel: 'high', isStreaming: false, isCompacting: false, steeringMode: 'all', followUpMode: 'all', autoCompactionEnabled: true, messageCount: 4, pendingMessageCount: 0},
-  };
-  const choices = await collectEnvironmentChoices(dir, snapshot, [
-    {name: 'survey', source: 'extension', description: 'run survey', sourceInfo: {source: 'extension'}},
-    {name: 'clean-code', source: 'skill', description: 'skill', sourceInfo: {source: 'skill'}},
+  await writeFile(join(dir,'agent-home','mcp.json'),JSON.stringify({mcpServers:{
+    docs:{command:'hidden_command',env:{TOKEN:'hidden_secret'}},other:{url:'hidden_endpoint',enabled:false},
+  }}));
+  await writeFile(join(dir,'.pi','mcp.json'),'\uFEFF'+JSON.stringify({mcpServers:{
+    docs:{enabled:false},other:{command:'hidden_replacement'},
+  }}));
+  const choices = await collectEnvironmentChoices(dir, [
+    {name: 'survey', source: 'extension', description: 'run survey', sourceInfo: {scope:'project',path:'my-ext.ts'}},
+    {name: 'skill:clean-code', source: 'skill', description: 'clean things up', sourceInfo: {scope:'user'}},
   ]);
-  assert.ok(choices.some(c => c.label === 'Session ID' && c.detail === 'sess-99'));
-  assert.ok(choices.some(c => c.label === 'Agent 定义' && c.detail.includes('scout (user)')));
-  assert.ok(choices.some(c => c.label === '项目规则文件' && c.detail.includes('AGENTS.md')));
-  assert.ok(choices.some(c => c.label === '已发现扩展文件' && c.detail.includes('my-ext.ts')));
+  assert.deepEqual(choices.map(c=>c.label),['MCP','Skills','Extensions','Agents','Rules']);
+  const [mcp,skills,extensions,agents,rules] = choices;
+  assert.equal(mcp.entries.length,2);
+  assert.equal(mcp.entries[0].detail,'已禁用');
+  assert.equal(mcp.entries[1].detail,'项目');
+  await writeFile(join(dir,'.pi','mcp.json'),JSON.stringify({mcpServers:{
+    other:{exposure:'deferred'},missing:{enabled:false},
+  }}));
+  const [overrides] = await collectEnvironmentChoices(dir,[]);
+  assert.equal(overrides.detail,'配置异常');
+  assert.equal(overrides.entries.length,2);
+  assert.equal(overrides.entries[1].detail,'已禁用');
+  assert.doesNotMatch(JSON.stringify(choices),/hidden_|已连接|# rules/);
+  assert.equal(skills.entries[0].label,'clean-code');
+  assert.match(skills.entries[0].info,/clean things up/);
+  assert.equal(extensions.entries[0].label,'/survey');
+  assert.match(extensions.entries[0].info,/my-ext.ts/);
+  assert.equal(agents.entries[0].label,'scout');
+  assert.match(await environmentDetail(agents.entries[0]),/# scout/);
+  await writeFile(join(dir,'AGENTS.md'),'updated rules');
+  assert.match(await environmentDetail(rules.entries[0]),/updated rules/);
+  await writeFile(join(dir,'.pi','mcp.json'),'{invalid');
+  const partial = await collectEnvironmentChoices(dir,undefined);
+  assert.equal(partial[0].detail,'配置异常');
+  assert.equal(partial[1].detail,'未知');
+  assert.equal(partial[0].entries.length,2);
   assert.ok(BUILTIN_COMMANDS.has('/inspect') && BUSY_SAFE_COMMANDS.has('/inspect'));
+});
+
+test('session details keeps all English category names on narrow terminals', () => {
+  const names = ['MCP','Skills','Extensions','Agents','Rules'];
+  const panel = {title:'会话详情',variant:'actions',inspectOverview:true,
+    options:names.map(label=>({label,detail:label==='Extensions'?'12 条命令':'3',action:noop}))};
+  for (const columns of [32,36,48,80]) {
+    const metrics = measurePanel(layoutFor(columns,24),panel,2);
+    const out = cleanText(renderToString(createElement(Box,{width:columns,height:24},
+      createElement(DialogPanel,{panel,metrics,selected:2})),{columns}));
+    for (const name of names) assert.ok(out.includes(name),out);
+    assert.match(out,/Extensions +12 条命令/);
+    assert.ok([0,5].includes(out.match(/›/g)?.length ?? 0),out);
+  }
 });
 
 test('Item 6: DialogPanel dashboard variant renders 2-column master-detail and narrow fallback', () => {

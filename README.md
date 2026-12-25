@@ -58,7 +58,7 @@ pi-chat
 | `pi-chat --help` | 查看启动参数 |
 | `pi-chat doctor` | 检查 Pi、Git、终端和可选 CLI，支持 `--pi PATH` |
 
-遇到启动问题时，运行 `pi-chat doctor --json` 获取便于反馈的诊断信息。源码环境可用 `npm run --silent start -- doctor --json`。检查只判断可执行文件是否存在且有执行权限，不启动外部工具，也不验证登录或模型可用性。找不到 Pi 或 Git 时退出码为 1，缺少可选工具或重定向输出不影响结果。进入会话后可用 `/inspect` 查看详细状态，其中可能有会话标识，请勿直接公开截图。
+遇到启动问题时，运行 `pi-chat doctor --json` 获取便于反馈的诊断信息。源码环境可用 `npm run --silent start -- doctor --json`。检查只判断可执行文件是否存在且有执行权限，不启动外部工具，也不验证登录或模型可用性。找不到 Pi 或 Git 时退出码为 1，缺少可选工具或重定向输出不影响结果。进入会话后可点击输入框上方的「会话详情」或输入 `/inspect`，查看 MCP 配置、Skills、扩展命令、Agents 和项目规则。
 
 运行 `pi-chat doctor --startup` 可测量首个 RPC 响应耗时。该命令会在当前目录启动 Pi 并加载扩展，不发送模型请求。`pi-chat doctor --terminal` 根据环境推断终端能力，实际按键转发取决于终端设置。
 

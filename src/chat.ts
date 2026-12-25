@@ -81,7 +81,7 @@ export class Chat {
   private readonly modelCatalog = new Map<string, string>();
   private modelRequest?: Promise<Data<'get_available_models'>['models']>;
   private modelCache?: {models: Data<'get_available_models'>['models']; expires: number};
-  private commandsRequested = false;
+  private commandRequest?: Promise<SlashCommand[] | undefined>;
   private sessionRequest?: {epoch: number; read: number; file?: string; promise: Promise<void>};
   private gitRequest?: {change: number; work: number; promise: Promise<GitStatus | undefined>};
   private stateRequest?: {version: number; epoch: number; promise: Promise<FreshState | undefined>};
@@ -861,7 +861,7 @@ export class Chat {
     this.modelCatalog.clear();
     this.modelRequest = undefined;
     this.modelCache = undefined;
-    this.commandsRequested = false;
+    this.commandRequest = undefined;
     this.set({
       phase: 'connecting',
       activity: 'Reloading Pi…',
@@ -1148,6 +1148,21 @@ export class Chat {
     }
   }
 
+  sessionCommands(mark?: (stage: string) => void): Promise<SlashCommand[] | undefined> {
+    if (this.commandRequest) return this.commandRequest;
+    const rpc = this.rpc;
+    this.commandRequest = rpc.call({type: 'get_commands'}).then(({commands}) => {
+      if (rpc !== this.rpc || this.disposed) return;
+      mark?.('commands');
+      this.set({commands});
+      return commands;
+    }).catch(() => {
+      if (rpc === this.rpc) this.commandRequest = undefined;
+      return undefined;
+    });
+    return this.commandRequest;
+  }
+
   private async loadHistory(mark?: (stage: string) => void, fresh?: FreshState): Promise<void> {
     this.localApproval?.finish(false);
     const epoch = ++this.version;
@@ -1200,15 +1215,7 @@ export class Chat {
       if (current() && refreshEpoch === this.stateRefreshEpoch) this.set({stats});
     }).catch(() => undefined);
     // Commands belong to the Pi process. Guard checks before sending still use a fresh RPC.
-    if (!this.commandsRequested) {
-      this.commandsRequested = true;
-      void rpc.call({type: 'get_commands'}).then(({commands}) => {
-        mark?.('commands');
-        if (rpc === this.rpc) this.set({commands});
-      }).catch(() => {
-        if (rpc === this.rpc) this.commandsRequested = false;
-      });
-    }
+    void this.sessionCommands(mark);
     // Empty sessions already have the current model from get_state.
     if (this.value.items.length && !this.modelCache) {
       void this.models().then(() => mark?.('models')).catch(() => undefined);

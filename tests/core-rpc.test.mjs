@@ -180,6 +180,7 @@ test('empty startup defers model and session lists, shares requests and resets m
   assert.deepEqual(await calls(), ['get_state','get_entries','get_session_stats','get_commands']);
   assert.equal(chat.snapshot().state.model.id,'current');
   assert.deepEqual(chat.snapshot().sessions,[]);
+  assert.equal((await chat.sessionCommands())[0].name,'custom');
   const scan = chat.refreshSessions();
   assert.equal(chat.refreshSessions(),scan);
   await scan;

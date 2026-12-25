@@ -48,7 +48,7 @@ const registry: Entry[] = [
   {command: '/theme', group: 'settings', zh: '切换界面主题色板 (default/grok/tokyo/paper)', en: 'Switch color theme', busy: true},
   {command: '/todos', group: 'sessions', zh: '展开或收起当前任务进度清单', en: 'Show or hide task progress', busy: true},
   {command: '/settings', group: 'common', zh: '开关运行设置与通知偏好', en: 'Change runtime and notification settings', menu: 'settings', shortcut: 'F2', busy: true},
-  {command: '/inspect', group: 'settings', zh: '查看扩展、Skills、子代理与规则诊断', en: 'Inspect extensions, skills, agents and rules', menu: 'inspect', busy: true},
+  {command: '/inspect', group: 'settings', zh: '会话详情，查看 MCP、Skills、扩展、Agents 和项目规则', en: 'Session details, MCP, skills, extensions, agents and rules', menu: 'inspect', busy: true},
   {command: '/name', group: 'sessions', zh: '重命名当前会话 (/name 标题)', en: 'Rename session'},
   {command: '/diff', group: 'workspace', zh: '双栏审阅工作区 Git 变更', en: 'Review Git changes', busy: true},
   {command: '/files', group: 'workspace', zh: '按目录浏览并引用项目文件或目录', en: 'Reference project files or directories', busy: true},

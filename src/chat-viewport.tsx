@@ -270,7 +270,7 @@ export const StatusBar = memo(function StatusBar({
   width, hidden, find, findRow, matchCount, matchIndex,
   toast, statusIsLiveActivity, activity, startedAt, streamChars, showRate, animating,
   statusText, idleHints, statusTone, subagentBadge, queueBadge, showLatest, scrollPercent, showStop,
-  onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
+  onInspect, onCloseFind, onInsertQuote, onSubagents, onQueue, onLatest, onStop, theme,
 }: {
   width: number; hidden: boolean;
   find: boolean; findRow?: string; matchCount: number; matchIndex: number;
@@ -279,6 +279,7 @@ export const StatusBar = memo(function StatusBar({
   statusText: string; idleHints?: readonly string[]; statusTone: string;
   subagentBadge: string; queueBadge: string; showLatest: boolean; scrollPercent?: number; showStop: boolean;
   theme: typeof color;
+  onInspect?: () => void;
   onCloseFind: () => void;
   onInsertQuote: (text: string) => void;
   onSubagents: () => void;
@@ -305,12 +306,16 @@ export const StatusBar = memo(function StatusBar({
   const rightStatusWidth = (subagentBadge ? widthOf(subagentBadge) + 1 : 0)
     + (queueBadge ? widthOf(queueBadge) + 1 : 0) + (latestLabel ? widthOf(latestLabel) + 1 : 0) + (showStop ? widthOf(stop) + 1 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
+  const details = tr('会话详情', 'Session details');
+  const showDetails = onInspect && !toast && !statusText && !idleHints && !showStop && statusWidth >= widthOf(details);
   const label = statusText || idleHints?.find(hint => widthOf(hint) <= statusWidth) || '';
   return <Row width={width} padding={2}>
     <Between
       left={toast && statusWidth >= 12 ? <Toast feedback={toast} width={statusWidth} onQuote={onInsertQuote} theme={theme}/>
         : statusIsLiveActivity
         ? <ActivityLine text={activity} width={statusWidth} theme={theme} tone={statusTone} startedAt={startedAt} streamChars={streamChars} showRate={showRate} animating={animating}/>
+        : showDetails ? <Action label={details}
+          padding={0} ariaLabel={details} tone={color.muted} onPress={onInspect}/>
         : <Cut text={label} width={statusWidth} tone={statusTone}/>}
       right={<Box columnGap={1}>
         {subagentBadge && <Action label={subagentBadge} padding={0} tone={color.codeKeyword} onPress={onSubagents} ariaLabel={tr('打开子代理面板', 'Open agents')}/>}

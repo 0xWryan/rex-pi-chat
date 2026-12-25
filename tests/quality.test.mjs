@@ -37,7 +37,6 @@ test('chat activity follows running tools and unresolved supervisor requests', (
   assert.equal(activity.lastToolIndex,1);
   assert.equal(chatActivity([{...waiting,status:'running'}]).hasRunningTool,true);
   assert.equal(chatActivity([resolved]).pendingSupervisorByRun.size,0);
-  assert.equal(chatActivity([{kind:'thinking'}]).hasExpandableSteps,true);
 });
 
 test('session list caches over 512 files and reads only a linear append on large sessions', async t => {

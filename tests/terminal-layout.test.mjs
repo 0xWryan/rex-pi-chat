@@ -7,7 +7,7 @@ import {Box, render, renderToString} from 'ink';
 import {PassThrough} from 'node:stream';
 import {Pointer, PointerContext} from '../dist/pointer.js';
 import {createElement} from 'react';
-import {FooterBar, footerWidth} from '../dist/chat-viewport.js';
+import {FooterBar, footerWidth, StatusBar} from '../dist/chat-viewport.js';
 import {footerMetrics} from '../dist/app.js';
 import {Chat} from '../dist/chat.js';
 import {streamOutputChars} from '../dist/inspector.js';
@@ -401,6 +401,33 @@ test('footer presets persist and progressively drop details on narrow panes', as
   assert.equal(footerMetrics(80, gauge, 'default').usage, gauge.tokens);
   assert.equal(footerMetrics(80, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '+23 -4 · $0.42');
   assert.equal(footerMetrics(32, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '');
+});
+
+test('session details shares one idle row with agent and queue actions and yields to activity', () => {
+  const hits = [];
+  const props = {width:60, statusText:'', theme:color, queueBadge:'队列 1', subagentBadge:'子代理 2/2',
+    onInspect:()=>hits.push('details'), onSubagents:()=>hits.push('agents'), onQueue:()=>hits.push('queue')};
+  const idle = screen(StatusBar, props, props.width);
+  assert.match(idle,/^\s*会话详情.*子代理 2\/2.*队列 1/);
+  assert.doesNotMatch(idle,/\n/);
+  const pointer = new Pointer();
+  const stdout = new PassThrough();
+  stdout.columns = props.width;
+  const view = render(createElement(PointerContext.Provider,{value:pointer},createElement(StatusBar,props)),
+    {stdout,debug:true,patchConsole:false,exitOnCtrlC:false});
+  try {
+    for (const label of ['会话','详情','子代理','队列']) {
+      pointer.press({x:widthOf(idle.split(label)[0]),y:0},'main');
+    }
+    assert.deepEqual(hits,['details','details','agents','queue']);
+  } finally {
+    view.unmount();
+    view.cleanup();
+  }
+  for (const override of [{find:true,matchCount:0},{toast:{text:'已复制',kind:'success'}},
+    {statusText:'正在连接'},{showStop:true},{hidden:true},{idleHints:['tools']}]) {
+    assert.doesNotMatch(screen(StatusBar,{...props,...override},props.width),/会话详情/);
+  }
 });
 
 test('footer icons use the composer edges and retain clickable padding', () => {

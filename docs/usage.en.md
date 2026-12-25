@@ -42,6 +42,8 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 
 ## Sessions and navigation
 
+- Click **Session details** above the idle composer, open **☰ → Session details**, or enter `/inspect`. Search inside a category, press Enter for details and Esc to go back. Pi supplies skills and extension commands. MCP counts distinct names in user and project `mcp.json` files, including disabled entries. Project settings depend on trust. Use `/mcp` for connection status when available. Agent and rule previews read regular files up to 128 KiB on selection.
+
 - **Ctrl+B**, **Ctrl+R**, **F3** and **◷** open the session hub. Search titles, questions and replies. Use **+ New** (**[+]** on narrow screens) or **Ctrl+N** to start a session. **[×]** or **Esc** closes the hub.
 - **●** marks the active session, **▸** the selection and **★** a pin. The hub uses one column at every width. Matches in chat messages appear below the title as a one-line excerpt with the search term highlighted.
 - Press **Ctrl+O** or click **···** on the selected row to rename, pin or archive a session. Forking or cloning a past session opens it first. On the Archived tab, **Enter** or **Ctrl+D** restores a session. Archiving hides a session from ordinary searches and keeps its draft and pin. Use `/archive` to restore it. Pi Chat keeps local markers under `pi-chat/archive` and `pi-chat/pins`.

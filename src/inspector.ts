@@ -1,12 +1,12 @@
 import {tr} from './locale.js';
-import {existsSync} from 'node:fs';
-import {readdir} from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {open, readdir, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 
-import type {SlashCommand, Snapshot} from './chat.js';
-import type {Choice} from './panels.js';
+import type {SlashCommand} from './chat.js';
+import {readBounded} from './attachments.js';
 import {agentDir} from './settings.js';
-import {modelName, oneLine, shortTokens, thinkingName} from './text.js';
+import {cleanText, oneLine} from './text.js';
 import type {Item, ToolItem} from './transcript.js';
 
 export type ContextSegment = {
@@ -101,78 +101,133 @@ export function rewindCheckpoints(items: readonly Item[]): RewindCheckpoint[] {
   return checkpoints;
 }
 
-async function listDirNames(dir: string, suffix?: string): Promise<string[]> {
+export type EnvironmentEntry = {
+  label: string;
+  detail?: string;
+  info: string;
+  document?: string;
+};
+export type EnvironmentSection = {
+  label: string;
+  detail: string;
+  entries: EnvironmentEntry[];
+  note?: string;
+};
+
+async function localText(path: string, limit: number) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
-    const entries = await readdir(dir);
-    return entries
-      .filter(name => !name.startsWith('.') && (!suffix || name.endsWith(suffix)))
-      .map(name => suffix ? name.slice(0, -suffix.length) : name)
-      .sort();
-  } catch {
-    return [];
+    const info = await file.stat();
+    if (!info.isFile() || info.size > limit) throw new Error('Invalid file');
+    const bytes = await readBounded(file, limit);
+    if (bytes.length > limit) throw new Error('File too large');
+    return bytes.toString('utf8');
+  } finally {
+    await file.close();
   }
 }
 
-export async function collectEnvironmentChoices(
-  cwd: string,
-  snapshot: Snapshot,
-  commands: readonly SlashCommand[],
-): Promise<Choice[]> {
-  const agentRoot = agentDir();
-  const [userAgents, projectAgents, extensions] = await Promise.all([
-    listDirNames(join(agentRoot, 'agents'), '.md'),
-    listDirNames(join(cwd, '.pi', 'agents'), '.md'),
-    listDirNames(join(agentRoot, 'extensions')),
-  ]);
-
-  const ruleFiles = ['AGENTS.md', 'CLAUDE.md', '.pi/AGENTS.md']
-    .filter(rel => existsSync(join(cwd, rel)));
-
-  const state = snapshot.state;
-  const choices: Choice[] = [
-    {group: tr('会话状态', 'Session'), label: 'Session ID', detail: state?.sessionId || tr('(未连接)', '(disconnected)')},
-    {group: tr('会话状态', 'Session'), label: tr('模型与推理', 'Model and reasoning'), detail: `${modelName(state?.model)} · ${thinkingName(state?.thinkingLevel)}`},
-    {group: tr('会话状态', 'Session'), label: tr('消息 / 队列', 'Messages / queue'), detail: tr(`${state?.messageCount ?? 0} 条 · steering=${state?.steeringMode ?? 'all'} · followUp=${state?.followUpMode ?? 'all'}`, `${state?.messageCount ?? 0} msgs · steering=${state?.steeringMode ?? 'all'} · followUp=${state?.followUpMode ?? 'all'}`)},
-    {group: tr('会话状态', 'Session'), label: tr('自动压缩', 'Auto-compact'), detail: state?.autoCompactionEnabled ? tr('开启', 'On') : tr('关闭', 'Off')},
-  ];
-
-  if (snapshot.stats) {
-    const tokens = shortTokens(snapshot.stats.tokens.total);
-    const cost = '$' + Number(snapshot.stats.cost.toPrecision(4));
-    choices.push({group: tr('会话状态', 'Session'), label: tr('会话用量', 'Usage'), detail: `${tokens} tok · ${cost}`});
+export async function environmentDetail(entry: EnvironmentEntry) {
+  if (!entry.document) return entry.info;
+  try {
+    const text = cleanText(await localText(entry.document, 128 * 1024)).trim();
+    return [entry.info, text || tr('空文件', 'Empty file')].join('\n\n');
+  } catch {
+    return entry.info + '\n\n' + tr('无法预览，请检查文件权限、链接或大小（上限 128 KiB）。', 'Cannot preview. Check permissions, links or size (128 KiB limit).');
   }
+}
 
-  const extCmds = commands.filter(c => c.source === 'extension').map(c => '/' + c.name);
-  const skillCmds = commands.filter(c => c.source === 'skill').map(c => '/' + c.name);
-  const promptCmds = commands.filter(c => c.source === 'prompt').map(c => '/' + c.name);
+const scopeLabel = (scope?: string) => scope === 'project' ? tr('项目', 'Project')
+  : scope === 'user' ? tr('用户', 'User') : tr('会话', 'Session');
 
-  choices.push(
-    {group: tr('扩展与能力', 'Extensions'), label: tr('已发现扩展文件', 'Extension files'), detail: extensions.length ? extensions.slice(0, 6).join(', ') + (extensions.length > 6 ? ` +${extensions.length - 6}` : '') : tr('无', 'None')},
-    {group: tr('扩展与能力', 'Extensions'), label: tr('扩展命令', 'Commands'), detail: extCmds.length ? tr(`${extCmds.length} 个 (${extCmds.slice(0, 4).join(', ')})`, `${extCmds.length} (${extCmds.slice(0, 4).join(', ')})`) : tr('0 个', '0')},
-    {group: tr('扩展与能力', 'Extensions'), label: 'Skills', detail: skillCmds.length ? tr(`${skillCmds.length} 个 (${skillCmds.slice(0, 4).join(', ')})`, `${skillCmds.length} (${skillCmds.slice(0, 4).join(', ')})`) : tr('0 个', '0')},
-    {group: tr('扩展与能力', 'Extensions'), label: tr('Prompt 模板', 'Prompt templates'), detail: promptCmds.length ? tr(`${promptCmds.length} 个`, `${promptCmds.length}`) : tr('0 个', '0')},
-  );
+async function agentsAt(root: string, scope: string): Promise<EnvironmentEntry[]> {
+  const dir = join(root, 'agents');
+  const files = await readdir(dir, {withFileTypes:true});
+  return files.filter(f => f.isFile() && !f.name.startsWith('.') && f.name.endsWith('.md'))
+    .map(f => {
+      const path = join(dir, f.name);
+      return {label:oneLine(f.name.slice(0,-3)), detail:scopeLabel(scope), info:oneLine(path), document:path};
+    }).sort((a,b) => a.label.localeCompare(b.label));
+}
 
-  const allAgents = [
-    ...userAgents.map(a => `${a} (user)`),
-    ...projectAgents.map(a => `${a} (project)`),
+async function ruleAt(cwd: string, label: string): Promise<EnvironmentEntry[]> {
+  const path = join(cwd, label);
+  return (await stat(path)).isFile() ? [{label, info:oneLine(path), document:path}] : [];
+}
+
+async function mcpAt(root: string, scope: string) {
+  const path = join(root, 'mcp.json');
+  const config = JSON.parse((await localText(path, 1024 * 1024)).replace(/^\uFEFF/, ''));
+  const record = (v: unknown): v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!record(config)) throw new Error('Invalid MCP config');
+  const servers = config.mcpServers === undefined ? {} : config.mcpServers;
+  if (!record(servers)) throw new Error('Invalid MCP servers');
+  // Retain names and flags only. Environment variables, URLs and arguments may contain credentials.
+  return Object.entries(servers).map(([name, value]) => {
+    if (!record(value) || (value.enabled !== undefined && typeof value.enabled !== 'boolean')) {
+      throw new Error('Invalid MCP server');
+    }
+    const override = !('command' in value || 'url' in value || 'type' in value);
+    const invalidOverride = override && Object.keys(value).some(key => !['enabled','exposure','toolExposure'].includes(key));
+    return {name, scope, override, invalidOverride, enabled:value.enabled};
+  });
+}
+
+export async function collectEnvironmentChoices(cwd: string, commands: readonly SlashCommand[] | undefined): Promise<EnvironmentSection[]> {
+  const user = agentDir();
+  const project = join(cwd, '.pi');
+  const issues = new Set<string>();
+  const optional = async <T>(key: string, request: Promise<T[]>): Promise<T[]> => {
+    try { return await request; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') issues.add(key);
+      return [];
+    }
+  };
+  const [globalMcp, projectMcp, globalAgents, localAgents, rules] = await Promise.all([
+    optional('mcp', mcpAt(user, 'user')), optional('mcp', mcpAt(project, 'project')),
+    optional('agents', agentsAt(user, 'user')), optional('agents', agentsAt(project, 'project')),
+    Promise.all(['AGENTS.md','CLAUDE.md','.pi/AGENTS.md'].map(rel => optional('rules', ruleAt(cwd, rel)))),
+  ]);
+  const configs = new Map<string, {scope:string; enabled:boolean}>();
+  for (const server of [...globalMcp, ...projectMcp]) {
+    // Only a partial project override inherits the user's enabled flag.
+    const previous = server.override ? configs.get(server.name) : undefined;
+    if (server.override && (!previous || server.invalidOverride)) {
+      issues.add('mcp');
+      continue;
+    }
+    configs.set(server.name, {
+      scope: previous ? tr('用户 + 项目','User + project') : scopeLabel(server.scope),
+      enabled: server.enabled ?? previous?.enabled ?? true,
+    });
+  }
+  const servers = Array.from(configs, ([name, {scope, enabled}]) => ({
+    label: oneLine(name), detail: enabled ? scope : tr('已禁用','Disabled'),
+    info: [scope, enabled ? '' : tr('配置已禁用','Disabled in config'), tr('连接状态未知','Connection status unknown')].filter(Boolean).join('\n'),
+  }));
+  const commandRows = (source: 'skill'|'extension') => (commands ?? []).filter(c => c.source === source).map(c => ({
+    label:oneLine(source === 'skill' ? c.name.replace(/^skill:/,'') : '/' + c.name),
+    detail:scopeLabel(c.sourceInfo?.scope),
+    info:[oneLine(c.description || ''), '/' + oneLine(c.name), oneLine(c.sourceInfo?.path ?? '')].filter(Boolean).join('\n\n'),
+  }));
+  const skills = commandRows('skill');
+  const extensions = commandRows('extension');
+  const agents = [...localAgents,...globalAgents];
+  const files = rules.flat();
+  const count = (key:string, n:number) => issues.has(key) ? tr('读取异常','Read error') : String(n);
+  const unknown = tr('未知','Unknown');
+  const note = commands ? undefined : tr('Pi 命令列表暂不可用。','Pi command list unavailable.');
+  return [
+    {label:'MCP',detail:issues.has('mcp') ? tr('配置异常','Config error') : tr(servers.length+' 个配置',servers.length+' configured'),
+      entries:servers, note:issues.has('mcp') ? tr('部分 mcp.json 无法读取或格式错误。','Some mcp.json files are unreadable or invalid.')
+        : commands?.some(c=>c.name==='mcp' && c.source==='extension') ? tr('仅列出配置，用 /mcp 查看连接状态。','Configured servers. Use /mcp for live status.')
+        : tr('仅列出 mcp.json 配置，连接状态未知。','Only mcp.json entries. Connection status unknown.')},
+    {label:'Skills',detail:commands ? String(skills.length) : unknown,entries:skills,note},
+    {label:'Extensions',detail:commands ? tr(extensions.length+' 条命令',extensions.length+' commands') : unknown,entries:extensions,note},
+    {label:'Agents',detail:count('agents',agents.length),entries:agents},
+    {label:'Rules',detail:count('rules',files.length),entries:files},
   ];
-  choices.push({
-    group: tr('子代理与规则', 'Agents and rules'),
-    label: tr('Agent 定义', 'Agent definitions'),
-    detail: allAgents.length ? allAgents.slice(0, 6).join(', ') + (allAgents.length > 6 ? ` +${allAgents.length - 6}` : '') : tr('未配置 (~/.pi/agent/agents)', 'None (~/.pi/agent/agents)'),
-  });
-  choices.push({
-    group: tr('子代理与规则', 'Agents and rules'),
-    label: tr('项目规则文件', 'Project rules'),
-    detail: ruleFiles.length ? ruleFiles.join(', ') : tr('无 (未发现 AGENTS.md)', 'None (no AGENTS.md)'),
-  });
-  choices.push({
-    group: tr('子代理与规则', 'Agents and rules'),
-    label: tr('工作目录', 'Directory'),
-    detail: oneLine(cwd),
-  });
-  return choices;
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';

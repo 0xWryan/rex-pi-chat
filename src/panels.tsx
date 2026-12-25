@@ -90,6 +90,7 @@ export const CHANGELOG = [
 export type Choice = {
   session?: Session;
   snippet?: string;
+  inspectEntry?: import('./inspector.js').EnvironmentEntry;
   toolItem?: import('./transcript.js').ToolItem;
   diffFile?: import('./git.js').GitDiffFile;
   openFile?: () => void;
@@ -99,6 +100,7 @@ export type Choice = {
 };
 export type ChoicePanel = {
   sessionHub?: boolean;
+  inspectOverview?: boolean;
   sessionTab?: number;
   title?: string;
   groupLabel?: string;
@@ -655,6 +657,7 @@ export const DialogPanel = memo(function DialogPanel({
   const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve - addWidth));
   const rule = '─'.repeat(Math.max(0, width - widthOf(title) - (paged ? 17 : 11) - pageBadgeReserve - addWidth));
   const hasDetailCol = !panel.readonly && !actions && !splitDashboard && options.some(o => Boolean(o.detail));
+  const showDetailArrows = panel.inspectOverview && options.every(o => widthOf(o.label) + widthOf(o.detail ?? '') + 5 <= bodyWidth);
   const checkReserve = options.some(o => o.active) ? 3 : 0;
   const labelCol = hasDetailCol
     ? Math.min(Math.floor((listWidth - checkReserve) * 0.54), Math.max(12, ...options.map(o => widthOf(o.label) + 3)))
@@ -772,9 +775,9 @@ export const DialogPanel = memo(function DialogPanel({
             listNodes.push(<GroupRule key={'head:' + index} label={headings[index]!} width={listWidth}/>);
           }
           listNodes.push(<HitBox key={'opt:' + (first + index)} scope="dialog" layer={LAYER.dialog}
-            onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
+            onPress={option.action || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={listWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
-            aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            aria-role={option.action || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Cut text={option.label} width={labelWidth} tone={option.tone ? color[option.tone] : hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
               right={<Box>
                 {detail && (diffView ? <DiffStatDetail detail={detail}/> : <Text color={color.muted}>{detail}</Text>)}
@@ -806,8 +809,9 @@ export const DialogPanel = memo(function DialogPanel({
         </Box>;
       })() : options.map((option, index) => {
         const hovered = (!panel.readonly || panel.codeOffset !== undefined) && first + index === safeSelected;
-        const detailBudget = panel.readonly || actions ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
-        const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) : '';
+        const detailBudget = panel.inspectOverview ? bodyWidth - widthOf(option.label) - 2
+          : panel.readonly || actions ? Math.floor(bodyWidth * 0.55) : Math.max(0, bodyWidth - labelCol - checkReserve);
+        const detail = option.detail && detailBudget > 2 ? clip(option.detail, detailBudget) + (showDetailArrows ? '  ›' : '') : '';
         const labelWidth = hasDetailCol ? labelCol - 2 : bodyWidth - checkReserve - (detail ? widthOf(detail) + 2 : 0);
         const rowBg = hovered ? color.selected : option.bg ? color[option.bg] : undefined;
         return <Box key={first + index} flexDirection="column">
@@ -823,9 +827,9 @@ export const DialogPanel = memo(function DialogPanel({
                 text={matchExcerpt(option.snippet, panel.search?.text ?? '', bodyWidth - 6)}
                 query={panel.search?.text}/></Text>
             </HitBox>}
-          </> : <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
+          </> : <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={bodyWidth} height={1} backgroundColor={rowBg}
-            aria-role={option.action || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            aria-role={option.action || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
               {panel.codeOffset !== undefined
                 ? (() => {

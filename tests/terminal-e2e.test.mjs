@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         env['PI_CHAT_PEERS_DIR'] = home+'/blocked/peers'
     project = home + '/' + 'workspace-' * 14
     os.mkdir(project)
+    if sys.argv[1]=='workbench':
+        pathlib.Path(project,'AGENTS.md').write_text('Inspection test rules')
     if sys.argv[1]=='rename':
         session = pathlib.Path(project,'rename.jsonl')
         stamp = '2026-01-01T00:00:00.000Z'
@@ -300,6 +302,25 @@ for line in sys.stdin:
             screen = expect('pi-chat pi',20)
             assert 'What’s new'.encode() not in screen
             assert not list(profile.glob('seen-*'))
+            if b'Session details' not in screen: expect('Session details')
+            send(b'/inspect')
+            expect('/inspect')
+            send(b'\r')
+            expect('Skills')
+            send(b'\x1b[F')
+            time.sleep(.12)
+            send(b'\r')
+            expect('AGENTS.md')
+            send(b'AGENT')
+            time.sleep(.12)
+            send(b'\r')
+            expect('Inspection test rules')
+            send(b'\x1b')
+            expect('AGENTS.md')
+            send(b'\x1b')
+            expect('Skills')
+            send(b'\x1b')
+            expect('pi-chat pi')
             for key,label in [(b'\x02','Session hub'),(b'\x1bOR','Session hub'),(b'\x1bOS','Collaboration'),(b'\x1b[15~','Tool log'),(b'\x1b[17~','Prompt history')]:
                 send(key)
                 expect(label)

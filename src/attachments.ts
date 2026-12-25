@@ -101,7 +101,7 @@ export function attachment(name: string, bytes: Buffer): Attachment {
   }
 }
 
-async function readBounded(file: FileHandle, maxLength: number): Promise<Buffer> {
+export async function readBounded(file: FileHandle, maxLength: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
   let position = 0;
