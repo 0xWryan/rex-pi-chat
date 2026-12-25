@@ -142,6 +142,20 @@ function formatResultsText(results: readonly OrchestratedTaskResult[]): string {
 
 export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
   const tracker = new OrchestratorWidgetTracker();
+  if (typeof pi.on === 'function' && typeof pi.registerCommand === 'function') {
+    let planning = false;
+    const allowed = new Set(['read', 'grep', 'find', 'ls']);
+    pi.on('tool_call', event => {
+      if (planning && !allowed.has(event.toolName)) {
+        return {block: true, reason: 'Plan mode permits only read, grep, find and ls'};
+      }
+      return undefined;
+    });
+    pi.registerCommand('__pi_chat_plan', {
+      description: 'Internal plan tool guard',
+      handler: async args => { planning = args.trim() !== 'off'; },
+    });
+  }
 
   // Internal silent context-sync bridge used by pi-chat direct `/claude` and `/codex` commands (zero LLM turn cost).
   if (typeof pi.registerCommand === 'function') {

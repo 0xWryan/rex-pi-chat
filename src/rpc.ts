@@ -19,6 +19,7 @@ type Pending = {
 
 export type PiOptions = {
   executable: string;
+  timingSink?: (chunk:string)=>void;
   cwd: string;
   session?: string;
   extensions?: string[];
@@ -65,6 +66,7 @@ export class PiProcess {
     child.stdout.on('error', () => { /* ignore teardown stream errors */ });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      this.options.timingSink?.(chunk);
       this.stderr = (this.stderr + chunk).slice(-8192);
     });
     child.stderr.on('error', () => { /* ignore teardown stream errors */ });

@@ -12,7 +12,7 @@ import type {ChatRow, Layout} from './views.js';
 
 export type MenuKind =
   | 'draft'
-  | 'keys' | 'history' | 'tools' | 'updates' | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
+  | 'taskLog' | 'tasks' | 'keys' | 'history' | 'tools' | 'updates' | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
   | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'outline' | 'peers' | 'peerMessage' | 'handoff' | 'collab'
   | 'help' | 'archive' | 'actions' | 'rename'
   | 'language' | 'peerPolicy' | 'peerName' | 'context' | 'settings' | 'inspect' | 'worktree' | 'worktreeAdd' | 'plan'
@@ -21,6 +21,8 @@ export type MenuKind =
 export type Menu = {
   id: number;
   tab?: number;
+  job?: number;
+  patch?: {path: string; lines: string[]; first: number; page: (delta:number)=>void};
   step?: (delta:number)=>void;
   folder?: string;
   kind: MenuKind;
@@ -32,7 +34,7 @@ export type Menu = {
 
 export const MENU_NAMES: Record<MenuKind, string> = {
   draft: tr('输入框', 'Input'),
-  keys: tr('快捷键','Function keys'), history: tr('输入历史','Prompt history'), tools: tr('工具记录','Tool log'), updates: tr('本次更新','What’s new'),
+  taskLog: tr('后台日志','Job output'), tasks: tr('后台任务','Background jobs'), keys: tr('快捷键','Function keys'), history: tr('输入历史','Prompt history'), tools: tr('工具记录','Tool log'), updates: tr('本次更新','What’s new'),
   changelog: tr('更新日志', 'Release notes'),
   diff: tr('工作区 Diff', 'Workspace diff'), queue: tr('等待发送', 'Queue'), related: tr('关联会话', 'Related sessions'), message: tr('消息操作', 'Message actions'), retry: tr('重新发送提问', 'Retry prompt'), attachments: tr('管理附件', 'Attachments'),
   actions: tr('更多操作', 'More actions'), archive: tr('已归档', 'Archived'), rename: tr('重命名会话', 'Rename session'), context: 'Context',
@@ -46,7 +48,7 @@ export const MENU_NAMES: Record<MenuKind, string> = {
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
-  settings: tr('搜索设置…','Search settings…'), tools: tr('搜索工具或参数…','Search tools or arguments…'), history: tr('搜索本次输入…','Search recent prompts…'),
+  taskLog: tr('搜索日志…','Search output…'), tasks: tr('搜索命令与日志','Search commands or logs'), settings: tr('搜索设置…','Search settings…'), tools: tr('搜索工具或参数…','Search tools or arguments…'), history: tr('搜索本次输入…','Search recent prompts…'),
   diff: tr('搜索改动文件…', 'Find changes…'),
   archive: tr('搜索已归档会话…', 'Find archived sessions…'),
   files: tr('搜索项目文件，可附加行号（再按 @ 输入字符）…', 'Find files or specify lines (@ for literal @)…'),
@@ -450,10 +452,10 @@ export function buildCollabChoices(params: {
 
   const choices: Choice[] = [
     {
-      group: tr('直连 CLI（秒启 · 0 主模型费）', 'Direct CLI'),
+      group: tr('直连 CLI（0 主模型费）', 'Direct CLI'),
       label: tr('派活给 Codex CLI', 'Run Codex'),
       detail: '/codex',
-      search: 'codex openai cli direct 直连 秒启',
+      search: 'codex openai cli direct 直连',
       preview: [
         tr('直连 OpenAI Codex CLI（跳过主模型）', 'Run Codex directly'),
         '',
@@ -474,10 +476,10 @@ export function buildCollabChoices(params: {
       action: () => actions.prefill('/codex '),
     },
     {
-      group: tr('直连 CLI（秒启 · 0 主模型费）', 'Direct CLI'),
+      group: tr('直连 CLI（0 主模型费）', 'Direct CLI'),
       label: tr('派活给 Claude Code CLI', 'Run Claude Code'),
       detail: '/claude',
-      search: 'claude anthropic cli direct 直连 秒启',
+      search: 'claude anthropic cli direct 直连',
       preview: [
         tr('直连 Claude Code CLI（跳过主模型）', 'Run Claude Code directly'),
         '',

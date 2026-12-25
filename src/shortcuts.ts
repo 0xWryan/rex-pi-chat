@@ -36,3 +36,13 @@ export function functionKey(seq: string) {
   if (seq.endsWith('u')) return Number(seq.slice(1, 6)) - 57363;
   return [13, 14, 15, 17, 18, 19, 20, 21].indexOf(Number(seq.slice(1, -1))) + 3;
 }
+
+export const controlLetters = ['k', 'r', 'g', 'b', 'l'];
+export const defaultControls: Shortcut[] = ['commands', 'sessions', 'attachments', 'sidebar', 'models'];
+export function parseControls(input: unknown) {
+  return defaultControls.map((original, i) =>
+    Array.isArray(input) && typeof input[i] === 'string' && Object.hasOwn(shortcutNames, input[i])
+      ? (input[i] as Shortcut)
+      : original,
+  );
+}

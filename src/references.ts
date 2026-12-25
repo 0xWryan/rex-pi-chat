@@ -1,7 +1,7 @@
 import {tr} from './locale.js';
-import {execFile} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access, readdir, realpath, stat} from 'node:fs/promises';
+import {access, open, opendir, readdir, realpath, stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {delimiter, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -11,8 +11,6 @@ import {cleanText, widthOf} from './text.js';
 
 const CONTROL_CHARS = /[\r\n\t\u0000-\u001f\u007f-\u009f]/;
 const SKIP_WALK_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', '__pycache__']);
-const MAX_DIRS = 3000;
-const MAX_FILES = 15000;
 const BFS_CONCURRENCY = 8;
 
 const exec = promisify(execFile);
@@ -38,19 +36,20 @@ function isVisibleProjectPath(path: string): boolean {
 async function gitProjectFiles(cwd: string, rel: string, signal: AbortSignal): Promise<string[] | undefined> {
   if (signal.aborted) return [];
   try {
-    const {stdout} = await exec(
-      'git',
-      ['--no-optional-locks', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-      {cwd: join(cwd, rel), signal, maxBuffer: 16 * 1024 * 1024},
-    );
-    if (signal.aborted) return [];
+    const child = spawn('git',['--no-optional-locks','ls-files','--cached','--others','--exclude-standard','-z'],
+      {cwd:join(cwd,rel),signal,stdio:['ignore','pipe','ignore']});
+    const ok = new Promise<boolean>(resolve => {
+      child.on('error',()=>resolve(false));
+      child.on('close',code=>resolve(code===0));
+    });
     const paths: string[] = [];
-    for (const raw of stdout.split('\0')) {
-      if (!raw || !isVisibleProjectPath(raw)) continue;
-      paths.push(rel ? join(rel, raw) : raw);
-      if (paths.length >= MAX_FILES) break;
+    let partial = '';
+    for await (const chunk of child.stdout.setEncoding('utf8')) {
+      const names = (partial+chunk).split('\0');
+      partial = names.pop()!;
+      for (const raw of names) if (isVisibleProjectPath(raw)) paths.push(rel ? join(rel,raw) : raw);
     }
-    return paths;
+    return signal.aborted ? [] : await ok ? paths : undefined;
   } catch {
     return undefined;
   }
@@ -64,65 +63,49 @@ export async function projectFiles(cwd: string, rel: string, signal: AbortSignal
 
   const dirs = [rel];
   const paths: string[] = [];
-  let cursor = 0;
-  let scannedDirs = 0;
-
-  while (cursor < dirs.length && scannedDirs < MAX_DIRS && paths.length < MAX_FILES && !signal.aborted) {
-    const batch: string[] = [];
-    while (batch.length < BFS_CONCURRENCY && cursor < dirs.length && scannedDirs < MAX_DIRS) {
-      batch.push(dirs[cursor++]!);
-      scannedDirs++;
-    }
-    const results = await Promise.all(batch.map(dir => projectEntries(cwd, dir).catch(() => [])));
-    if (signal.aborted) break;
-    for (const entries of results) {
-      for (const entry of entries) {
-        if (entry.directory) {
-          if (!SKIP_WALK_DIRS.has(entry.name) && dirs.length < MAX_DIRS) dirs.push(entry.path);
-        } else {
-          paths.push(entry.path);
-          if (paths.length >= MAX_FILES) return paths;
+  while (dirs.length && !signal.aborted) {
+    const batch = dirs.splice(-BFS_CONCURRENCY);
+    await Promise.all(batch.map(async dir => {
+      try {
+        const entries = await opendir(join(cwd,dir));
+        for await (const entry of entries) {
+          if (signal.aborted) return;
+          const name = entry.name;
+          if (name.startsWith('.') || name === 'node_modules' || CONTROL_CHARS.test(name)) continue;
+          if (entry.isDirectory() && !SKIP_WALK_DIRS.has(name)) dirs.push(join(dir,name));
+          else if (entry.isFile()) paths.push(join(dir,name));
         }
-      }
-    }
+      } catch { /* directory removed or unreadable */ }
+    }));
   }
-  return paths;
+  return signal.aborted ? [] : paths;
 }
 
-type PathIndex = {len: number; lower: string[]; nameStart: Int32Array};
-// The cache uses array identity. Replace the array when paths change.
-const pathIndexCache = new WeakMap<readonly string[], PathIndex>();
-
-function indexPaths(paths: readonly string[]): PathIndex {
-  const cached = pathIndexCache.get(paths);
-  if (cached && cached.len === paths.length) return cached;
-  const len = paths.length;
-  const lower = new Array<string>(len);
-  const nameStart = new Int32Array(len);
-  for (let i = 0; i < len; i++) {
-    const key = paths[i]!.toLowerCase();
-    lower[i] = key;
-    nameStart[i] = key.lastIndexOf('/') + 1;
-  }
-  const idx: PathIndex = {len, lower, nameStart};
-  pathIndexCache.set(paths, idx);
-  return idx;
-}
-
-export function matchPaths(paths: readonly string[], input: string): string[] {
-  const prefix = input.match(/:\d+(?:-\d+)?$/)?.[0] ?? '';
+// Both pickers need only the first 100 results. Yield periodically so a new
+// keystroke can cancel a scan without waiting for the whole repository.
+function* rankedPaths(paths: readonly string[], input: string, priority: readonly string[]) {
+  const preferred = new Set(priority);
+  const prefix = input.match(/(?::\d+(?:-\d+)?|#[\p{L}\d_$.-]+)$/u)?.[0] ?? '';
   const needle = input.slice(0, input.length - prefix.length).toLowerCase();
   if (!needle) {
-    const slice = paths.slice(0, 100);
+    const found = new Set<string>();
+    if (preferred.size) {
+      for (let i=0; i<paths.length; i++) {
+        if (i && i%2048 === 0) yield;
+        if (preferred.has(paths[i]!)) found.add(paths[i]!);
+        if (found.size === preferred.size) break;
+      }
+    }
+    const slice = [...new Set([...priority.filter(p=>found.has(p)),...paths.slice(0,100)])].slice(0,100);
     return prefix ? slice.map(path => path + prefix) : slice;
   }
-  const {lower, nameStart} = indexPaths(paths);
   const needleChars = Array.from(needle);
   const needleLen = needleChars.length;
   const firstChar = needleChars[0]!;
   const matches: {path: string; rank: number}[] = [];
   for (let p = 0; p < paths.length; p++) {
-    const key = lower[p]!;
+    if (p && p%2048 === 0) yield;
+    const key = paths[p]!.toLowerCase();
     let index = key.indexOf(firstChar);
     if (index < 0) continue;
     for (let i = 1; i < needleLen; i++) {
@@ -130,17 +113,48 @@ export function matchPaths(paths: readonly string[], input: string): string[] {
       if (index < 0) break;
     }
     if (index < 0) continue;
-    const ns = nameStart[p]!;
+    const ns = key.lastIndexOf('/') + 1;
     let rank: number;
     if (key.startsWith(needle, ns)) rank = 0;
     else if (key.indexOf(needle, ns) >= 0) rank = 1;
     else if (key.includes(needle)) rank = 2;
     else rank = 3;
-    matches.push({path: paths[p]!, rank});
+    if (preferred.has(paths[p]!)) rank -= 0.5;
+    const path = paths[p]!;
+    const last = matches[99];
+    if (last && (rank > last.rank || (rank === last.rank && path.length >= last.path.length))) continue;
+    let lo = 0, hi = matches.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const other = matches[mid]!;
+      if (rank < other.rank || (rank === other.rank && path.length < other.path.length)) hi = mid;
+      else lo = mid + 1;
+    }
+    matches.splice(lo,0,{path,rank});
+    if (matches.length > 100) matches.pop();
   }
-  matches.sort((a, b) => a.rank - b.rank || a.path.length - b.path.length);
-  const top = matches.length > 100 ? matches.slice(0, 100) : matches;
-  return prefix ? top.map(m => m.path + prefix) : top.map(m => m.path);
+  return matches.map(m => m.path + prefix);
+}
+
+export function matchPaths(paths: readonly string[], input: string, priority: readonly string[] = []) {
+  const scan = rankedPaths(paths,input,priority);
+  let step = scan.next();
+  while (!step.done) step = scan.next();
+  return step.value;
+}
+
+export async function searchPaths(paths: readonly string[], input: string, priority: readonly string[], signal: AbortSignal) {
+  const scan = rankedPaths(paths,input,priority);
+  let deadline = performance.now() + 4;
+  while (!signal.aborted) {
+    const step = scan.next();
+    if (step.done) return step.value;
+    if (performance.now() >= deadline) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      deadline = performance.now() + 4;
+    }
+  }
+  return [];
 }
 
 function trimUrl(raw: string): string {
@@ -379,4 +393,20 @@ export async function resolvePastedPaths(raw: string, cwd: string): Promise<Past
   }
   if (!mentions.length && !imagePaths.length) return undefined;
   return {mentions, imagePaths, passthrough};
+}
+
+export async function referencePreview(cwd: string, target: string) {
+  const [,path,from,to,symbol] = /^(.*?)(?::(\d+)(?:-(\d+))?|#([\p{L}\d_$.-]+))?$/u.exec(target) ?? [];
+  if (!path) return [];
+  const file = await open(await projectFilePath(cwd,path),'r');
+  try {
+    const buf = Buffer.alloc(256 * 1024);
+    const {bytesRead} = await file.read(buf,0,buf.length,0);
+    const slice = buf.subarray(0,bytesRead);
+    if (slice.includes(0)) return ['(binary)'];
+    const lines = slice.toString().split(/\r?\n/);
+    const index = symbol ? lines.findIndex(line=>line.includes(symbol)) : Math.max(0,Number(from ?? 1)-1);
+    if (index < 0 || index >= lines.length) return [tr('预览范围内无匹配','No match in preview')];
+    return lines.slice(index,Math.min(index+14,Number(to ?? Infinity))).map((line,i)=> (index+i+1)+'  '+cleanText(line.slice(0,200)));
+  } finally { await file.close(); }
 }

@@ -1,4 +1,4 @@
-import {parseKeys, type Shortcut} from './shortcuts.js';
+import {parseControls,parseKeys, type Shortcut} from './shortcuts.js';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
@@ -9,6 +9,7 @@ import {THEME_PRESETS, type ThemePreset} from './theme.js';
 
 export type UiSettings = {
   keys?: Shortcut[];
+  controls?: Shortcut[];
   notifications: boolean;
   autoOpenSubagents: boolean;
   confirmQuitBusy: boolean;
@@ -87,6 +88,7 @@ export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
       autoOpenSubagents: typeof obj.autoOpenSubagents === 'boolean' ? obj.autoOpenSubagents : DEFAULT_UI_SETTINGS.autoOpenSubagents,
       confirmQuitBusy: typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
       autoRetry: typeof obj.autoRetry === 'boolean' ? obj.autoRetry : DEFAULT_UI_SETTINGS.autoRetry,
+      ...(Array.isArray(obj.controls) ? {controls:parseControls(obj.controls)} : {}),
       ...(Array.isArray(obj.keys) ? {keys: parseKeys(obj.keys)} : {}),
       recentModels,
       statusLine: obj.statusLine === 'minimal' || obj.statusLine === 'detailed' ? obj.statusLine : 'default',

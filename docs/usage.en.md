@@ -6,7 +6,7 @@
 
 Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
 
-Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl shortcuts stay active.
+Open **Ctrl+K** or **··· → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the sidebar button `»` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl+K/R/G/B/L can also be remapped. Press Ctrl+P inside Commands to toggle a favorite.
 
 ## Default function keys
 
@@ -30,7 +30,7 @@ Existing users with a saved peer preference see an update summary once per relea
 | Action | Keys or command |
 | --- | --- |
 | Send or insert a line | Enter sends. Shift+Enter or Alt+Enter adds a line while idle |
-| Change a running task | Enter steers it. Alt+Enter queues a follow-up. Click the queue to cancel or recover text and text attachments. Reattach images manually |
+| Change a running task | Enter steers it. Alt+Enter queues a follow-up. Use `/queue` or Up on an empty draft to edit, reorder, pause, delete or send local messages with attachments. Pi-side queue recovery is bulk text only |
 | Stop or quit | Esc or Ctrl+C stops generation. Ctrl+C while idle or Ctrl+Q quits. F1 opens help |
 | Run a shell command | `!command` adds output to context. `!!command` runs locally only |
 | Complete a command | Type `/` at the start, after whitespace or directly after Chinese text. Tab completes, Enter selects and Esc dismisses |
@@ -52,7 +52,7 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 
 ## Files and privacy
 
-Type `@` at the start or after whitespace to browse project paths. Type a second `@` in the empty picker for a literal character. Search for `app:120-180` to insert a path and line range. Pi reads referenced files on demand. Search skips hidden entries, symlinks and node_modules, with limits of 3,000 directories and 15,000 files.
+Type `@` at the start or after whitespace to browse project paths. Type a second `@` in the empty picker for a literal character. Search for `app:120-180` to insert a path and line range. Pi reads referenced files on demand. Search skips hidden entries, symlinks and node_modules, and prioritizes recent and modified files. Use `/files` with `app.ts#symbol` to preview the first text match within 256 KiB.
 
 Use **Ctrl+G** to manage attachments or choose a path. On macOS, select multiple files from disk, paste text with Cmd+V and images with Ctrl+V. Linux uses Zenity or KDialog for one file at a time, wl-paste or xclip for PNGs and xdg-open to open originals. Over SSH, these tools use the desktop of the machine running Pi Chat. Path selection works without a GUI.
 
@@ -60,10 +60,16 @@ Rex and Kitty display attachment thumbnails and inline pictures from messages an
 
 PNG, JPEG, GIF and WebP previews are static and limited to 24 megapixels per picture. History previews show up to 32 pictures totaling 16 MiB per message. Use `PI_CHAT_IMAGES=0 pi-chat` to disable inline pictures. Other terminals, tmux and screen default to text. Use `PI_CHAT_IMAGES=1 pi-chat` only if your terminal supports Kitty graphics.
 
-Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB and attachments together up to 16 MiB per message. Sending shares content with Pi and the model and stores it in session history. Use an image-capable model for images. Unsent attachments and scroll positions last for this run. Text drafts persist in plain text under `pi-chat/local` with mode `0600`. Blank sessions share a draft per project. Clearing the composer removes the saved draft.
+Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB and attachments together up to 16 MiB per message. Sending shares content with Pi and the model and stores it in session history. Use an image-capable model for images. Unsent attachments and scroll positions last for this run by default. `PI_CHAT_SAVE_ATTACHMENTS=1` stores draft attachments unencrypted with file mode `0600`. Text drafts persist in plain text under `pi-chat/local` with mode `0600`. Concurrent windows have separate blank draft slots. Clearing the composer removes the saved draft.
 
 ## Review changes
 
-Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and previews of up to 50 untracked files (first 32 KiB and up to 160 lines each). Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
+Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and on-demand previews of untracked files. Use brackets to jump between hunks, `<` and `>` to page, O to open the file and R to quote nearby lines. Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
 
 In Rex, use Cmd+K for workspaces or `/split` for a terminal alongside the chat. Other terminals use text icons. Pi RPC supports selection, confirmation, input and multiline editing. Extensions that require native Pi terminal components have [RPC limitations](https://docs.pi.dev/latest/rpc-extension-ui).
+
+## Planning and tasks
+
+- `/plan TASK` restricts Pi tool calls to read, grep, find and ls until approval or leaving planning. If the guard is unavailable, sending is cancelled. This does not sandbox extensions or suspend existing jobs.
+- `/bg npm test` starts a local shell job. Use `/tasks` to search, quote output, stop or restart. Up to eight jobs run concurrently. Only the last 65,536 characters of each log are retained. Quitting stops managed jobs and discards local follow-ups.
+- Ctrl+R searches message text using a per-process cache refreshed when files change. Disable caching with `PI_CHAT_HISTORY_INDEX=0`. Both `/fork` and `/rewind` fork the conversation and leave disk files unchanged.

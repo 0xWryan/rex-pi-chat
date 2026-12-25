@@ -23,7 +23,7 @@ export function useDraftPersistence({
   const mounted = useRef(true);
   const currentSession = useRef(sessionId);
   currentSession.current = sessionId;
-  const lastDraft = useRef<{sessionId: string; key: string} | undefined>(undefined);
+  const lastDraft = useRef<{sessionId: string | undefined; key: string} | undefined>(undefined);
   const errorHandler = useRef(onSaveError);
   errorHandler.current = onSaveError;
 
@@ -33,8 +33,8 @@ export function useDraftPersistence({
   }, []);
 
   useEffect(() => {
-    if (!sessionId) return;
-    if (lastDraft.current?.sessionId === sessionId && lastDraft.current.key === scratchKey && draftKey !== scratchKey) {
+    if (!sessionId && !value.text && !lastDraft.current) return;
+    if (lastDraft.current && lastDraft.current.sessionId === sessionId && lastDraft.current.key === scratchKey && draftKey !== scratchKey) {
       void writeLocalAsync(scratchKey, '');
     }
     lastDraft.current = {sessionId, key: draftKey};

@@ -60,6 +60,12 @@ for line in sys.stdin:
         data = dict(disposition='started')
     else: continue  # Leave all metadata pending to verify that it never blocks sending.
     print(json.dumps(dict(type='response',command=cmd,id=req['id'],success=True,data=data)),flush=True)
+    if cmd=='prompt' and req.get('message')=='queue-error-test':
+        while not pathlib.Path('finish-turn').exists():
+            if os.getppid()==1: sys.exit(0)
+            time.sleep(.01)
+        print(json.dumps(dict(type='message_end',message=dict(role='assistant',stopReason='error',errorMessage='TEST-FAILURE',content=[]))),flush=True)
+        print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
 """)
         fake.chmod(0o755)
         args.extend(['--pi',str(fake),'--no-listen','--profile-startup'])
@@ -86,6 +92,62 @@ for line in sys.stdin:
     try:
         if startup:
             expect('Edit draft')
+            if sys.argv[1] in ('startup-queue','startup-queue-error'):
+                gate.touch()
+                expect('Mock Model')
+                prompt = 'queue-error-test' if sys.argv[1]=='startup-queue-error' else 'first-prompt'
+                send(prompt.encode())
+                expect(prompt)
+                send(b'\r')
+                expect('Waiting')
+                send(b'pending-prompt')
+                expect('pending-prompt')
+                send(b'\x1b[13;3u')
+                expect('Queued')
+                if sys.argv[1]=='startup-queue-error':
+                    pathlib.Path(project,'finish-turn').touch()
+                    expect('TEST-FAILURE')
+                    time.sleep(.45)
+                    assert len(sent.read_text().splitlines())==1
+                send(b'/queue')
+                expect('/queue')
+                send(b'\r')
+                expect('Edit / move')
+                send(b'\r')
+                expect('Send now')
+                send(b'\r')
+                expect('pending-prompt')
+                assert len(sent.read_text().splitlines())==1
+                send(b'\x11')
+                expect('Ctrl+Q')
+                send(b'\x11')
+                expect('[pi-chat startup] rpc_start=')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
+            if sys.argv[1]=='startup-plan':
+                entry=dict(type='message',id='m1',parentId=None,message=dict(role='assistant',content=[dict(type='text',text='TEST-PLAN')],stopReason='stop'))
+                pathlib.Path(project,'history').write_text(json.dumps([entry]))
+                gate.touch()
+                expect('TEST-PLAN')
+                send(b'/plan review')
+                expect(' review')
+                send(b'\r')
+                expect('Approve and start')
+                for key in (b'\x1b[97;9u',b'\x1b[120;9u',b'\x1b[99;9u'):
+                    send(key)
+                time.sleep(.25)
+                assert not sent.exists()
+                send(b'a')
+                for _ in range(50):
+                    if sent.exists(): break
+                    time.sleep(.04)
+                assert 'Approved' in sent.read_text()
+                send(b'\x11')
+                expect('Ctrl+Q')
+                send(b'\x11')
+                expect('[pi-chat startup] rpc_start=')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
             send(b'early-message')
             expect('early-message')
             if sys.argv[1]=='startup-images':
@@ -383,7 +445,7 @@ for line in sys.stdin:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

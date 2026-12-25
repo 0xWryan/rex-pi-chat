@@ -1,3 +1,4 @@
+import {Jobs, type Job} from './jobs.js';
 import pkg from '../package.json' with {type: 'json'};
 import {
   sessionRows,
@@ -11,7 +12,7 @@ import {
   toolDetail,
   promptRows,
 } from './workbench.js';
-import {defaultKeys, shortcutNames, type Shortcut} from './shortcuts.js';
+import {controlLetters,defaultControls,defaultKeys, shortcutNames, type Shortcut} from './shortcuts.js';
 import {commandChoices, matchingSlashItems, slashItems} from './command-palette.js';
 import type {PeerListener, PeerPolicy, PeerScope} from './peer-listener.js';
 import {languageChoices, settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
@@ -26,14 +27,14 @@ import {
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, resolveOutlinePreviewOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
 } from './app-helpers.js';
-import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverPrompt, tools as attachmentTools, type Attachment, type Picture} from './attachments.js';
+import {pickNativeAttachments, maxBytes, previewImage, readAttachments, recoverDraftFiles, recoverPrompt, tools as attachmentTools, type Attachment, type Picture} from './attachments.js';
 import type {Chat} from './chat.js';
 import {
   createDraftHistory, createEditorLayout, draft, edit, editorView, insert, mentionAtCursor,
   pasteDraft, recordDraftChange, redoDraft, replaceSlash, slashAtCursor, stashDraft, undoDraft,
   prependDraft, selectAll, selectionRange, type Draft, type DraftHistory,
 } from './editor.js';
-import {addWorktree, gitDiffFiles, listWorktrees} from './git.js';
+import {addWorktree, diffPage, gitDiffIndex, listWorktrees} from './git.js';
 import {inlineImages} from './image-layer.js';
 import {PictureStrip, PictureViewer} from './pictures.js';
 import {IconOverlay, type IconName} from './icons.js';
@@ -48,9 +49,9 @@ import {canExecute, executeBuiltin} from './command-executor.js';
 import {handoffCommand, peerChoices} from './peer-menu.js';
 import {callPeer, listPeers, type PeerInfo} from './peer-bus.js';
 import {LAYER, Pointer, PointerContext, type Point} from './pointer.js';
-import {matchPaths, openProjectFile, projectFilePath, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
+import {referencePreview, matchPaths, searchPaths, openProjectFile, projectFilePath, parseDraggedPaths, projectEntries, projectFiles, resolvePastedPaths, targetAt} from './references.js';
 import {findMatches, modalSelectedText, modalTextEndpoint, range, selectedText, type Range} from './selection.js';
-import {readLocal, searchHistory, type Session} from './sessions.js';
+import {claimScratch, readLocal, readLocalAsync, writeLocal, searchHistory, type Session} from './sessions.js';
 import {claimUpdateNotice, findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
 import {changeStats, turnPreviews} from './turn-changes.js';
 import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
@@ -97,6 +98,25 @@ function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
 }
 
 
+const noPaths: string[] = [];
+function usePathMatches(paths:string[], query:string | undefined, priority:string[]) {
+  const request = useMemo(()=>query === undefined || paths.length < 12000 ? undefined : {paths,query,priority},[paths,query,priority]);
+  const [result,setResult] = useState<{request:typeof request; paths:string[]}>();
+  useEffect(()=>{
+    if (!request) return;
+    const controller = new AbortController();
+    void searchPaths(request.paths,request.query,request.priority,controller.signal).then(matches=>{
+      if (!controller.signal.aborted) setResult({request,paths:matches});
+    });
+    return ()=>controller.abort();
+  },[request]);
+  return useMemo(()=>{
+    if (query === undefined) return noPaths;
+    if (request) return result?.request === request ? result.paths : noPaths;
+    return matchPaths(paths,query,priority);
+  },[paths,query,priority,request,result]);
+}
+
 export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   chat: Chat;
   terminal: TerminalInput;
@@ -138,10 +158,15 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [showImages] = useState(() => inlineImages());
   const [preview, setPreview] = useState<Picture>();
   const [previewError, setPreviewError] = useState<string>();
-  const [planMode, setPlanMode] = useState(false);
+  const [planMode, updatePlan] = useState(false);
+  function setPlanMode(on: boolean) {
+    chat.planning = on;
+    updatePlan(on);
+  }
   const [todoExpanded, setTodoExpanded] = useState(false);
   const pendingPlanReviewRef = useRef(false);
-  const [value, setValue] = useState<Draft>(() => draft());
+  const [scratchKey] = useState(() => claimScratch(chat.options.cwd));
+  const [value, setValue] = useState<Draft>(() => draft(chat.options.session ? '' : readLocal(scratchKey)));
   const draftHistoryRef = useRef<DraftHistory>(createDraftHistory());
   const stashedDraftRef = useRef<Draft | undefined>(undefined);
   const [attachments, setAttachments] = useState(() => new Map<string, Attachment[]>());
@@ -179,7 +204,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [toolFocus, setToolFocus] = useState<string>();
   const [menu, setMenu] = useState<Menu>();
-  const [historyHits, setHistoryHits] = useState<{filter: string; kind: MenuKind; archived: boolean; ids: Set<string>}>();
+  const [historyHits, setHistoryHits] = useState<{filter: string; kind: MenuKind; archived: boolean; ids: Set<string>; snippets: Map<string,{id?: string; snippet:string}>}>();
   const [paths, setPaths] = useState<string[]>([]);
   const [selection, setSelection] = useState(0);
   const [codeOffset, setCodeOffset] = useState(0);
@@ -199,7 +224,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const appliedDraft = useRef(0);
   const values = useRef(new Map<string, Draft>());
   const positions = useRef(new Map<string, number>());
-  const scratchKey = 'draft:' + chat.options.cwd + ':new';
+
   const previousSession = useRef<string>(undefined);
   const currentValue = useRef(value);
   currentValue.current = value;
@@ -279,16 +304,70 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const firstQuestion = state.items.find(item => item.kind === 'user');
   const hasConversation = Boolean(firstQuestion);
   const draftKey = hasConversation ? 'draft:' + chat.options.cwd + ':' + sessionId : scratchKey;
+  type Pending = {session: string; text: string; files: Attachment[]};
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [pausedSessions, setPausedSessions] = useState(()=>new Set<string>());
+  const paused = Boolean(sessionId && pausedSessions.has(sessionId));
+  function setPaused(on:boolean, id = sessionId) {
+    if (!id) return;
+    setPausedSessions(old=>{
+      if (old.has(id) === on) return old;
+      const next = new Set(old);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+  const localQueue = useMemo(() => pending.filter(p => p.session === sessionId), [pending, sessionId]);
   const files = useMemo(() => attachments.get(fileKey) ?? [], [attachments, fileKey]);
   useLayoutEffect(() => {
     if (!peerServer) return;
     peerServer.isComposerBusy = () => Boolean(
-      currentValue.current.text
+      chat.planning || currentValue.current.text
       || (attachmentsRef.current.get(liveFileKey())?.length ?? 0)
       || picking.current,
     );
     return () => { peerServer.isComposerBusy = undefined; };
   }, [peerServer]);
+  const saveFiles = process.env.PI_CHAT_SAVE_ATTACHMENTS === '1' && Boolean(sessionId || !chat.options.session);
+  const armedSend = useRef(startupSend);
+  armedSend.current = startupSend;
+  const previousFilesKey = useRef<string | undefined>(undefined);
+  const pendingFilesKey = useRef(draftKey);
+  pendingFilesKey.current = draftKey;
+  useEffect(() => {
+    if (!saveFiles) return;
+    const key = 'files:' + draftKey;
+    const switching = previousFilesKey.current !== key;
+    if (switching) {
+      if (previousFilesKey.current === 'files:' + scratchKey && hasConversation && sessionId === firstSession.current) {
+        void writeLocalAsync(previousFilesKey.current,'');
+      }
+      previousFilesKey.current = key;
+    }
+    if (switching && !attachments.has(fileKey) && !startupSend && !files.length) {
+      const controller = new AbortController();
+      const {signal} = controller;
+      void Promise.all([readLocalAsync(key,signal),readLocalAsync(draftKey,signal)]).then(([raw,text])=>{
+        if (!raw || signal.aborted || armedSend.current || pendingFilesKey.current !== draftKey || attachmentsRef.current.has(fileKey)) return;
+        if (currentValue.current.text && currentValue.current.text !== text) return;
+        const recovered = recoverDraftFiles(raw);
+        if (recovered.length) setAttachments(old=>old.has(fileKey) ? old : new Map(old).set(fileKey,recovered));
+      });
+      return ()=>controller.abort();
+    }
+    if (!files.length) { void writeLocalAsync(key,''); return; }
+    let saved = false;
+    const save = () => {
+      saved = true;
+      void writeLocalAsync(key,JSON.stringify(files));
+    };
+    const timer = setTimeout(save,450);
+    return () => {
+      clearTimeout(timer);
+      if (!saved && pendingFilesKey.current !== draftKey) save();
+    };
+  }, [draftKey, files, saveFiles, fileKey]);
   const filenames = useMemo(() => files.map(file => file.name), [files]);
   const pictures = useMemo(() => files.filter((file): file is Picture => 'image' in file), [files]);
   const aboveWidgets = state.widgets;
@@ -418,6 +497,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     const old = previousSession.current;
     if (!sessionId || old === sessionId) return;
     if (old) {
+      if (pending.some(p=>p.session === old)) setPaused(true,old);
       setBounded(values.current, old, currentValue.current, MAX_CACHED_SESSIONS);
       if (offset === undefined) positions.current.delete(old);
       else setBounded(positions.current, old, offset, MAX_CACHED_SESSIONS);
@@ -429,7 +509,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       setValue(saved);
     }
     // Do not mix an older saved draft into the message submitted at startup.
-    if (!old && saved.text && saved !== currentValue.current && !stashedDraftRef.current) {
+    if (!old && saved.text && saved.text !== currentValue.current.text && !stashedDraftRef.current) {
       stashedDraftRef.current = saved;
     }
     if (old) clearFeedback();
@@ -533,7 +613,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       if (pendingPlanReviewRef.current) {
         pendingPlanReviewRef.current = false;
         const latestPlan = latestTurnAssistantText(chat.snapshot().items);
-        if (latestPlan) openPlanReview(latestPlan);
+        if (latestPlan && !chat.snapshot().notice?.error) openPlanReview(latestPlan);
       }
     }
   }, [state.phase, state.turnStartedAt, uiSettings.notifications, project, latestTurnHasMultiSubagent]);
@@ -617,10 +697,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
     return () => { active = false; };
   }, [mentionActive, peerServer?.id]);
-  const mentionPaths = useMemo(
-    () => mentionActive && mention && !mentionPeerOnly ? matchPaths(mentionFiles, mention.query).slice(0, 30) : [],
-    [mentionActive, mentionPeerOnly, mentionFiles, mention?.query],
-  );
+  const [recentFiles, setRecentFiles] = useState<string[]>([]);
+  const preferredFiles = useMemo(()=>[...recentFiles,...(state.git?.files ?? []).map(f=>f.slice(3))],[recentFiles,state.git]);
+  function rememberFile(path:string) {
+    const base = path.replace(/(:\d+(-\d+)?|#[^/]+)$/,'');
+    setRecentFiles(old=>[base,...old.filter(f=>f!==base)].slice(0,10));
+  }
+  const mentionMatches = usePathMatches(mentionFiles,mentionActive && !mentionPeerOnly ? mention?.query : undefined,preferredFiles);
+  const mentionPaths = useMemo(()=>mentionMatches.slice(0,30),[mentionMatches]);
   const mentionCandidates = useMemo(
     () => mentionActive && mention
       ? buildMentionCandidates(mentionPeers, mentionPaths, mention.query, mentionPeerOnly)
@@ -650,12 +734,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     const kind = menu.kind;
     const controller = new AbortController();
     const timer = setTimeout(() => {
+      const snippets = new Map<string,{id?: string; snippet:string}>();
       void searchHistory(
         sessions.filter((s) => !!s.archived === archivedTab),
         filter,
-        controller.signal,
+        controller.signal, snippets,
       ).then((ids) => {
-        if (!controller.signal.aborted) setHistoryHits({filter, kind, archived: archivedTab, ids});
+        if (!controller.signal.aborted) setHistoryHits({filter, kind, archived: archivedTab, ids, snippets});
       });
     }, 220);
     return () => {
@@ -664,15 +749,32 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     };
   }, [historySearch, filter, sessions, menu?.kind, archivedTab]);
 
+  const pendingFind = useRef<{session:string; query:string} | undefined>(undefined);
+  useEffect(() => {
+    if (pendingFind.current?.session === sessionId && pendingFind.current && ready) {
+      setFind(draft(pendingFind.current.query));
+      setMatchIndex(0);
+      pendingFind.current = undefined;
+    }
+  }, [sessionId,ready]);
   const sessionChoices = useMemo(() => {
     if (!historySearch) return [];
+    const hits = historyHits?.filter === filter ? historyHits.snippets : undefined;
     return sessionRows(sessions, sessionId, tab, (s) => {
       if (s.archived) return void changeArchive(s.id, false);
-      if (s.id === sessionId) showFeedback(tr('已在当前会话', 'Already active'));
-      else if (s.path && guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(s.path);
+      if (hits?.has(s.id) && s.id === sessionId) {
+        setFind(draft(filter)); setMatchIndex(0);
+      } else if (s.id === sessionId) showFeedback(tr('已在当前会话', 'Already active'));
+      else if (s.path && guardReady(tr('切换会话', 'Switch session'))) {
+        pendingFind.current = hits?.has(s.id) ? {session:s.id,query:filter} : undefined;
+        void chat.switchSession(s.path);
+      }
       setFocus('draft');
+    }).map(option => {
+      const hit = option.session && hits?.get(option.session.id);
+      return hit ? {...option,detail:hit.snippet,preview:[hit.snippet,...(option.preview ?? [])]} : option;
     });
-  }, [historySearch, sessions, sessionId, tab]);
+  }, [historySearch, sessions, sessionId, tab, historyHits, filter]);
 
   const [livePeers, setLivePeers] = useState<PeerInfo[]>([]);
   useEffect(() => {
@@ -697,9 +799,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   const [toolClock, setToolClock] = useState(Date.now);
   useEffect(() => {
-    if (menu?.kind !== 'tools') return;
+    if (menu?.kind !== 'tools' && menu?.kind !== 'tasks') return;
     setToolClock(Date.now());
-    if (!hasActiveTool) return;
+    if (!hasActiveTool && menu.kind !== 'tasks') return;
     const timer = setInterval(() => setToolClock(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [menu?.kind, hasActiveTool]);
@@ -752,10 +854,53 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     [menu?.kind, chat, state.state, uiSettings, updateUiSettings, peerLabel, peerServer, temporary],
   );
 
+  const viewingJobs = useRef(false);
+  viewingJobs.current = menu?.kind === 'tasks' || menu?.kind === 'taskLog';
+  const [, refreshJobs] = useState(0);
+  const [jobs] = useState(() => new Jobs(chat.options.cwd, done => {
+    if (viewingJobs.current) refreshJobs(n => n+1);
+    if (done) {
+      showFeedback('#' + done.id + ' · ' + done.status + ' · /tasks');
+      if (uiSettingsRef.current.notifications && Date.now()-done.start >= 10000)
+        notifyTerminal('Pi Chat · /tasks','#' + done.id + ' · ' + done.status);
+    }
+  }));
+  useEffect(() => () => jobs.close(), [jobs]);
+  function jobActions(j: Job) {
+    const log = j.log.trimEnd() || '…';
+    const url = log.match(/https?:\/\/(?:localhost|127\.0\.0\.1):\d+/)?.[0];
+    const options: Choice[] = [
+      {label: tr('查看日志','View log'), action: () => {
+        setQuery(draft());
+        setSelection(0);
+        setMenu({id:++serial.current,kind:'taskLog',job:j.id,description:oneLine(j.command),back:()=>jobActions(j)});
+      }},
+      {label: tr('引用末尾日志','Quote recent logs'), action: () => insertQuote(log.slice(-4000))},
+      ...(url ? [{label: url, action: () => copyText(url, () => showFeedback('✓ ' + url))}] : []),
+      ...(workspace ? [{label: tr('在 Rex 分屏打开工作目录','Split workspace'), action: () => splitWorkspace(workspace,chat.options.cwd).catch(err=>showFeedback(errorText(err),'warning'))}] : []),
+      j.end ? {label: tr('重新运行','Restart'), action: () => runJob(j.command)}
+        : {label: tr('停止进程组','Stop process group'), action: () => jobs.stop(j.id)},
+    ];
+    showOptions('actions', options, '#' + j.id + ' ' + j.command);
+  }
+  function runJob(command: string) {
+    if (chat.planning) return planWarning();
+    if (!command.trim()) return setValue(old=>prependDraft(old,'/bg '));
+    const job = jobs.start(command);
+    showFeedback(job ? '#' + job.id + ' · /tasks' : tr('最多 8 个并发任务','Limit of 8 running jobs'));
+  }
+
   const searchLabel = menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = historySearch ? sessionChoices
     : menu?.kind === 'settings' ? settingsChoices
-    : liveRows ?? menu?.options;
+    : menu?.kind === 'taskLog' ? jobs.list.find(j=>j.id===menu.job)?.log.trimEnd().split('\n').map((label):Choice=>({
+      label,action:()=>{setMenu(undefined);insertQuote(label);},
+    })) ?? [] : menu?.kind === 'tasks' ? jobs.list.map((j): Choice => ({
+      label: '#' + j.id + ' ' + oneLine(j.command),
+      detail: j.status + ' · ' + Math.floor(((j.end ?? Date.now()) - j.start)/1000) + 's',
+      preview: [j.truncated ? '…' : j.status, ...j.log.trimEnd().split('\n').slice(-16)],
+      search: j.log, action: () => jobActions(j),
+    })) : liveRows ?? menu?.options;
   const fileSearch = menu?.kind === 'files' && !!filter;
   useEffect(() => {
     if (!fileSearch) return;
@@ -767,7 +912,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [fileSearch, menu?.folder, chat.options.cwd]);
-  const rankedFiles = useMemo(() => fileSearch ? matchPaths(paths, filter) : [], [fileSearch, paths, filter]);
+  const rankedFiles = usePathMatches(paths, fileSearch ? filter : undefined,preferredFiles);
   const scoped = useMemo(
     () => (menu?.kind === 'diff' && !menu.turnReview && tab ? choices?.filter((o) => o.group === diffLabels[tab]) : choices),
     [choices, menu, tab],
@@ -800,9 +945,39 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   );
 
   const extensionOptions = useMemo(() => extension ? extensionChoices(chat, extension) : undefined, [chat, extension]);
+  const diffLoad = useRef<{id:number; controller:AbortController} | undefined>(undefined);
+  useEffect(()=>{
+    const active = diffLoad.current;
+    if (active && active.id !== menu?.id) active.controller.abort();
+    return ()=>active?.controller.abort();
+  },[menu?.id]);
+  const selectedDiff = menu?.kind === 'diff' && !menu.turnReview ? filtered?.[selection]?.diffFile : undefined;
+  const [diffPreview,setDiffPreview] = useState<{file: typeof selectedDiff; lines:string[]}>();
+  useEffect(()=>{
+    if (!selectedDiff) return;
+    const controller = new AbortController();
+    const timer = setTimeout(()=>{
+      void diffPage(chat.options.cwd,selectedDiff,0,80,controller.signal).then(({lines,more})=>{
+        if (!controller.signal.aborted) setDiffPreview({file:selectedDiff,lines:[...lines.map(cleanText),...(more ? ['…'] : [])]});
+      }).catch(()=>{});
+    },180);
+    return ()=>{ controller.abort(); clearTimeout(timer); };
+  },[selectedDiff,chat.options.cwd]);
+  const selectedPath = fileSearch ? rankedFiles[clamp(selection,0,rankedFiles.length-1)] : undefined;
+  const [pathPreview,setPathPreview] = useState<{path:string; lines:string[]}>();
+  useEffect(()=>{
+    if (!selectedPath) return;
+    let active = true;
+    const timer = setTimeout(()=> {
+      void referencePreview(chat.options.cwd,selectedPath).then(lines=>{
+        if (active) setPathPreview({path:selectedPath,lines});
+      }).catch(()=>{});
+    },160);
+    return ()=>{ active = false; clearTimeout(timer); };
+  },[selectedPath,chat.options.cwd]);
   const fileSearchOptions = useMemo(
-    () => fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, action: () => addReference(path)})) : undefined,
-    [fileSearch, rankedFiles],
+    () => fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, preview: pathPreview?.path === path ? pathPreview.lines : undefined, action: () => addReference(path)})) : undefined,
+    [fileSearch, rankedFiles,pathPreview],
   );
   const hasItems = state.items.length > 0;
   const helpDescription = useMemo(
@@ -869,7 +1044,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       ] : undefined,
       field: menu.kind === 'peerName' || menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
-      options: fileSearchOptions ?? filtered,
+      options: fileSearchOptions ?? (selectedDiff && diffPreview?.file === selectedDiff
+        ? filtered?.map(row=>row.diffFile === selectedDiff ? {...row,preview:diffPreview.lines} : row) : filtered),
       descriptionRows: menu.kind === 'peerPolicy' || menu.kind === 'updates' ? 4 : menu.kind === 'diff' || menu.step ? 3 : undefined,
       description: description(),
       emptyLabel: query.text ? undefined : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
@@ -884,13 +1060,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
       variant: menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan'
         ? menu.kind
-        : historySearch || menu.kind === 'tools' || menu.kind === 'history' || menu.kind === 'outline' || menu.kind === 'peers' || menu.kind === 'collab' ? 'dashboard' : quickPicker ? 'picker' : undefined,
+        : historySearch || menu.kind === 'tasks' || menu.kind === 'files' || menu.kind === 'tools' || menu.kind === 'history' || menu.kind === 'outline' || menu.kind === 'peers' || menu.kind === 'collab' ? 'dashboard' : quickPicker ? 'picker' : undefined,
       compact: menu.kind === 'levels',
     };
   }, [
     extension, extensionOptions, menu, field, ctxGauge, contextSegments, contextSubUsage,
     menu?.kind === 'context' ? state.stats : undefined,
-    fileSearchOptions, filtered, historySearch, tabLabels, tab, layout.lane, subagentRuns, livePeers, peerLabel, helpDescription, searchLabel, query, codeOffset,
+    selectedDiff, diffPreview, fileSearchOptions, filtered, historySearch, tabLabels, tab, layout.lane, subagentRuns, livePeers, peerLabel, helpDescription, searchLabel, query, codeOffset,
   ]);
 
   const modal = useMemo(() => panel && !small ? measurePanel(layout, panel, selection) : undefined, [panel, small, layout, selection]);
@@ -1169,6 +1345,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function addReference(path: string) {
+    rememberFile(path);
     historyIndex.current = -1;
     setValue(old => {
       const space = /\S$/.test(old.text.slice(0, old.cursor)) ? ' ' : '';
@@ -1229,31 +1406,42 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
   }
 
+  function shortcut(action?: Shortcut) {
+    if (!action || action === 'none') return;
+    if (action === 'sidebar') return columns >= 90 ? setSidebarOpen((v) => !v) : openMenu('sessions');
+    if (action === 'diff') return runBuiltin('/diff', '');
+    if (action === 'attachments') return manageAttachments();
+    return openMenu(action);
+  }
+
   function openKeys() {
-    const keys = uiSettingsRef.current.keys ?? defaultKeys;
+    const keys = [...(uiSettingsRef.current.keys ?? defaultKeys), ...(uiSettingsRef.current.controls ?? defaultControls)];
+    const keyLabel = (i:number) => i < defaultKeys.length ? 'F' + (i+3) : 'Ctrl+' + controlLetters[i-defaultKeys.length]!.toUpperCase();
     showOptions(
       'keys',
       [
         ...keys.map((key, i) => ({
-          label: 'F' + (i + 3),
+          label: keyLabel(i),
           detail: shortcutNames[key],
           action: () => {
             setMenu({
               id: ++serial.current,
               kind: 'keys',
-              description: 'F' + (i + 3),
+              description: keyLabel(i),
               back: () => {
                 openKeys();
                 setSelection(i);
               },
               options: Object.entries(shortcutNames).map(([id, label]) => ({
                 label,
+                detail: id !== 'none' && keys.some((other, j) => j !== i && other === id)
+                  ? tr('重复绑定 ', 'Also bound to ') + keys.flatMap((k,j) => k === id && j !== i ? [keyLabel(j)] : []).join(', ') : undefined,
                 active: key === id,
                 keepOpen: true,
                 action: () => {
                   const next = keys.slice();
                   next[i] = id as Shortcut;
-                  updateUiSettings({keys: next});
+                  updateUiSettings({keys: next.slice(0,8),controls: next.slice(8)});
                   openKeys();
                   setSelection(i);
                 },
@@ -1266,16 +1454,17 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         {
           label: tr('恢复默认快捷键', 'Restore defaults'),
           action: () => {
-            updateUiSettings({keys: defaultKeys});
+            updateUiSettings({keys: defaultKeys,controls: defaultControls});
             openKeys();
           },
         },
       ],
-      tr('选择功能键修改 · 原 Ctrl 快捷键继续可用', 'Choose a key. Ctrl shortcuts stay active.'),
+      tr('选择功能键或 Ctrl 组合键修改', 'Choose a function key or Ctrl shortcut.'),
     );
   }
 
   function openMenu(kind: MenuKind) {
+    if (chat.planning && ['collab','worktree','branches','peers','peerMessage','handoff'].includes(kind)) return planWarning();
     if (kind === 'history') {
       const history = historyRef.current.filter((text) => text.trim() !== '/history');
       return showOptions(
@@ -1291,7 +1480,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (kind === 'changelog') return showOptions(kind, CHANGELOG);
     if (kind === 'help') {
       const keys = uiSettings.keys ?? defaultKeys;
+      const controls = uiSettings.controls ?? defaultControls;
       return showOptions(kind, [
+        ...controls.map((key,index)=>({
+          group: tr('当前快捷键 · F2','Current keys · F2'),label:shortcutNames[key],detail:'Ctrl+'+controlLetters[index]!.toUpperCase(),
+        })),
         ...helpChoices(),
         ...keys.map((key, index) => ({
           group: tr('自定义快捷键 · F2', 'Function keys · F2'),
@@ -1304,6 +1497,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       const queue = state.queue;
       const labels = [...(queue?.steering ?? []), ...(queue?.followUp ?? [])].map(userText);
       return showOptions(kind, [
+        ...localQueue.map(p => ({label: oneLine(p.text) || p.files.map(f=>f.name).join(', '), detail: tr('编辑 / 移动', 'Edit / move'), action: () => queueActions(p)})),
+        {label: paused ? tr('恢复本地队列', 'Resume local queue') : tr('暂停本地队列','Pause local queue'), action: () => setPaused(!paused)},
+        {label: tr('清空本会话本地队列','Clear local queue'), action: () => setPending(old => old.filter(p=>p.session !== sessionId))},
         {label: tr('保留队列', 'Keep queue'), action: () => {}},
         {label: tr('撤回全部文字到草稿', 'Restore text to draft'), action: () => void chat.clearQueue(true)},
         {label: tr('取消全部待发消息', 'Clear queue'), action: () => void chat.clearQueue(false)},
@@ -1311,7 +1507,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           label: oneLine(text) || '[图片]', detail: i < (queue?.steering.length ?? 0) ? tr('引导', 'Steer') : tr('跟进', 'Follow-up'),
           action: () => insertQuote(text),
         })),
-      ], tr('操作影响全部待发消息。撤回会恢复文字和文本附件，图片需要重新添加。', 'Applies to all queued messages. Restore text and documents, then attach images again.'));
+      ], tr('下方撤回仅影响 Pi 队列。撤回会恢复文字和文本附件，图片需要重新添加。', 'Restore applies to Pi queue only. Restore text and documents, then attach images again.'));
     }
     if (kind === 'actions') {
       const options: Choice[] = [
@@ -1447,7 +1643,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       setSelection(currentIdx);
       return;
     }
-    if (kind === 'rewind') {
+    if (kind === 'fork' || kind === 'rewind') {
       const checkpoints = rewindCheckpoints(items);
       if (!checkpoints.length) {
         showFeedback(tr('当前会话暂无可回退的检查点', 'No checkpoints'));
@@ -1465,17 +1661,24 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           action: () => { if (guardReady(tr('回退检查点', 'Rewind'))) void chat.revisit(cp.turnIndex, false); },
         };
       });
-      return showOptions(kind, options, tr('选择后将从该轮分叉并恢复提问到输入框，原会话保持不变', 'Fork and restore the prompt without changing the original'));
+      return showOptions(kind, options, tr('分叉并恢复提问，保留原会话，不回滚磁盘文件', 'Fork and restore the prompt. Files stay unchanged'));
     }
     if (kind === 'commands') {
-      return showOptions(kind, commandChoices(allSlashItems, item => runWithDraft(item, value)));
+      const rows = commandChoices(allSlashItems, item => runWithDraft(item, value));
+      const fav = readLocal('commands:favorites').split('\n');
+      const recent = readLocal('commands:recent').split('\n');
+      const sorted = [...new Set([...fav,...recent])].flatMap(label => {
+        const row = rows.find(r=>r.label === label);
+        return row ? [{...row, group: fav.includes(label) ? tr('★ 收藏','★ Favorites') : tr('最近','Recent')}] : [];
+      });
+      return showOptions(kind, [...sorted,...rows.filter(r=>!sorted.some(x=>x.label===r.label))],tr('Ctrl+P 收藏或取消','Ctrl+P toggle favorite'));
     }
     if (kind === 'context') {
       return showOptions(kind, [{label: tr('压缩上下文', 'Compact'), action: () => {
         if (guardReady(tr('压缩上下文', 'Compact'))) void chat.compact();
       }}], contextDetails(state));
     }
-    if ((kind === 'models' || kind === 'levels' || kind === 'branches' || kind === 'fork') && !guardReady(MENU_NAMES[kind])) return;
+    if ((kind === 'models' || kind === 'levels' || kind === 'branches') && !guardReady(MENU_NAMES[kind])) return;
     if (kind === 'branches' && !state.branch) {
       showFeedback(tr('当前工作目录没有 Git 分支', 'No Git branch'));
       return;
@@ -1601,18 +1804,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         setSelection(Math.max(0, levels.findIndex(level => level === currentLevel)));
       }).catch(error => menuError(error, id, kind));
     }
-    if (kind === 'fork') {
-      void chat.forkMessages().then(messages => {
-        if (serial.current !== id) return;
-        const options = [...messages].reverse().map((msg, idx) => ({
-          label: oneLine(msg.text) || tr('(空消息)', '(empty)'),
-          detail: `#${messages.length - idx}`,
-          action: () => { if (guardReady(tr('分叉会话', 'Fork session'))) void chat.revisit(messages.length - idx - 1, false); },
-        }));
-        setMenu({id, kind, options, description: options.length ? tr('选择要从此分叉的历史提问', 'Choose a prompt to fork') : tr('当前会话暂无可分叉的消息', 'Nothing to fork')});
-        setSelection(0);
-      }).catch(error => menuError(error, id, kind));
-    }
     if (kind === 'tree') {
       void chat.sessionTree().then(({tree, leafId}) => {
         if (serial.current !== id) return;
@@ -1687,14 +1878,16 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     if (!extension && menu?.kind === 'diff' && option?.diffFile && panel?.options) {
       const list = panel.options;
-      const review = (position: number) => {
+      const review = (position: number, pages = [0]) => {
         const file = list[position]?.diffFile;
         if (!file) return;
+        const id = ++serial.current;
+        const skip = pages.at(-1)!;
         const sectionLabel = diffLabels[diffTabs.indexOf(file.section)] ?? file.section;
         setCodeOffset(0);
         setSelection(0);
         setMenu({
-          id: ++serial.current,
+          id,
           kind: 'code',
           description:
             position +
@@ -1702,15 +1895,28 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
             '/' +
             list.length +
             ' · ' +
-            file.path +
+            oneLine(file.path) +
             ' · ' +
             sectionLabel +
             '\n' +
             tr('Tab 下一项 · Shift+Tab 上一项 · Esc 返回', 'Tab Next · Shift+Tab Prev · Esc Back'),
           step: (delta) => review((position + delta + list.length) % list.length),
           back: () => restoreList(menu, query, position),
-          options: diffChoices(file.lines),
+          options: [{label:'…'}],
         });
+        diffLoad.current?.controller.abort();
+        const controller = new AbortController();
+        diffLoad.current = {id,controller};
+        void diffPage(chat.options.cwd,file,skip,1500,controller.signal).then(({lines,more,first}) => {
+          setMenu(old => old?.id !== id ? old : {...old,
+            description: old.description + ' · [ ] hunk · O · R ' + tr('引用','quote') + (skip ? ' · <' : '') + (more ? ' · >' : ''),
+            options: diffChoices(lines.length ? lines : ['(empty)']),
+            patch: {path:file.path, lines, first, page: delta => {
+              if (delta > 0 && more) review(position,[...pages,skip + lines.length]);
+              if (delta < 0 && skip) review(position,pages.slice(0,-1));
+            }},
+          });
+        }).catch(err => setMenu(old => old?.id === id ? {...old,options:[{label:oneLine(errorText(err))}]} : old));
       };
       return review(index);
     }
@@ -2011,6 +2217,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function stop() {
+    if (localQueue.length) setPaused(true);
     clearFeedback();
     pendingPlanReviewRef.current = false;
     void chat.stop();
@@ -2044,6 +2251,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function dispatchBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
+    if (planMode && /^\/(bg|claude|codex|worktree|branch|reload|compact|collab|split|export|peers|peer-to-peer)$/.test(cmd)) return planWarning();
+    if (cmd !== '/commands') {
+      const recent = new Set([cmd,...readLocal('commands:recent').split('\n').filter(Boolean)]);
+      void writeLocalAsync('commands:recent',[...recent].slice(0,6).join('\n'));
+    }
     executeBuiltin(cmd, arg, {
       chat, openMenu, showFeedback,
       prefill: text => { setValue(draft(text)); setFocus('draft'); },
@@ -2054,6 +2266,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   function runViewAction(cmd: string, arg: string, preserveDraft?: Draft) {
     switch (cmd) {
+      case '/bg': runJob(arg); return;
+      case '/tasks': showOptions('tasks', [], '/bg <command>'); return;
       case '/new': newSession(); return;
       case '/model':
         if (arg) {
@@ -2084,15 +2298,15 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           if (!guardReady(tr('启动 Plan 规划', 'Start planning'))) return;
           setPlanMode(true);
           pendingPlanReviewRef.current = true;
-          void chat.prompt(buildPlanPrompt(arg));
+          void chat.prompt(buildPlanPrompt(arg), [], 'local', arg);
           return;
         }
-        setPlanMode(old => {
-          const next = !old;
+        {
+          const next = !planMode;
+          setPlanMode(next);
           if (!next) pendingPlanReviewRef.current = false;
           showFeedback(next ? tr('已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅', 'Plan mode on · Review before execution') : tr('已关闭 Plan 规划模式', 'Plan mode off'));
-          return next;
-        });
+        }
         return;
       case '/theme':
         if (arg) {
@@ -2118,7 +2332,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         setTodoExpanded(open => !open);
         return;
       case '/quit':
-        exit();
+        requestQuit(preserveDraft ?? draft());
         return;
       case '/copy': copyLastAssistant(); return;
       case '/expand': toggleAllExpand(); return;
@@ -2151,7 +2365,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         setSelection(0);
         setQuery(draft());
         setMenu({id, kind: 'diff'});
-        void gitDiffFiles(chat.options.cwd).then(diffFiles => {
+        void gitDiffIndex(chat.options.cwd).then(diffFiles => {
           if (serial.current !== id) return;
           if (!diffFiles.length) {
             setMenu({id, kind: 'diff', options: [], description: tr('工作区没有变更', 'No changes')});
@@ -2168,7 +2382,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               : file.lines;
             return {
               group: diffLabels[diffTabs.indexOf(file.section)],
-              label: file.path,
+              label: oneLine(file.path),
               detail: statLabel,
               search: `${file.path} ${file.section}`,
               preview: [`${file.path}  (${statLabel})`, ...bodyLines.slice(0, 120).map(cleanText)],
@@ -2261,7 +2475,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     const outgoing = planMode ? buildPlanPrompt(rawText) : rawText;
     if (planMode) pendingPlanReviewRef.current = true;
-    void chat.prompt(outgoing).then(ok => {
+    void chat.prompt(outgoing, [], 'local', rawText).then(ok => {
       if (ok === false) {
         if (planMode) pendingPlanReviewRef.current = false;
         restoreRejected(saved, [], targetSession, prevDraftSeq);
@@ -2269,7 +2483,78 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
   }
 
+  function enqueue() {
+    if (!sessionId || state.phase !== 'working') return;
+    if (!state.canGuide) return showFeedback(tr('当前任务不支持跟进，草稿已保留','Cannot queue during this task. Draft kept'), 'warning');
+    if (pending.length >= 32 || [...pending.flatMap(p => p.files), ...files].reduce((n,f) => n + f.size,0) > maxBytes)
+      return showFeedback(tr('队列已满', 'Queue full'), 'warning');
+    setPending(old => [...old, {session: sessionId, text: value.text, files}]);
+    setAttachments(old => { const next = new Map(old); next.delete(fileKey); return next; });
+    clearDraftOrRestoreStash();
+    showFeedback(tr('已排队 · /queue 管理', 'Queued · /queue'));
+  }
+
+  function canSendPending(p:Pending) {
+    const live = chat.snapshot();
+    if (chat.planning || live.state?.sessionId !== p.session) return false;
+    const input = live.state?.model?.input;
+    if (input && !input.includes('image') && p.files.some(f=>'image' in f)) {
+      setPaused(true,p.session);
+      showFeedback(tr('模型不支持图片，队列已暂停','Queue paused. Model does not support images'),'warning');
+      return false;
+    }
+    return true;
+  }
+  function queueActions(p: Pending) {
+    const remove = () => setPending(old => old.filter(x => x !== p));
+    const move = (delta: number) => setPending(old => {
+      const other = localQueue[localQueue.indexOf(p) + delta];
+      return other ? old.map(x => x === p ? other : x === other ? p : x) : old;
+    });
+    showOptions('queue', [
+      {label: tr('取回编辑', 'Edit'), action: () => {
+        if (attachmentsRef.current.get(fileKey)?.length || currentValue.current.text) return showFeedback(tr('请先清空输入框', 'Clear the draft first'), 'warning');
+        remove(); setValue(draft(p.text)); setAttachments(old => new Map(old).set(fileKey, p.files));
+      }},
+      {label: tr('上移', 'Move up'), action: () => move(-1)},
+      {label: tr('下移', 'Move down'), action: () => move(1)},
+      {label: tr('立即发送', 'Send now'), action: () => {
+        if (!canSendPending(p)) return;
+        setPaused(true);
+        void (chat.snapshot().phase === 'working' ? chat.steer(p.text,p.files) : chat.prompt(p.text,p.files)).then(ok => { if (ok) remove(); });
+      }},
+      {label: tr('删除', 'Delete'), action: remove},
+    ], oneLine(p.text));
+  }
+
+  useEffect(() => {
+    if (localQueue.length && (state.phase === 'offline' || state.phase === 'stopping' || state.notice?.error)) setPaused(true);
+  }, [state.phase,state.notice]);
+  useEffect(()=>{
+    if (state.interruptedTurn && localQueue.length) setPaused(true);
+  },[state.interruptedTurn]);
+  useEffect(() => {
+    const p = localQueue[0];
+    if (!p || paused || !ready || menu || extension || planMode || state.queuedCount) return;
+    const timer = setTimeout(() => {
+      const live = chat.snapshot();
+      if (live.phase !== 'ready' || live.interruptedTurn !== state.interruptedTurn || !canSendPending(p)) return;
+      setPending(old => old.filter(x => x !== p));
+      const seq = live.draft?.sequence;
+      void chat.prompt(p.text,p.files).then(ok => {
+        if (!ok) setPending(old => [p,...old]);
+        if (!ok || chat.snapshot().draft?.sequence !== seq) setPaused(true);
+      });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [localQueue, ready, menu, extension, planMode, state.queuedCount, state.phase, state.notice, state.interruptedTurn, paused, chat]);
+
+  function planWarning() {
+    showFeedback(tr('只读规划中，先用 /plan 退出规划模式', 'Read-only plan active. Leave with /plan first'), 'warning');
+  }
+
   function submit(mode: 'default' | 'followUp' = 'default') {
+    if (planMode && !/^\/(quit|exit)$/i.test(value.text.trim()) && (busy || (/^[!/]/.test(value.text.trimStart()) && !/^\/(plan|help|quit|exit|diff|files|tasks)(?:\s|$)/i.test(value.text.trimStart())))) return planWarning();
     if (picking.current || resolvingPastes.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
     if (state.phase === 'connecting' && !state.state && (value.text.trim() || files.length)
         && !/^[!/]/.test(value.text.trimStart())) {
@@ -2277,6 +2562,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       setStartupSend({text: value.text, files, plan: planMode});
       return;
     }
+    if (mode === 'followUp' && busy && !files.length && value.text.trim() && !/^[!/]/.test(value.text.trimStart())) return enqueue();
     if (!files.length) return executeCommand(value.text, mode, value);
     const live = chat.snapshot();
     const liveSession = live.state?.sessionId;
@@ -2294,6 +2580,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return showFeedback(tr('附件请随普通消息或技能发送，或按 Ctrl+G 移除', 'Send attachments with messages or skills. Ctrl+G to remove'), 'input');
     }
 
+    if (mode === 'followUp' && live.phase === 'working' && !/^[!/]/.test(value.text.trimStart())) return enqueue();
     const prevDraft = value;
     const prevFiles = files;
     const prevDraftSeq = live.draft?.sequence ?? 0;
@@ -2315,7 +2602,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       }
       const outgoing = planMode ? buildPlanPrompt(prevDraft.text || tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments')) : prevDraft.text;
       if (planMode) pendingPlanReviewRef.current = true;
-      void chat.prompt(outgoing, prevFiles).then(ok => {
+      void chat.prompt(outgoing, prevFiles, 'local', prevDraft.text).then(ok => {
         if (ok === false) {
           if (planMode) pendingPlanReviewRef.current = false;
           restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
@@ -2367,6 +2654,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   function chooseMention(index: number) {
     const candidate = mentionCandidates[clamp(index, 0, Math.max(0, mentionCandidates.length - 1))];
     if (!candidate || !mention) return;
+    if (candidate.kind === 'file') rememberFile(candidate.value);
     const trailingSpace = value.text[value.cursor] === ' ' ? '' : ' ';
     const formatted = candidate.kind === 'peer' || candidate.kind === 'worker'
       ? '@' + candidate.value + trailingSpace
@@ -2508,14 +2796,33 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     draftDrag.current = undefined;
   }
 
+  function requestQuit(saved: Draft = value) {
+    const risk = jobs.list.some(j => !j.end) || busy || state.asyncSubagents?.runs.some(r => ['running','queued'].includes(r.state ?? ''))
+      || saved.text.trim() || stashedDraftRef.current?.text || [...attachments.values()].some(a => a.length)
+      || pending.length || state.queuedCount || picking.current || resolvingPastes.current || startupSend;
+    if (risk && uiSettings.confirmQuitBusy && Date.now() - quitArmedAtRef.current > 2000) {
+      quitArmedAtRef.current = Date.now();
+      showFeedback(tr('有任务、队列或草稿 · 2 秒内再按 Ctrl+Q 确认退出', 'Work or drafts pending · Press Ctrl+Q again within 2s to quit'), 'warning');
+      return;
+    }
+    if (saveFiles && (sessionId || files.length)) writeLocal('files:' + draftKey,files.length ? JSON.stringify(files) : '');
+    currentValue.current = saved;
+    if (!saved.text && stashedDraftRef.current?.text) currentValue.current = stashedDraftRef.current;
+    if (sessionId || currentValue.current.text) writeLocal(draftKey, currentValue.current.text);
+    exit();
+  }
+
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
     endDraftDrag();
-    // Always consume Cmd+X so it cannot reach the subagent panel's bare X (stop).
-    if (key.super && input.toLowerCase() === 'x') {
-      if (!key.ctrl && !key.meta && !key.shift && !preview && !small && !panel && !find && focus === 'draft') {
-        cutDraftSelection();
-      }
+    if (key.super) {
+      if (key.ctrl || key.meta || preview || small || panel || find || focus !== 'draft') return;
+      const name = input.toLowerCase();
+      if (name === 'z') return keyInput('z', {...key, super: false, ctrl: true});
+      if (key.shift) return;
+      if (name === 'x') cutDraftSelection();
+      if (name === 'a') setValue(selectAll(value));
+      if (name === 'c') copyDraftSelection();
       return;
     }
     if (preview) {
@@ -2535,24 +2842,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     if (!small && !panel && !find && focus === 'draft') {
-      if (key.super && input.toLowerCase() === 'a') return setValue(selectAll(value));
-      if (key.super && input.toLowerCase() === 'c') return copyDraftSelection();
       if (key.escape && value.anchor !== undefined) {
         return setValue({...value, anchor: undefined, selectionTop: undefined});
       }
     }
-    if (key.ctrl && input.toLowerCase() === 'q') {
-      const hasLiveAsync = Boolean(state.asyncSubagents?.runs.some(r => r.state === 'running' || r.state === 'queued'));
-      const needsConfirm = uiSettings.confirmQuitBusy && (busy || hasLiveAsync || Boolean(value.text.trim()));
-      const now = Date.now();
-      if (needsConfirm && now - quitArmedAtRef.current > 2000) {
-        quitArmedAtRef.current = now;
-        showFeedback(tr('仍有运行中任务或草稿 · 2 秒内再按 Ctrl+Q 确认退出', 'Work or drafts pending · Press Ctrl+Q again within 2s to quit'), 'warning');
-        return;
-      }
-      exit();
-      return;
-    }
+    if (key.ctrl && input.toLowerCase() === 'q') return requestQuit();
     if (small) return;
     if (key.ctrl && input.toLowerCase() === 'y') {
       process.stdout.write(nativeSelect ? mouseOn : mouseOff);
@@ -2565,8 +2859,26 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       if (key.escape || (key.ctrl && input === 'c')) return;
     }
     if (panel) {
+      if (key.return && (key.ctrl || key.shift || key.meta || key.eventType === 'repeat') && (menu?.kind === 'plan' || extension)) return;
       if (key.escape || (key.ctrl && input === 'c')) {
         closeMenu();
+      } else if (!extension && menu?.patch && !key.ctrl && !key.meta && ['[',']','<','>','r','R','o','O'].includes(input)) {
+        const {path, lines, page, first} = menu.patch;
+        if (input.toLowerCase() === 'o') return void openProjectFile(chat.options.cwd,path).catch(err=>showFeedback(errorText(err),'warning'));
+        if (input === '<' || input === '>') return page(input === '<' ? -1 : 1);
+        if (input === '[' || input === ']') {
+          const hunks = lines.flatMap((line,i)=>line.startsWith('@@') ? [i] : []);
+          return setSelection(input === '[' ? hunks.findLast(i=>i<safeSelection) ?? 0 : hunks.find(i=>i>safeSelection) ?? safeSelection);
+        }
+        let lineNo = first;
+        for (const line of lines.slice(0,safeSelection)) {
+          const hunk = /^@@ .*?\+(\d+)/.exec(line);
+          if (hunk) lineNo = Number(hunk[1]);
+          else if (lineNo && /^[ +]/.test(line)) lineNo++;
+        }
+        setMenu(undefined);
+        setFocus('draft');
+        insertQuote(path + (lineNo ? ':' + lineNo : '') + '\n' + lines.slice(Math.max(0,safeSelection-2),safeSelection+3).join('\n'));
       } else if (!extension && menu?.step && key.tab) {
         menu.step(key.shift ? -1 : 1);
       } else if (!extension && menu && key.tab && tabLabels) {
@@ -2598,6 +2910,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           setSelection(0);
           setQuery(draft());
         }
+      } else if (!extension && menu?.kind === 'commands' && key.ctrl && input.toLowerCase() === 'p') {
+        const label = panel.options?.[safeSelection]?.label;
+        if (!label) return;
+        const favorites = new Set(readLocal('commands:favorites').split('\n').filter(Boolean));
+        if (!favorites.delete(label)) favorites.add(label);
+        writeLocal('commands:favorites',[...favorites].join('\n'));
+        openMenu('commands');
       } else if (!extension && historySearch && key.ctrl && input.toLowerCase() === 'p') {
         const session = panel.options?.[safeSelection]?.session;
         if (session?.path && !session.archived)
@@ -2659,7 +2978,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         else if (extension?.method !== 'input' || !key.return) setField(old => edit(old, input, key, modal.bodyWidth));
       } else if (key.return) {
         choose(safeSelection);
-      } else if (menu?.kind === 'plan' && !key.ctrl && !key.meta && ['a', 's', 'v', 'c', 'q'].includes(input.toLowerCase())) {
+      } else if (menu?.kind === 'plan' && !key.shift && key.eventType !== 'repeat' && !key.ctrl && !key.meta && ['a', 's', 'v', 'c', 'q'].includes(input.toLowerCase())) {
         const keyMap: Record<string, number> = {a: 0, s: 1, v: 2, c: 3, q: 4};
         choose(keyMap[input.toLowerCase()]!);
       } else if (key.upArrow || key.downArrow || key.pageUp || key.pageDown || (!panel.search && (key.home || key.end))) {
@@ -2749,7 +3068,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         return;
       }
       if (busy) stop();
-      else if (key.ctrl) exit();
+      else if (key.ctrl) requestQuit();
       else if (focus !== 'draft') setFocus('draft');
       else {
         const hasDraft = Boolean(value.text.trim());
@@ -2776,6 +3095,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       }
       return;
     }
+    const control = controlLetters.indexOf(input.toLowerCase());
+    if (key.ctrl && !key.meta && !key.shift && control >= 0) return shortcut((uiSettings.controls ?? defaultControls)[control]);
     if (key.ctrl && dispatchControl(input, key.end, focus === 'draft' && value.text.length > 0, {
       openMenu, newSession, toggleAgents: toggleSubagentPanel,
       externalEditor: () => openExternalEditor(value.text),
@@ -2804,6 +3125,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     if (focus === 'subagents' && activeSubagentRun && subagentDockHeight > 0) {
+      if (key.ctrl || key.meta || key.shift || key.eventType === 'repeat' && !key.upArrow && !key.downArrow) return;
       const multiPhase = activeSubagentRun.phases.length > 1;
       const safePhase = clamp(subagentPhaseIdx, 0, Math.max(0, activeSubagentRun.phases.length - 1));
       const phaseAgents = multiPhase ? (activeSubagentRun.phases[safePhase]?.agents ?? []) : activeSubagentRun.agents;
@@ -2884,6 +3206,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
 
     // Prompt input history on Up/Down when at document top/bottom visual line of composer
+    if (key.upArrow && !value.text && localQueue.length) return openMenu('queue');
     if (key.upArrow && editor.activeLine === 0 && historyRef.current.length > 0) {
       if (historyIndex.current === -1) {
         savedDraft.current = value;
@@ -3085,12 +3408,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (small) return;
     if (event.kind === 'functionKey') {
       if (extension || menu || find || nativeSelect) return;
-      const action = (uiSettings.keys ?? defaultKeys)[event.number - 3];
-      if (!action || action === 'none') return;
-      if (action === 'sidebar') return columns >= 90 ? setSidebarOpen((v) => !v) : openMenu('sessions');
-      if (action === 'diff') return runBuiltin('/diff', '');
-      if (action === 'attachments') return manageAttachments();
-      return openMenu(action);
+      return shortcut((uiSettings.keys ?? defaultKeys)[event.number - 3]);
     }
     if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
       const x = event.x - layout.laneLeft;
@@ -3299,7 +3617,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     onTools: () => openMenu('tools'),
     onChangelog: () => openMenu('changelog'),
     onWorktree: () => openMenu('worktreeAdd'),
-    onQuit: () => exit(),
+    onQuit: requestQuit,
     onToggleSidebar: () => columns >= 90 ? setSidebarOpen(open => !open) : openMenu('sessions'),
     onProject: () => void pickWorkspace(),
     onArchive: () => openMenu('archive'),
@@ -3395,7 +3713,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     : nativeSelect ? tr('原生选择模式 · Ctrl+Y 恢复鼠标操作', 'Native selection · Ctrl+Y to restore mouse')
     : inputWarning || (ready ? state.activity : '');
   const statusTone = offline ? color.error : inputWarning ? color.warning : color.muted;
-  const queueBadge = state.queuedCount > 0 ? tr(`队列 ${state.queuedCount}`, `Queue ${state.queuedCount}`) : '';
+  const queueCount = state.queuedCount + localQueue.length;
+  const queueBadge = queueCount ? (paused ? 'Ⅱ ' : '') + tr('队列 ', 'Queue ') + queueCount : '';
   const subagentBadge = (() => {
     if (subagentDockHeight > 0 || !activeSubagentRun) return '';
     if (!isOrchestratedPanelRun(activeSubagentRun) && activeSubagentRun.status !== 'running') return '';

@@ -55,3 +55,38 @@ export function formatDiagnosis(report: ReturnType<typeof diagnose>): string {
     tr('仅检查本地可执行文件和终端环境，未验证登录、模型或网络连接。', 'Local executables and terminal only. Authentication, models and connectivity were not checked.'),
   ].join('\n');
 }
+
+export async function startupProbe(executable: string) {
+  const {PiProcess} = await import('./rpc.js');
+  const {fileURLToPath} = await import('node:url');
+  const start = performance.now();
+  let log = '';
+  const rpc = new PiProcess({
+    cwd: process.cwd(), executable, env:{PI_TIMING:'1'},
+    extensions:[fileURLToPath(new URL('./orchestrator-extension.js',import.meta.url))],
+    timingSink: chunk => { log = (log+chunk).slice(-131072); },
+  },()=>{},()=>{});
+  let firstReplyMs: number | null = null;
+  try {
+    rpc.start();
+    await rpc.call({type:'get_state'},30000);
+    firstReplyMs = Math.round(performance.now()-start);
+  } catch { /* Never include raw stderr, environment or exception text. */ }
+  finally { await rpc.close(); }
+  const stages: Record<string,number> = {};
+  for (const [,stage,ms] of log.matchAll(/(module import|factory|createAgentSessionRuntime|loadExtensions|loadSkills|loadThemes|loadPromptTemplates):\s*(\d+)ms/g)) {
+    if (stage) stages[stage] = (stages[stage] ?? 0) + Number(ms);
+  }
+  return {firstReplyMs,stages};
+}
+
+export async function terminalProbe() {
+  const {attachmentTools} = await import('./attachments.js');
+  const env = process.env;
+  const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const enhanced = Boolean(rexContext(env) || env.KITTY_WINDOW_ID || env.TERM_PROGRAM === 'WezTerm' || env.TERM_PROGRAM === 'ghostty');
+  return {tty, multiplexer:Boolean(env.TMUX || env.STY), ssh:Boolean(env.SSH_TTY || env.SSH_CONNECTION),
+    imagePaste: Boolean(attachmentTools().clipboard),
+    copy: ['pbcopy','wl-copy','xclip','xsel','clip.exe'].some(bin=>executable(bin,env.PATH??'')),
+    keyboard: tty && enhanced ? 'enhanced likely' : 'unknown', fallback:'Ctrl+Z / Ctrl+Shift+Z · F2'};
+}

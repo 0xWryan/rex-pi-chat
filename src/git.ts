@@ -1,3 +1,4 @@
+import {createReadStream} from 'node:fs';
 import {tr} from './locale.js';
 import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
@@ -240,8 +241,8 @@ export async function gitReview(cwd: string): Promise<string[]> {
     const diff = await git(cwd, [...SAFE_READ_FLAGS, 'diff', ...flags, '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--'], 10_000);
     if (diff) sections.push(staged ? 'Staged' : 'Unstaged', '', ...diff.split('\n'), '');
   }
-  const untracked = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000);
-  if (untracked) sections.push('Untracked', '', ...untracked.split('\n'));
+  const untracked = await git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard','-z'], 10_000);
+  if (untracked) sections.push('Untracked', '', ...untracked.split('\0').filter(Boolean));
   return sections;
 }
 
@@ -317,11 +318,104 @@ async function readUntrackedPreview(cwd: string, relPath: string): Promise<{adde
   }
 }
 
+export async function gitDiffIndex(cwd: string): Promise<GitDiffFile[]> {
+  const flags = [...SAFE_READ_FLAGS, 'diff','--relative','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z'];
+  const untracked = await git(cwd, [...SAFE_READ_FLAGS,'ls-files','--others','--exclude-standard','-z'],10000)
+    .catch(err => { if (/not a git repository/i.test(err.stderr)) throw new Error(tr('当前目录不是 Git 仓库','Not a Git repository')); throw err; });
+  const result: GitDiffFile[] = [];
+  for (const section of ['Unstaged','Staged'] as const) {
+    const raw = await git(cwd, [...flags, ...(section === 'Staged' ? ['--cached'] : []), '--'],10000);
+    for (const row of raw.split('\0')) {
+      const match = /^([^\t]+)\t([^\t]+)\t(.+)$/s.exec(row);
+      if (match) result.push({section,path:match[3]!,added:Number(match[1])||0,deleted:Number(match[2])||0,lines:[]});
+    }
+  }
+  for (const path of untracked.split('\0')) if (path) result.push({section:'Untracked',path,added:0,deleted:0,lines:[]});
+  return result;
+}
+
+// Bookmarks live only as long as the diff picker. Never reuse them after a write.
+const bookmarks = new WeakMap<GitDiffFile,{stamp:string; offsets:Map<number,number>}>();
+
+export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit = 1500, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const fresh = file.section === 'Untracked';
+  const path = join(cwd,file.path);
+  let offsets: Map<number,number> | undefined;
+  if (fresh) {
+    const info = await lstat(path);
+    signal?.throwIfAborted();
+    if (!info.isFile()) return {lines:['(not a regular file)'],more:false,first:0};
+    const stamp = [path,info.ino,info.size,info.mtimeMs,info.ctimeMs].join('/');
+    const cached = bookmarks.get(file);
+    offsets = cached?.stamp === stamp ? cached.offsets : new Map();
+    bookmarks.set(file,{stamp,offsets});
+  }
+  const child = fresh ? undefined : spawn('git',[...SAFE_READ_FLAGS,'--literal-pathspecs','diff','--relative','--no-color','--no-ext-diff','--no-textconv','--no-renames',
+    ...(file.section === 'Staged' ? ['--cached'] : []),'--',file.path],{cwd,stdio:['ignore','pipe','ignore']});
+  const start = offsets?.get(skip) ?? 0;
+  const stream = child?.stdout ?? createReadStream(path,{start});
+  const done = child && new Promise<boolean>(resolve => {
+    child.on('error',()=>resolve(false));
+    child.on('close',code=>resolve(code===0));
+  });
+  const abort = () => { stream.destroy(new Error('Diff cancelled')); child?.kill(); };
+  signal?.addEventListener('abort',abort,{once:true});
+  const timer = setTimeout(()=>stream.destroy(new Error('Diff timeout')),15000);
+  const lines: string[] = [];
+  let count = start ? skip : 0, bytes = 0, lineNo = fresh ? count + 1 : 0, first = 0;
+  // Limit before decoding. readline would buffer an entire minified file
+  // before giving the caller a chance to truncate the first line.
+  const head = Buffer.allocUnsafe(8192);
+  let used = 0, length = 0, offset = start;
+  const finishLine = () => {
+    const line = head.toString('utf8',0,used).replace(/\r$/,'') + (length > used ? '…' : '');
+    if (count++ >= skip) {
+      if (!lines.length) first = lineNo;
+      lines.push((fresh ? '+' : '') + line);
+      bytes += used;
+    }
+    const hunk = !fresh && /^@@ .*?\+(\d+)/.exec(line);
+    if (hunk) lineNo = Number(hunk[1]);
+    else if (fresh || (lineNo && /^[ +]/.test(line))) lineNo++;
+    length = used = 0;
+  };
+  try {
+    for await (const raw of stream) {
+      const chunk = raw as Buffer;
+      if (fresh && chunk.includes(0)) throw new Error(tr('二进制文件','Binary file'));
+      let pos = 0;
+      while (pos < chunk.length) {
+        if (!length && (lines.length >= limit || bytes >= 512000)) {
+          offsets?.set(count,offset + pos);
+          return {lines,more:true,first};
+        }
+        const lf = chunk.indexOf(10,pos);
+        const end = lf < 0 ? chunk.length : lf;
+        if (used < head.length) used += chunk.copy(head,used,pos,Math.min(end,pos+head.length-used));
+        length += end-pos;
+        if (lf < 0) break;
+        finishLine();
+        pos = lf+1;
+      }
+      offset += chunk.length;
+    }
+    if (length) finishLine();
+    if (done && !await done) throw new Error('Git diff failed');
+    return {lines,more:false,first};
+  } finally {
+    signal?.removeEventListener('abort',abort);
+    clearTimeout(timer);
+    stream.destroy();
+    child?.kill();
+  }
+}
+
 export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
   const results = await Promise.allSettled([
     git(cwd, [...SAFE_READ_FLAGS, 'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
     git(cwd, [...SAFE_READ_FLAGS, 'diff', '--cached', '--no-color', '--no-ext-diff', '--no-textconv', '--'], 10_000),
-    git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard'], 10_000),
+    git(cwd, [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard','-z'], 10_000),
   ]);
   // Outside a repository, diff --cached can report an option error before ls-files fails.
   if (results.some(r => r.status === 'rejected' && /not a git repository/i.test(r.reason?.stderr ?? ''))) {
@@ -334,7 +428,7 @@ export async function gitDiffFiles(cwd: string): Promise<GitDiffFile[]> {
   const files: GitDiffFile[] = [];
   if (unstagedDiff) files.push(...parseUnifiedDiffBlocks(unstagedDiff, 'Unstaged'));
   if (stagedDiff) files.push(...parseUnifiedDiffBlocks(stagedDiff, 'Staged'));
-  const untrackedList = untrackedRaw ? untrackedRaw.split('\n').filter(Boolean).slice(0, 50) : [];
+  const untrackedList = untrackedRaw ? untrackedRaw.split('\0').filter(Boolean) : [];
   const CONCURRENCY = 8;
   for (let i = 0; i < untrackedList.length; i += CONCURRENCY) {
     const batch = untrackedList.slice(i, i + CONCURRENCY);

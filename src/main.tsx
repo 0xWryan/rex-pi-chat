@@ -13,6 +13,8 @@ async function main(): Promise<void> {
       args: process.argv.slice(3),
       options: {
         json: {type: 'boolean'},
+        startup: {type: 'boolean'},
+        terminal: {type: 'boolean'},
         lang: {type: 'string'},
         pi: {type: 'string', default: 'pi'},
         help: {type: 'boolean', short: 'h'},
@@ -21,13 +23,29 @@ async function main(): Promise<void> {
     validateLanguage(values.lang);
     if (values.help) {
       console.log(
-        tr('用法  pi-chat doctor [--json] [--pi PATH]', 'Usage  pi-chat doctor [--json] [--pi PATH]'),
+        tr(
+          '用法  pi-chat doctor [--startup] [--terminal] [--json] [--pi PATH]',
+          'Usage  pi-chat doctor [--startup] [--terminal] [--json] [--pi PATH]',
+        ),
       );
       return;
     }
-    const {diagnose, formatDiagnosis} = await import('./doctor.js');
+    const {diagnose, formatDiagnosis, startupProbe, terminalProbe} = await import('./doctor.js');
     const report = diagnose(values.pi);
-    console.log(values.json ? JSON.stringify(report, null, 2) : formatDiagnosis(report));
+    const startup = values.startup ? await startupProbe(values.pi) : undefined;
+    const terminal = values.terminal ? await terminalProbe() : undefined;
+    if (startup && startup.firstReplyMs === null) report.ok = false;
+    if (values.json) console.log(JSON.stringify({...report, startup, terminal}, null, 2));
+    else {
+      console.log(formatDiagnosis(report));
+      if (startup)
+        console.log(
+          'Pi RPC · get_state',
+          startup.firstReplyMs === null ? 'failed' : startup.firstReplyMs + 'ms',
+          startup.stages,
+        );
+      if (terminal) console.log('Terminal', terminal);
+    }
     if (!report.ok) process.exitCode = 1;
     return;
   }
@@ -60,8 +78,8 @@ async function main(): Promise<void> {
           'Usage  pi-chat [--cwd DIR] [--pi PATH] [--session FILE_OR_ID] [--name ROLE] [--no-listen]',
         ),
         tr(
-          '      pi-chat doctor [--json] [--pi PATH]    检查本地运行环境',
-          '       pi-chat doctor [--json] [--pi PATH]    Check local tools',
+          '      pi-chat doctor [--startup] [--terminal] [--json] [--pi PATH]    检查本地运行环境',
+          '       pi-chat doctor [--startup] [--terminal] [--json] [--pi PATH]    Check local tools',
         ),
         tr(
           '      pi-chat update    按原安装渠道更新全局客户端',

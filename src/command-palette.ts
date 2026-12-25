@@ -59,6 +59,7 @@ export function matchingSlashItems(items: readonly SlashItem[], prefix: string) 
   for (const item of items) {
     const command = item.command.toLowerCase();
     if (command === needle) exact.push(item);
+    else if (commandByName.get(command)?.alias) continue;
     else if (command.startsWith(needle)) starts.push(item);
     else if (command.includes(needle) || item.description.toLowerCase().includes(needle.slice(1)))
       other.push(item);

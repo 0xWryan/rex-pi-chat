@@ -317,3 +317,18 @@ export function recoverPrompt(content: unknown): {text: string; files: Attachmen
   if (files.reduce((n, f) => n + f.size, 0) > maxBytes) throw new Error(tr('附件合计超过 16 MiB', 'Attachments exceed 16 MiB'));
   return {text, files};
 }
+
+export function recoverDraftFiles(raw: string): Attachment[] {
+  try {
+    const files = JSON.parse(raw);
+    if (!Array.isArray(files)) return [];
+    let total = 0;
+    return files.map(file => {
+      if (typeof file.name !== 'string') throw new Error();
+      const bytes = typeof file.text === 'string' ? Buffer.from(file.text) : Buffer.from(file.image.data,'base64');
+      total += bytes.length;
+      if (total > maxBytes) throw new Error();
+      return attachment(file.name,bytes);
+    });
+  } catch { return []; }
+}

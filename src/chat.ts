@@ -28,6 +28,7 @@ export type ExtensionWidget = {key: string; lines: string[]; placement: 'aboveEd
 
 export type Snapshot = {
   canGuide: boolean;
+  interruptedTurn?: number;
   phase: Phase; activity: string; notice?: {text: string; error: boolean};
   state?: RpcSessionState; stats?: Data<'get_session_stats'>;
   forkOrigin?: ForkOrigin;
@@ -60,6 +61,8 @@ function sameGitStatus(a?: GitStatus, b?: GitStatus): boolean {
 }
 
 export class Chat {
+  planning = false;
+  private guarded = false;
   private value: Snapshot = {
     canGuide: false,
     phase: 'connecting', activity: 'Connecting…', modelNames: new Map(), items: [], sessions: [], commands: [], queuedCount: 0, widgets: [],
@@ -91,6 +94,7 @@ export class Chat {
   private promptPreflight = false;
   private preflightStopRequested = false;
   private nativeSettled = false;
+  private promptFailed = false;
   private cyclingLevel = false;
   private cyclingModel = false;
   private reloading = false;
@@ -143,11 +147,14 @@ export class Chat {
     await this.rpc.close();
   }
 
-  async prompt(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local'): Promise<boolean> {
+  async prompt(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local', recoveryText = text): Promise<boolean> {
+    if (/^\/__pi_chat_plan\b/i.test(text.trimStart()) || (this.planning && (source === 'peer' || /^[!/]/.test(text.trimStart())))) return false;
     if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return false;
+    const planning = this.planning;
     const runEpoch = ++this.workEpoch;
     const sessionEpoch = this.version;
     this.activeWork = 'prompt';
+    this.promptFailed = false;
     this.runStarted = false;
     this.promptPreflight = true;
     this.preflightStopRequested = false;
@@ -157,6 +164,18 @@ export class Chat {
       pending: [cleanText(text), ...files.map(f => '[' + f.name + ']')].filter(Boolean).join('\n'), turnStartedAt: Date.now(),
     });
     try {
+      if (planning || this.guarded) {
+        const {commands} = await this.rpc.call({type: 'get_commands'}, 5000);
+        if (!commands.some(c => c.source === 'extension' && c.name === '__pi_chat_plan')) {
+          throw new Error(tr('只读保护不可用，已取消发送', 'Plan guard unavailable. Prompt cancelled'));
+        }
+        if (this.disposed || this.preflightStopRequested || this.version !== sessionEpoch || this.planning !== planning) throw new Error('Plan cancelled');
+        if (planning) this.guarded = true;
+        const ack = await this.rpc.call({type: 'prompt', message: '/__pi_chat_plan ' + (planning ? 'on' : 'off')}, 5000);
+        if (ack?.disposition !== 'handled') throw new Error('Plan guard was not acknowledged');
+        this.guarded = planning;
+        if (this.preflightStopRequested || this.disposed || this.version !== sessionEpoch || this.planning !== planning) throw new Error('Plan cancelled');
+      }
       const result = await this.rpc.call({type: 'prompt', ...attachmentPayload(text, files)}, 0);
       this.promptPreflight = false;
       if (this.disposed || this.snapshot().phase === 'offline' || this.version !== sessionEpoch) return true;
@@ -197,7 +216,7 @@ export class Chat {
       this.promptPreflight = false;
       this.preflightStopRequested = false;
       if (this.workEpoch === runEpoch) this.activeWork = undefined;
-      if (source === 'local') this.setDraft(text, 'prepend', files);
+      if (source === 'local') this.setDraft(recoveryText, 'prepend', files);
       if (this.snapshot().phase !== 'offline' && this.workEpoch === runEpoch) {
         this.set({
           phase: 'ready',
@@ -213,6 +232,7 @@ export class Chat {
   }
 
   async steer(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local'): Promise<boolean> {
+    if (this.planning || this.guarded) return false;
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
@@ -241,6 +261,7 @@ export class Chat {
   }
 
   async followUp(text: string, files: Attachment[] = []): Promise<boolean> {
+    if (this.planning || this.guarded) return false;
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
@@ -268,6 +289,7 @@ export class Chat {
   }
 
   async runBash(command: string, excludeFromContext = false): Promise<void> {
+    if (this.planning) return;
     if (this.value.phase !== 'ready' || !command.trim()) return;
     const runEpoch = ++this.workEpoch;
     const sessionEpoch = this.version;
@@ -337,7 +359,7 @@ export class Chat {
     target: 'claude' | 'codex',
     options: DirectWorkerArgs & {rawCommand?: string; executable?: string},
   ): Promise<OrchestratedTaskResult | undefined> {
-    if (this.value.phase !== 'ready' || !options.task.trim()) return undefined;
+    if (this.planning || this.value.phase !== 'ready' || !options.task.trim()) return undefined;
     const runEpoch = ++this.workEpoch;
     const sessionEpoch = this.version;
     const toolId = `direct-${target}-${Date.now().toString(36)}-${runEpoch}`;
@@ -953,6 +975,7 @@ export class Chat {
   }
 
   async switchBranch(name: string): Promise<boolean> {
+    if (this.planning) return false;
     if (this.value.phase !== 'ready') return false;
     this.branchChange++;
     this.set({phase: 'switching', activity: 'Switching branch…', notice: undefined});
@@ -1183,6 +1206,7 @@ export class Chat {
         });
         return;
       case 'agent_start':
+        this.promptFailed = false;
         this.runStarted = true;
         this.activeWork = 'prompt';
         this.stateRefreshEpoch++;
@@ -1217,6 +1241,9 @@ export class Chat {
       case 'message_end': {
         const activity = this.pendingActivity ?? this.value.activity;
         this.cancelFlush();
+        if (event.message.role === 'assistant') {
+          this.promptFailed = event.message.stopReason === 'error' || event.message.stopReason === 'aborted';
+        }
         this.transcript.message(event.message);
         if (event.message.role === 'user') {
           this.set({
@@ -1452,6 +1479,7 @@ export class Chat {
       queuedCount: 0,
       queue: undefined,
       turnStartedAt: undefined,
+      ...(aborted || this.promptFailed ? {interruptedTurn:this.workEpoch} : {}),
       ...(aborted ? {notice: {text: tr('已停止', 'Stopped'), error: false}} : {}),
       ...(sessions ? {sessions} : {}),
     });

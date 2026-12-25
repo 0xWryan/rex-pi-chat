@@ -100,7 +100,7 @@ export const CHANGELOG = [
   {label: tr('工具分组与本轮变更', 'Tools and changes')},
   {label: tr('分屏提示与状态栏预设', 'Split and status bar')},
   {label: tr('多 Agent 协作中心菜单', 'Agent collaboration')},
-  {label: tr('/claude /codex 秒启', '/claude and /codex')},
+  {label: tr('/claude /codex', '/claude and /codex')},
   {label: tr('双窗口 Peer 互通交接', 'Window handoff')},
   {label: tr('行内 @ 补全伙伴与 CLI', 'Inline @ completion')},
   {label: tr('新增启动页与更新记录', 'Welcome screen')},

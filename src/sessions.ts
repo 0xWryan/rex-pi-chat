@@ -1,3 +1,5 @@
+import {createReadStream} from 'node:fs';
+import {createInterface} from 'node:readline';
 import {tr} from './locale.js';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -80,9 +82,38 @@ export async function pinSession(id: string, pinned: boolean): Promise<void> {
   await writeFile(file, '', {mode: 0o600});
 }
 
-// Small local preferences and unsent text only. Never cache attachments or credentials from Pi.
+// Keep simultaneous windows from overwriting one another's scratch drafts.
+export function claimScratch(cwd: string) {
+  const base = 'draft:' + cwd + ':new';
+  for (let slot = 0; slot < 128; slot++) {
+    const key = base + (slot ? ':' + slot : '');
+    const lock = localFile(key) + '.lock';
+    try {
+      mkdirSync(dirname(lock), {recursive: true, mode: 0o700});
+      try {
+        const owner = Number(readFileSync(lock, 'utf8'));
+        if (owner > 0) process.kill(owner, 0);
+        continue;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') rmSync(lock);
+      }
+      writeFileSync(lock, String(process.pid), {flag: 'wx', mode: 0o600});
+      process.once('exit', () => { try { rmSync(lock); } catch { /* already released */ } });
+      return key;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') break;
+    }
+  }
+  return base + ':' + process.pid;
+}
 function localFile(key: string) {
   return join(agentDir(), 'pi-chat', 'local', marker(key));
+}
+
+export async function readLocalAsync(key: string, signal: AbortSignal) {
+  const path = localFile(key);
+  await localWriteQueues.get(path);
+  return readFile(path,{encoding:'utf8',signal}).catch(()=>'');
 }
 
 export function readLocal(key: string): string {
@@ -259,35 +290,111 @@ function activeRawEntries(entries: Array<Record<string, unknown>>): Array<Record
 }
 
 // Only scan conversation text on demand. Keep images, tools and hidden thinking out of search.
-export async function searchHistory(sessions: Session[], query: string, signal: AbortSignal): Promise<Set<string>> {
+type IndexedMessage = {id?: string; text: string};
+type HistoryIndex = {stamp: string; rows: IndexedMessage[]; size: number};
+const indexes = new Map<string, HistoryIndex>();
+let indexSize = 0;
+export function clearHistoryIndex() {
+  indexes.clear();
+  indexSize = 0;
+}
+
+const historyBudget = 32 * 1024 * 1024;
+
+// Keep the most recent sessions resident throughout a scan. Cycling the LRU
+// on every miss evicts precisely the files the next keystroke will need.
+async function searchFile(path: string, signal: AbortSignal, needle: string, priority: Map<string,number>, eviction: string[]) {
+  const info = await stat(path);
+  if (signal.aborted) return;
+  const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/');
+  const cache = process.env.PI_CHAT_HISTORY_INDEX !== '0';
+  const previous = indexes.get(path);
+  const tail = needle.at(-1)!;
+  const match = ({id,text}: IndexedMessage) => {
+    const lower = text.toLowerCase();
+    // Avoid a full substring scan for repetitive logs with a missing suffix.
+    if (needle.length > 1 && !lower.includes(tail)) return;
+    const pos = lower.indexOf(needle);
+    if (pos >= 0) return {id, snippet:oneLine(text.slice(Math.max(0,pos-30),pos+needle.length+65))};
+  };
+  if (cache && previous?.stamp === stamp) {
+    let deadline = performance.now() + 4;
+    for (let i=0; i<previous.rows.length; i++) {
+      if (i%128 === 0 && performance.now() >= deadline) {
+        await new Promise<void>(resolve=>setImmediate(resolve));
+        if (signal.aborted) return;
+        deadline = performance.now() + 4;
+      }
+      const hit = match(previous.rows[i]!);
+      if (hit) return hit;
+    }
+    return;
+  }
+  if (previous) {
+    indexSize -= previous.size;
+    indexes.delete(path);
+  }
+  const rank = priority.get(path)!;
+  const rows: IndexedMessage[] = [];
+  const capacity = () => {
+    const key = eviction.at(-1);
+    return key && (priority.get(key) ?? Infinity) > rank ? historyBudget : historyBudget - indexSize;
+  };
+  let size = 128;
+  let keep = cache && capacity() >= size;
+  let hit: ReturnType<typeof match>;
+  const input = createReadStream(path,{signal});
+  try {
+    for await (const line of createInterface({input, crlfDelay:Infinity})) {
+      if (signal.aborted) return;
+      if (!line.includes('"message"')) continue;
+      try {
+        const entry = JSON.parse(line);
+        if (entry?.type !== 'message') continue;
+        const msg = entry.message;
+        const text = msg?.role === 'user' ? userText(msg.content) : msg?.role === 'assistant' ? contentText(msg.content) : '';
+        if (!text) continue;
+        const row = {id:entry.id,text};
+        hit ??= match(row);
+        if (keep) {
+          // V8 uses one-byte storage for Latin-1 strings. Account for row metadata too.
+          size += text.length * (/[^\x00-\xff]/.test(text) ? 2 : 1) + 128;
+          if (size <= capacity()) rows.push(row);
+          else { keep = false; rows.length = 0; }
+        }
+        if (!keep && hit) return hit;
+      } catch { /* partial or malformed JSONL */ }
+    }
+  } finally { input.destroy(); }
+  if (keep && !signal.aborted && !indexes.has(path)) {
+    while (indexSize + size > historyBudget && eviction.length) {
+      const key = eviction.at(-1)!;
+      if ((priority.get(key) ?? Infinity) <= rank) break;
+      eviction.pop();
+      indexSize -= indexes.get(key)?.size ?? 0;
+      indexes.delete(key);
+    }
+    if (indexSize + size <= historyBudget) {
+      indexes.set(path,{stamp,rows,size});
+      indexSize += size;
+    }
+  }
+  return hit;
+}
+
+export async function searchHistory(sessions: Session[], query: string, signal: AbortSignal,
+  snippets?: Map<string,{id?:string; snippet:string}>): Promise<Set<string>> {
   const hits = new Set<string>();
   const needle = query.trim().toLowerCase();
-  if (!needle) return hits;
-  const canPrefilter = !/["\\\n\r\t]/.test(needle);
-  await mapLimit(sessions, 6, async session => {
+  if (!needle || signal.aborted) return hits;
+  const priority = new Map(sessions.map((s,i)=>[s.path,i]));
+  const eviction = [...indexes.keys()].sort((a,b)=>(priority.get(a) ?? Infinity)-(priority.get(b) ?? Infinity));
+  await mapLimit(sessions, 2, async session => {
     if (signal.aborted || !session.path) return;
-    const source = await readFile(session.path, {encoding: 'utf8', signal}).catch(() => '');
-    if (!source || signal.aborted) return;
-    for (const line of source.split('\n')) {
-      if (signal.aborted) return;
-      if (!line || !line.includes('"message"')) continue;
-      if (canPrefilter && !line.includes('\\u') && !line.toLowerCase().includes(needle)) continue;
-      let entry: Record<string, unknown>;
-      try {
-        const parsed: unknown = JSON.parse(line);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-        entry = parsed as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      const msg = entry.message;
-      if (entry.type !== 'message' || !msg || typeof msg !== 'object' || !('role' in msg) || !('content' in msg)) continue;
-      const text = msg.role === 'user' ? userText(msg.content) : msg.role === 'assistant' ? contentText(msg.content) : '';
-      if (text.toLowerCase().includes(needle)) {
-        hits.add(session.id);
-        return;
-      }
-    }
+    const hit = await searchFile(session.path,signal,needle,priority,eviction).catch(()=>undefined);
+    if (!hit || signal.aborted) return;
+    hits.add(session.id);
+    snippets?.set(session.id,hit);
   });
   return hits;
 }

@@ -60,6 +60,8 @@ pi-chat
 
 遇到启动问题时，运行 `pi-chat doctor --json` 获取便于反馈的诊断信息。源码环境可用 `npm run --silent start -- doctor --json`。检查只判断可执行文件是否存在且有执行权限，不启动外部工具，也不验证登录或模型可用性。找不到 Pi 或 Git 时退出码为 1，缺少可选工具或重定向输出不影响结果。进入会话后可用 `/inspect` 查看详细状态，其中可能有会话标识，请勿直接公开截图。
 
+运行 `pi-chat doctor --startup` 可测量首个 RPC 响应耗时。该命令会在当前目录启动 Pi 并加载扩展，不发送模型请求。`pi-chat doctor --terminal` 根据环境推断终端能力，实际按键转发取决于终端设置。
+
 运行 `pi-chat --profile-startup`，按 Ctrl+Q 正常退出后可看到各阶段相对 Node.js 进程启动的累计毫秒数。用 `get_state - rpc_start` 估算 Pi 首次响应耗时，用 `ready - ui_ready` 估算界面启动后还要等多久（负数表示 Pi 已提前就绪）。计时不包含 Shell 启动和终端绘制。启动脚本默认把 Node.js 编译缓存放在 `${XDG_CACHE_HOME:-$HOME/.cache}/rex-pi-chat/node`，保留已有的 `NODE_COMPILE_CACHE` 设置。可用 `NODE_DISABLE_COMPILE_CACHE=1 pi-chat --profile-startup` 对照测试。
 
 ### 第一次对话

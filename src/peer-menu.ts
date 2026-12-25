@@ -260,7 +260,7 @@ export function peerChoices(
         tr('用法提示', 'Tips'),
         ...(peerServer ? [tr('• /peer coder  修改本窗口角色名', '• /peer coder  Rename')] : []),
         tr('• /peer-to-peer @伙伴 下一步目标  直接交接', '• /peer-to-peer @peer goal  Request handoff'),
-        tr('• /claude <任务> 或 /codex <任务>  直连 CLI 秒启', '• /claude or /codex  Direct CLI'),
+        tr('• /claude <任务> 或 /codex <任务>  直连 CLI', '• /claude or /codex  Direct CLI'),
       ],
       action: () => {
         if (!peerServer) return showFeedback(noListener);
