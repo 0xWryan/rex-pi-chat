@@ -1,11 +1,10 @@
-import type {ListenStatus} from './chat-viewport.js';
 import {tr} from './locale.js';
 import {basename, dirname} from 'node:path';
 
 import {tools as attachmentTools, type Attachment} from './attachments.js';
 import type {Chat, Dialog} from './chat.js';
 import type {Choice, SlashItem} from './panels.js';
-import {peerPhaseLabel, type PeerInfo} from './peer-bus.js';
+import type {PeerInfo} from './peer-bus.js';
 import type {Point} from './pointer.js';
 import {oneLine, userText} from './text.js';
 import type {Item} from './transcript.js';
@@ -54,6 +53,7 @@ export type Menu = {
   inspectSection?: import('./inspector.js').EnvironmentSection;
   inspectText?: string;
   inspectTitle?: string;
+  collabRunId?: string;
   renameTarget?: import('./sessions.js').Session;
   patch?: {path: string; lines: string[]; first: number; page: (delta:number)=>void};
   step?: (delta:number)=>void;
@@ -96,7 +96,7 @@ export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
   tree: tr('搜索分支节点…', 'Find branch node…'),
   outline: tr('搜索提问、回复或改动文件…', 'Find questions, answers or paths…'),
   peers: tr('搜索窗口名称、目录或分支…', 'Find windows by name, directory or branch…'),
-  collab: tr('搜索任务、窗口或协作方式…', 'Search tasks, windows or actions…'),
+  collab: tr('搜索任务或 Agent…', 'Search tasks or agents…'),
 };
 
 let cachedHelpChoices: Choice[] | undefined;
@@ -462,113 +462,4 @@ export function buildMentionCandidates(
   return exact
     ? [exact, ...peerCandidates, ...fileCandidates]
     : [...peerCandidates, ...workerCandidates, ...fileCandidates];
-}
-
-export function buildCollabChoices(params: {
-  selfName: string;
-  listenStatus: ListenStatus;
-  onlinePeers: readonly PeerInfo[];
-  hasWorkspace: boolean;
-  hasSubagentRuns: boolean;
-  actions: {
-    prefill: (text: string) => void;
-    openPeers: () => void;
-    openAgents: () => void;
-    openSplit?: () => void;
-  };
-}): Choice[] {
-  const {selfName, listenStatus, onlinePeers, hasWorkspace, hasSubagentRuns, actions} = params;
-  const listenerLabel = listenStatus === 'failed' ? tr('监听启动失败', 'Listener failed')
-    : listenStatus === 'disabled' ? tr('已关闭监听', 'Listener disabled')
-    : listenStatus === 'auto' ? tr('自动接收', 'Auto accept') : tr('逐次确认', 'Approval required');
-  const peerSummary = onlinePeers.length
-    ? onlinePeers.slice(0, 5).map(p =>
-      `• @${p.name} · ${peerPhaseLabel(p.phase)}${p.branch ? ` · ${p.branch}` : ''}${p.model ? ` · ${p.model}` : ''}`,
-    )
-    : [tr('暂无其他在线窗口。另开终端运行 pi-chat --name coder 并开启监听。', 'To add a window, run pi-chat --name coder and enable listening.')];
-
-  const example = tr('请让 @codex 补测试，同时让 @claude 检查边界情况。', 'Ask @codex to add tests and @claude to review edge cases in parallel.');
-  const choices: Choice[] = [
-    ...BUILTIN_WORKER_MENTIONS.map<Choice>(worker => ({
-      group: tr('委派任务', 'Delegate a task'),
-      label: '@' + worker.name,
-      detail: worker.description,
-      search: worker.keywords.join(' '),
-      preview: [
-        tr(`按 Enter 填入 @${worker.name}`, `Enter inserts @${worker.name}`),
-        tr('补充任务后再发送', 'Add a task, then send'),
-        '',
-        tr('主模型整理相关背景，附上本次输入原文。', 'Pi adds relevant context and your current message.'),
-        worker.description,
-      ],
-      action: () => actions.prefill('@' + worker.name + ' '),
-    })),
-    {
-      group: tr('窗口协作', 'Work across windows'),
-      label: tr('管理窗口', 'Manage windows'),
-      detail: onlinePeers.length ? tr(`${onlinePeers.length} 在线`, `${onlinePeers.length} online`) : '/window',
-      search: 'peers peer socket 伙伴 窗口 互通 在线',
-      preview: [
-        listenerLabel,
-        tr('按 Enter 打开窗口列表', 'Enter lists windows'),
-        tr('当前窗口', 'This window') + ' @' + selfName,
-        tr('选中当前窗口改名，或选择其他窗口。', 'Rename this window or select another.'),
-        tr('可发送任务、交接上下文或查看最近回复。', 'Send a task, hand off context or read the latest reply.'),
-        tr('对方可能需要先批准请求。', 'The other window may require approval.'),
-        '',
-        ...peerSummary,
-      ],
-      action: actions.openPeers,
-    },
-  ];
-
-  if (hasWorkspace && actions.openSplit) {
-    choices.push({
-      group: tr('窗口协作', 'Work across windows'),
-      label: tr('在 Rex 右侧打开终端', 'Open a terminal on the right'),
-      detail: '/split',
-      search: 'split rex 分屏 新窗口 伙伴',
-      preview: [
-        tr('按 Enter 在右侧打开终端', 'Enter opens a right pane'),
-        tr('沿用当前项目目录', 'Same working directory'),
-        tr('在新终端运行以下命令并开启监听。', 'Run this in the new pane and enable listening.'),
-        '',
-        'pi-chat --name coder',
-      ],
-      action: actions.openSplit,
-    });
-  }
-
-  choices.push(
-    {
-      group: tr('多 AI 协作', 'Coordinate agents'),
-      label: tr('让当前 AI 分配并行任务', 'Ask Pi to coordinate parallel tasks'),
-      detail: '@claude · @codex · @pi',
-      search: 'mention orchestrate 并行 编排 @claude @codex @窗口名',
-      preview: [
-        tr('按 Enter 填入协作示例', 'Enter inserts an example'),
-        tr('修改分工后再发送', 'Edit roles, then send'),
-        tr('用 @ 指定分工，让 Pi 协调任务并汇总结果。', 'Use @ to assign roles and ask Pi to combine results.'),
-        tr('每位执行者会看到这条消息的完整文字。', 'Each named worker receives this entire message.'),
-        '',
-        example,
-      ],
-      action: () => actions.prefill(example),
-    },
-    {
-      group: tr('多 AI 协作', 'Coordinate agents'),
-      label: tr('查看子代理执行详情', 'Inspect agent runs'),
-      detail: hasSubagentRuns ? tr('查看进度', 'View progress') : tr('暂无记录', 'No runs'),
-      search: 'subagent agents panel 面板 进度 trace 输出 错误',
-      preview: [
-        hasSubagentRuns ? tr('按 Enter 打开任务面板', 'Enter opens agent runs') : tr('当前会话暂无子代理记录', 'No agent runs yet'),
-        tr('查看进度、工具和输出', 'Progress, tools, output'),
-        '',
-        tr('使用 @ 分配任务后再查看。', 'Delegate with @ to see activity.'),
-      ],
-      action: actions.openAgents,
-    },
-  );
-
-  return choices;
 }

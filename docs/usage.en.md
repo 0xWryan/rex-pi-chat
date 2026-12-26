@@ -19,7 +19,7 @@ Open **Ctrl+K** or **☰ → Commands** to browse groups. Search built-ins by Ch
 | Key | Alternative | Action |
 | --- | --- | --- |
 | F3 | Ctrl+R, `/resume`, `/dashboard` | Tab or Shift+Tab switches recent, pinned, forked and archived sessions without losing the query. Ctrl+P toggles pinning. Ctrl+D requests confirmation before archiving. Enter restores on the archive tab. `/archive` opens it directly |
-| F4 | `/collab` | Inspect session tasks and traces. The window list refreshes roughly every three seconds while open. Select a window to review actions. Its incoming policy still applies |
+| F4 | `/collab` | One row per run, active work first. Search by task or agent. Enter opens the participants, then Enter shows the selected worker’s trace, output and delegated prompt. Esc goes back. Tab opens window management from the list |
 | F5 | `/tools` | Filter all, active, failed or completed calls with Tab. Search names and argument summaries. Enter shows captured output and timing when available. Esc returns to the list |
 | F6 | `/history` | Search deduplicated prompts and commands from this process. Enter inserts at the cursor without sending or replacing the draft |
 | F7 | `/diff` | Tab filters unstaged, staged and untracked changes. Open a file with Enter. Tab and Shift+Tab review the next or previous filtered entry. Esc returns to the same query and position |

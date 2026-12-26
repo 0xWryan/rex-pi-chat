@@ -58,7 +58,7 @@ const registry: Entry[] = [
   {command: '/export', group: 'sessions', zh: '导出当前会话为 HTML', en: 'Export session as HTML'},
   {command: '/expand', group: 'sessions', zh: '展开或折叠全部工具与思考', en: 'Toggle tools and reasoning', shortcut: 'Ctrl+O', busy: true},
   {command: '/edit', group: 'sessions', zh: '在 $EDITOR 中编辑当前草稿 (Ctrl+X)', en: 'Edit the draft in $EDITOR (Ctrl+X)', shortcut: 'Ctrl+X', busy: true},
-  {command: '/collab', group: 'agents', zh: '协作中心，分配任务或查看在线窗口', en: 'Live tasks and peer collaboration', menu: 'collab', busy: true},
+  {command: '/collab', group: 'agents', zh: '协作中心，查看任务进度和结果', en: 'Collaboration, task progress and results', menu: 'collab', busy: true},
   {command: '/tools', group: 'agents', zh: '查看工具耗时、输出和失败详情', en: 'Inspect tool durations, output and failures', menu: 'tools', busy: true},
   {command: '/history', group: 'sessions', zh: '搜索并插入本次输入历史', en: 'Search and insert recent prompts', menu: 'history', busy: true},
   {command: '/agents', group: 'agents', zh: '打开或收起子代理运行面板', en: 'Toggle the agent panel', shortcut: 'Ctrl+A', busy: true},

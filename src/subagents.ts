@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {isAbsolute, relative} from 'node:path';
 
 import {agentDir} from './settings.js';
-import {cleanText, contentText, formatDuration, oneLine, shortTokens} from './text.js';
+import {cleanText, contentText, formatDuration, oneLine, redactError, shortTokens} from './text.js';
 import {toolArguments, type Item, type ToolItem} from './transcript.js';
 
 export type SubagentStatus = 'pending' | 'running' | 'delivered' | 'done' | 'failed' | 'stopped';
@@ -22,6 +22,7 @@ export type SubagentAgent = {
   runId?: string;
   name: string;
   task: string;
+  delegatedPrompt?: string;
   status: SubagentStatus;
   startedAt?: number;
   durationMs?: number;
@@ -47,6 +48,7 @@ export type SubagentPhase = {
 };
 
 export type SubagentRun = {
+  request?: string;
   id: string;
   title: string;
   subtitle: string;
@@ -147,6 +149,8 @@ type RawMessage = {
 };
 
 type RawSingleResult = {
+  delegatedPrompt?: unknown;
+  error?: unknown;
   agent?: unknown;
   label?: unknown;
   sessionName?: unknown;
@@ -258,7 +262,7 @@ function parseTaskList(value: unknown): RawTaskArg[] {
   const out: RawTaskArg[] = [];
   for (const entry of value) {
     if (!isRecord(entry)) continue;
-    const agent = oneLine(asString(entry.agent) || asString(entry.role) || asString(entry.name) || asString(entry.subagent_type));
+    const agent = oneLine(asString(entry.agent) || asString(entry.role) || asString(entry.name) || asString(entry.subagent_type) || asString(entry.target));
     const label = oneLine(asString(entry.label));
     const task = asString(entry.task) || asString(entry.prompt) || asString(entry.description);
     const phase = oneLine(asString(entry.phase));
@@ -447,13 +451,17 @@ function buildAgentFromResult(
   const rawAgent = oneLine(asString(raw.agent)) || fallbackName || '';
   const name = cleanDisplayName(rawAgent, asString(raw.label) || fallbackLabel, asString(raw.sessionName))
     || `agent-${index + 1}`;
-  const task = cleanText(asString(raw.task) || fallbackTask || '').trim();
+  // Older runs stored the whole delegated prompt in task. Use the original tool goal when available.
+  const stored = asString(raw.task);
+  const goal = fallbackTask || (isRecord(tool.args) ? asString(tool.args.task) : '');
+  const legacy = tool.name === 'orchestrate_agents' && goal && stored.startsWith(goal + '\n\n');
+  const task = cleanText(legacy ? goal : stored || fallbackTask || '').trim();
   const status = mapChildStatus(raw, mapToolStatus(tool.status));
   const {activities, output: msgOutput} = extractMessagesInfo(raw.messages);
   const directOutput = cleanText(asString(raw.finalOutput) || asString(raw.output)).trim();
   const usage = isRecord(raw.usage) ? raw.usage as RawUsage : undefined;
   const stderr = cleanText(asString(raw.stderr)).trim();
-  const errorMessage = cleanText(asString(raw.errorMessage)).trim();
+  const errorMessage = cleanText(asString(raw.errorMessage) || asString(raw.error)).trim();
   const error = status === 'failed' || status === 'stopped'
     ? (errorMessage || stderr || undefined)
     : undefined;
@@ -464,6 +472,7 @@ function buildAgentFromResult(
     id: `${tool.id}:${index}`,
     toolId: tool.id,
     runId: asString(raw.runId) || undefined,
+    delegatedPrompt: asString(raw.delegatedPrompt) || (legacy ? stored : undefined),
     name,
     task,
     status,
@@ -496,6 +505,9 @@ function childActivitiesFor(toolId: string, childrenByParent: ReadonlyMap<string
 
 function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): SubagentAgent {
   const status = mapAsyncState(node.state, agent.status);
+  const live = status === 'running' || status === 'pending';
+  // The final tool result can arrive before the widget's last update.
+  if (live && agent.status !== 'running' && agent.status !== 'pending' && agent.output) return agent;
   const activities = [...agent.activities];
   if (node.activity?.currentTool) {
     const label = oneLine(node.activity.currentTool);
@@ -506,7 +518,8 @@ function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): Subagen
   const durationMs = node.endedAt && node.startedAt
     ? Math.max(0, node.endedAt - node.startedAt)
     : agent.durationMs;
-  const output = node.progressText ? cleanText(node.progressText).trim() : agent.output;
+  // A completed widget carries only a short preview of the tool result.
+  const output = node.progressText && (live || !agent.output) ? cleanText(node.progressText).trim() : agent.output;
   return {
     ...agent,
     name: agent.name || cleanDisplayName(asString(node.agent), node.label) || node.id,
@@ -533,7 +546,8 @@ function buildAgentFromTool(
 
   let agent: SubagentAgent;
   if (parsed && parsed.results.length === 1) {
-    const base = buildAgentFromResult(tool, parsed.results[0]!, 0);
+    const spec = extractArgTaskLists(tool.args).tasks[0];
+    const base = buildAgentFromResult(tool, parsed.results[0]!, 0, spec?.agent, spec?.label, spec?.task);
     agent = {
       ...base,
       id: tool.id,
@@ -546,7 +560,7 @@ function buildAgentFromTool(
   } else {
     const args = isRecord(tool.args) ? tool.args : undefined;
     const rawAgent = oneLine(
-      asString(args?.agent) || asString(args?.role) || asString(args?.name) || asString(args?.subagent_type) || tool.name,
+      asString(args?.agent) || asString(args?.role) || asString(args?.name) || asString(args?.subagent_type) || asString(args?.target) || tool.name,
     );
     const label = oneLine(asString(args?.label));
     const name = liveChild?.agent || cleanDisplayName(rawAgent, label) || `agent-${index + 1}`;
@@ -597,6 +611,7 @@ function buildRunFromSingleMultiTool(
   anchor: number,
   childrenByParent: ReadonlyMap<string, ToolItem[]>,
   asyncById: ReadonlyMap<string, AsyncStatusNode>,
+  includePlainSingle = false,
 ): SubagentRun | undefined {
   const parsed = parseDetails(tool.details);
   const {tasks: argTasks, chain: argChain, workflow} = extractArgTaskLists(tool.args);
@@ -729,7 +744,7 @@ function buildRunFromSingleMultiTool(
   }
 
   // Single subagent tool with rich details, asyncId, or nested child tools
-  if (parsed?.results.length === 1 || parsed?.asyncId || asyncById.get(tool.id)?.children?.length === 1 || (childrenByParent.get(tool.id)?.length ?? 0) > 0) {
+  if (includePlainSingle || parsed?.results.length === 1 || parsed?.asyncId || asyncById.get(tool.id)?.children?.length === 1 || (childrenByParent.get(tool.id)?.length ?? 0) > 0) {
     const agent = buildAgentFromTool(tool, childrenByParent, asyncById, 0);
     return {
       id: 'subagents:' + tool.id,
@@ -870,6 +885,7 @@ const EMPTY_SUBAGENT_INDEX: SubagentIndex = {
 };
 
 type SubagentCacheSlot = {
+  grouping: 'panel' | 'delegation';
   asyncSnapshot?: AsyncStatusSnapshot;
   lastToolIdx: number;
   itemsLen: number;
@@ -884,13 +900,14 @@ const MAX_SUBAGENT_CACHE = 4;
 export function indexSubagents(
   items: readonly Item[], asyncSnapshot?: AsyncStatusSnapshot,
   lastToolIdx = items.findLastIndex(item => item.kind === 'tool'),
+  grouping: 'panel' | 'delegation' = 'panel',
 ): SubagentIndex {
   const hasAsyncRuns = Boolean(asyncSnapshot?.runs?.length);
   if (lastToolIdx < 0 && !hasAsyncRuns) return EMPTY_SUBAGENT_INDEX;
 
   for (let s = subagentIndexCache.length - 1; s >= 0; s--) {
     const slot = subagentIndexCache[s]!;
-    if (slot.asyncSnapshot !== asyncSnapshot || slot.lastToolIdx !== lastToolIdx) continue;
+    if (slot.grouping !== grouping || slot.asyncSnapshot !== asyncSnapshot || slot.lastToolIdx !== lastToolIdx) continue;
     if (slot.hasOrphan && slot.itemsLen !== items.length) continue;
     let same = true;
     for (let i = 0; i <= lastToolIdx; i++) {
@@ -925,12 +942,19 @@ export function indexSubagents(
   const byFirstToolId = new Map<string, SubagentRun>();
   const consumedToolIds = new Set<string>();
 
+  let cursor = 0;
+  let request: string | undefined;
   const registerRun = (run: SubagentRun) => {
+    while (cursor <= run.anchor && cursor < items.length) {
+      const item = items[cursor++]!;
+      if (item.kind === 'user') request = item.text;
+    }
+    run.request = request;
     runs.push(run);
     if (run.toolIds[0]) byFirstToolId.set(run.toolIds[0], run);
     for (const id of run.toolIds) {
       consumedToolIds.add(id);
-      if (!asyncById.get(id)?.children?.length) matchedAsyncIds.add(id);
+      if (grouping === 'delegation' || !asyncById.get(id)?.children?.length) matchedAsyncIds.add(id);
     }
     for (const agent of run.agents) {
       if (agent.runId) matchedAsyncIds.add(agent.runId);
@@ -958,6 +982,12 @@ export function indexSubagents(
     if (subagentEntries.length > 0) {
       const singleTools: Array<{tool: ToolItem; index: number}> = [];
       for (const entry of subagentEntries) {
+        // F4 tracks individual calls even when the transcript groups adjacent tools.
+        if (grouping === 'delegation') {
+          const run = buildRunFromSingleMultiTool(entry.tool, entry.index, childrenByParent, asyncById, true);
+          if (run) registerRun(run);
+          continue;
+        }
         const parsed = parseDetails(entry.tool.details);
         const {tasks, chain, workflow} = extractArgTaskLists(entry.tool.args);
         const isMulti = parsed?.mode === 'parallel' || parsed?.mode === 'chain' || parsed?.isWorkflow
@@ -1017,8 +1047,12 @@ export function indexSubagents(
       !matchedAsyncIds.has(node.id)
       && !(node.children?.length && node.children.every(child => matchedAsyncIds.has(child.id))),
     );
-    const orphanRun = buildRunFromOrphanAsyncNodes(orphans, Math.max(0, items.length - 1));
-    if (orphanRun) {
+    const groups = grouping === 'delegation' ? orphans.map(root => [root]) : [orphans];
+    for (const group of groups) {
+      const orphanRun = buildRunFromOrphanAsyncNodes(group, Math.max(0, items.length - 1));
+      if (!orphanRun) continue;
+      // The orchestrator uses the tool call ID as its widget root ID.
+      if (grouping === 'delegation') orphanRun.id = 'subagents:' + group[0]!.id;
       hasOrphan = true;
       runs.push(orphanRun);
     }
@@ -1030,6 +1064,7 @@ export function indexSubagents(
 
   if (subagentIndexCache.length >= MAX_SUBAGENT_CACHE) subagentIndexCache.shift();
   subagentIndexCache.push({
+    grouping,
     asyncSnapshot,
     lastToolIdx,
     itemsLen: items.length,
@@ -1155,6 +1190,12 @@ export function formatAgentModalLines(agent: SubagentAgent): SubagentModalLine[]
       tone: 'muted',
     });
   }
+  if (agent.delegatedPrompt) {
+    lines.push({label: ''}, {label: tr('─── 完整委派内容 ───', '─── Delegated prompt ───'), tone: 'muted'});
+    for (const label of cleanText(agent.delegatedPrompt).split('\n')) lines.push({label, tone: 'secondary'});
+  }
+  // Errors can also be echoed in output, activity or widget text. Mask only display copies.
+  for (const line of lines) line.label = redactError(line.label);
   return lines;
 }
 
@@ -1287,7 +1328,7 @@ export async function readSubagentTrace(agent: SubagentAgent): Promise<SubagentM
     ...(truncatedFile ? [{label: tr('… 文件较大，仅显示末尾 512 KiB 轨迹', '… Last 512 KiB only'), tone: 'muted' as const}] : []),
     ...(steps.length > MAX_TRACE_STEPS ? [{label: tr(`… 已省略前 ${steps.length - MAX_TRACE_STEPS} 步`, `… ${steps.length - MAX_TRACE_STEPS} earlier steps omitted`), tone: 'muted' as const}] : []),
     ...shown.map<SubagentModalLine>(s => ({
-      label: s.kind === 'thinking' ? `◌ ${s.label}` : `${s.isError ? '✗' : '→'} ${s.label}`,
+      label: (s.kind === 'thinking' ? '◌ ' : s.isError ? '✗ ' : '→ ') + redactError(s.label),
       tone: s.isError ? 'error' : s.kind === 'thinking' ? 'secondary' : 'muted',
     })),
     {label: ''},

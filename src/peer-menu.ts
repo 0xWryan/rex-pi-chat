@@ -172,7 +172,6 @@ export function peerChoices(
       return {
         group: tr('在线窗口', 'Online windows'),
         keepOpen: true,
-        windowId: peer.id,
         label: `@${peer.name}`,
         detail: `${phaseLabel}${peer.branch ? ' · ' + peer.branch : ''}`,
         search: `${peer.name} ${peer.id} ${peer.cwd} ${peer.branch ?? ''} ${peer.title ?? ''}`,

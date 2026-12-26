@@ -88,7 +88,8 @@ export const CHANGELOG = [
 ];
 
 export type Choice = {
-  windowId?: string;
+  collabRunId?: string;
+  collabAgent?: import('./subagents.js').SubagentAgent;
   session?: Session;
   snippet?: string;
   inspectEntry?: import('./inspector.js').EnvironmentEntry;
@@ -776,9 +777,9 @@ export const DialogPanel = memo(function DialogPanel({
             listNodes.push(<GroupRule key={'head:' + index} label={headings[index]!} width={listWidth}/>);
           }
           listNodes.push(<HitBox key={'opt:' + (first + index)} scope="dialog" layer={LAYER.dialog}
-            onPress={option.action || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
+            onPress={option.action || option.collabRunId || option.collabAgent || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={listWidth} height={1} backgroundColor={hovered ? color.selected : undefined}
-            aria-role={option.action || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            aria-role={option.action || option.collabRunId || option.collabAgent || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Cut text={option.label} width={labelWidth} tone={option.tone ? color[option.tone] : hovered || option.active ? color.text : color.secondary} bold={hovered}/>}
               right={<Box>
                 {detail && (diffView ? <DiffStatDetail detail={detail}/> : <Text color={color.muted}>{detail}</Text>)}
@@ -828,9 +829,9 @@ export const DialogPanel = memo(function DialogPanel({
                 text={matchExcerpt(option.snippet, panel.search?.text ?? '', bodyWidth - 6)}
                 query={panel.search?.text}/></Text>
             </HitBox>}
-          </> : <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
+          </> : <HitBox scope="dialog" layer={LAYER.dialog} onPress={option.action || option.collabRunId || option.collabAgent || option.inspectEntry || option.diffFile || option.toolItem ? () => onChoose(first + index) : undefined}
             width={bodyWidth} height={1} backgroundColor={rowBg}
-            aria-role={option.action || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
+            aria-role={option.action || option.collabRunId || option.collabAgent || option.inspectEntry || option.diffFile || option.toolItem ? 'menuitem' : undefined} aria-state={{selected: hovered}}>
             <Between left={<Box>
               {panel.codeOffset !== undefined
                 ? (() => {

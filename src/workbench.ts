@@ -1,9 +1,8 @@
 import type {Choice} from './panels.js';
 import {sessionGroup, type Session} from './sessions.js';
-import type {SubagentRun, SubagentAgent} from './subagents.js';
-import {peerPhaseLabel, type PeerInfo} from './peer-bus.js';
+import {runCounts, type SubagentRun, type SubagentAgent} from './subagents.js';
 import {toolArguments, type Item, type ToolItem} from './transcript.js';
-import {cleanText, formatDuration, oneLine, redactError} from './text.js';
+import {cleanText, clip, formatDuration, oneLine, redactError} from './text.js';
 import {tr} from './locale.js';
 
 export const sessionTabs = [
@@ -129,56 +128,110 @@ export function toolRows(items: Item[], tab: number, now = Date.now()): Choice[]
   return rows;
 }
 
-export function activityRows(
-  runs: SubagentRun[],
-  peers: readonly PeerInfo[],
-  inspect: (a: SubagentAgent) => void,
-  openPeer: (p: PeerInfo) => void,
-): Choice[] {
-  const rows: Choice[] = [];
-  for (const run of [...runs].reverse()) {
-    for (const a of run.agents) {
-      const state = statusLabels[a.status] + elapsed(a.durationMs);
-      const task = redactError(oneLine(a.task));
-      rows.push({
-        group: tr('会话任务', 'Session tasks'),
-        label: a.name + ' · ' + task,
-        detail: state,
-        tone: a.status === 'failed' ? 'error' : a.status === 'running' ? 'accent' : undefined,
-        search: a.status,
-        preview: [
-          a.name + ' · ' + state,
-          run.title,
-          task,
-          a.model || '',
-          ...a.activities.slice(-3).map((act) => redactError(oneLine(act.label))),
-          oneLine(redactError(a.error || a.output)).slice(-600),
-        ],
-        action: () => inspect(a),
-      });
-    }
-  }
-  const priority = (row: Choice) => (row.search === 'running' || row.search === 'pending' ? 0 : 1);
-  rows.sort((a, b) => priority(a) - priority(b));
-  for (const p of peers)
-    rows.push({
-      group: tr('在线窗口', 'Live windows'),
-      keepOpen: true,
-      label: '@' + p.name,
-      detail: peerPhaseLabel(p.phase),
-      search: [p.cwd, p.branch, p.model].join(' '),
-      preview: [
-        '@' + p.name + ' · ' + peerPhaseLabel(p.phase),
-        oneLine(p.title || ''),
-        p.cwd,
-        p.branch || '',
-        p.model || '',
-        tr('Enter 查看可用操作', 'Enter for actions'),
-      ],
-      action: () => openPeer(p),
-    });
-  return rows;
+function latestActivity(agent: SubagentAgent) {
+  const text = agent.error || agent.output || agent.activities.at(-1)?.label || agent.task;
+  return clip(redactError(oneLine(text)), 44);
 }
+
+export function rowIdentity(row?: Choice) {
+  return row?.session?.id ?? row?.collabRunId ?? row?.collabAgent?.id;
+}
+
+export function resolveRowIndex(rows: readonly Choice[], fallback: number, id: string) {
+  if (rowIdentity(rows[fallback]) === id) return fallback;
+  const index = rows.findIndex((row) => rowIdentity(row) === id);
+  return index < 0 ? fallback : index;
+}
+
+function taskTitle(run: SubagentRun) {
+  const request = oneLine(run.request ?? '').replace(/^(?:@(?:pi|codex|claude)(?:\s+|$))+/iu, '');
+  return redactError(request || oneLine(run.agents[0]?.task ?? '') || run.title);
+}
+
+function progressLabel(run: SubagentRun) {
+  const counts = runCounts(run);
+  const settled = counts.done + counts.failed + counts.stopped;
+  if (counts.running || counts.pending)
+    return [
+      `${settled}/${counts.total}`,
+      counts.failed && statusLabels.failed,
+      counts.delivered && statusLabels.delivered,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  return statusLabels[run.status] + elapsed(run.durationMs);
+}
+
+export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
+  const active: Choice[] = [];
+  const history: Choice[] = [];
+  const titles = runs.map(taskTitle);
+  const totals = new Map<string, number>();
+  const ordinals = titles.map((title) => {
+    const ordinal = (totals.get(title) ?? 0) + 1;
+    totals.set(title, ordinal);
+    return ordinal;
+  });
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i]!;
+    const live = run.status === 'running' || run.status === 'pending';
+    const names = run.agents.map((a) => a.name).join(' · ');
+    const title = titles[i]!;
+    let label = title;
+    if (totals.get(title)! > 1) {
+      const goal = redactError(oneLine(run.agents[0]?.task ?? ''));
+      label = `#${ordinals[i]} · ` + (goal && goal !== title ? goal + ' · ' : '') + title;
+    }
+    label = clip(label, 100);
+    const progress = progressLabel(run);
+    const row: Choice = {
+      collabRunId: run.id,
+      group: live ? tr('进行中', 'Active') : tr('历史任务', 'History'),
+      label,
+      detail: progress,
+      tone: run.status === 'failed' ? 'error' : live ? 'accent' : undefined,
+      search: [
+        names,
+        run.status,
+        redactError(oneLine(run.request ?? '')),
+        ...run.agents.map((a) => redactError(oneLine(a.task))),
+      ].join(' '),
+      preview: [
+        label,
+        '',
+        ...run.agents.flatMap((a) => [a.name + ' · ' + statusLabels[a.status], latestActivity(a), '']),
+      ],
+    };
+    (live ? active : history).push(row);
+  }
+  return [...active, ...history];
+}
+
+export function collaborationDetail(run: SubagentRun): string {
+  return progressLabel(run) + ' · ' + redactError(oneLine(run.request || taskTitle(run)));
+}
+
+export function agentRows(run: SubagentRun): Choice[] {
+  return run.agents.map((agent: SubagentAgent) => {
+    const state = statusLabels[agent.status] + elapsed(agent.durationMs);
+    const task = redactError(oneLine(agent.task));
+    const output = redactError(oneLine(agent.error || agent.output)).slice(-600);
+    return {
+      collabAgent: agent,
+      label: agent.name + (task ? ' · ' + task : ''),
+      detail: state,
+      tone: agent.status === 'failed' ? 'error' : agent.status === 'running' ? 'accent' : undefined,
+      preview: [
+        agent.name + ' · ' + state,
+        ...(agent.model ? [agent.model] : []),
+        task,
+        '',
+        ...(output ? [output] : agent.activities.slice(-3).map((act) => redactError(oneLine(act.label)))),
+      ],
+    };
+  });
+}
+
 export function promptRows(history: readonly string[], insert: (text: string) => void): Choice[] {
   return Array.from(new Set([...history].reverse()))
     .filter(Boolean)

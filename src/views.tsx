@@ -559,7 +559,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
           };
 
   const rows: ChatRow[] = [{
-    text: formatRunSummary(run),
+    text: redactError(formatRunSummary(run)),
     tone: headerTone,
     marker: running ? spinner : (open ? '▾' : '▸'),
     markerTone: running ? color.codeKeyword : headerTone,
@@ -596,7 +596,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
             ? '→ ' + lastAct
             : oneLine(agent.task) || formatAgentUsage(agent);
         const title = detail
-          ? `${ansi.fgText}${agent.name}${ansi.fgReset}  ${detail}`
+          ? `${ansi.fgText}${agent.name}${ansi.fgReset}  ${redactError(detail)}`
           : `${ansi.fgText}${agent.name}${ansi.fgReset}`;
         rows.push({
           text: title,

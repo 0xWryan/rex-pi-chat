@@ -116,8 +116,9 @@ test('bundled Pi receives only the delegated task and allowed read tools, withou
   assert.equal(worker.status,'done',worker.error);
   assert.equal(worker.output,'review result');
   assert.equal(worker.target,'pi');
-  assert.ok(worker.task.endsWith(original));
-  assert.match(worker.task,/Confirmed decision/);
+  assert.equal(worker.task,'Review unique task');
+  assert.ok(worker.delegatedPrompt.endsWith(original));
+  assert.match(worker.delegatedPrompt,/Confirmed decision/);
   assert.equal(requests.length,1);
   assert.deepEqual(requests[0].tools.map(item=>item.function.name),['read']);
   assert.equal(requests[0].messages.filter(m=>m.role==='user').length,1);
@@ -173,7 +174,8 @@ test('parallel CLI prompts carry the exact current request and only their own su
   for (const worker of result.details.results) {
     assert.equal(worker.status,'done',worker.error);
     const {text,args} = JSON.parse(await readFile(join(cwd,worker.target+'.json'),'utf8'));
-    assert.equal(text,worker.task);
+    assert.equal(text,worker.delegatedPrompt);
+    assert.equal(worker.task,'Review '+worker.target);
     assert.ok(text.endsWith(original));
     assert.ok(text.includes('Known fact') && text.includes('Read only'));
     assert.ok(text.includes(worker.target+'.ts'));

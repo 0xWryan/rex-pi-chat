@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     os.mkdir(project)
     if sys.argv[1]=='workbench':
         pathlib.Path(project,'AGENTS.md').write_text('Inspection test rules')
-    if sys.argv[1]=='rename':
+    if sys.argv[1] in ('rename','collab'):
         session = pathlib.Path(project,'rename.jsonl')
         stamp = '2026-01-01T00:00:00.000Z'
         entries = [
@@ -35,6 +35,13 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             dict(type='message',id='m1',parentId=None,timestamp=stamp,message=dict(role='user',content='Original prompt',timestamp=1)),
             dict(type='message',id='m2',parentId='m1',timestamp=stamp,message=dict(role='assistant',content=[dict(type='text',text='Sample answer')],stopReason='stop',timestamp=2)),
         ]
+        if sys.argv[1]=='collab':
+            entries[1]['message']['content']='@pi @codex Review changes'
+            tasks=[dict(target=name,task='Verify changes') for name in ['pi','codex']]
+            results=[dict(agent=name,task='Verify changes',delegatedPrompt='Original delegation',status='done',output='Clean result') for name in ['pi','codex']]
+            entries[2]['message']['content']=[dict(type='toolCall',id='tool1',name='orchestrate_agents',arguments=dict(tasks=tasks))]
+            entries[2]['message']['stopReason']='toolUse'
+            entries.append(dict(type='message',id='m3',parentId='m2',timestamp=stamp,message=dict(role='toolResult',toolCallId='tool1',toolName='orchestrate_agents',isError=False,content=[dict(type='text',text='Clean result')],details=dict(mode='parallel',results=results),timestamp=3)))
         session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
         other = pathlib.Path(project,'other.jsonl')
         other.write_text(session.read_text().replace('test-rename','test-other').replace('Original prompt','Other prompt'))
@@ -243,6 +250,31 @@ for line in sys.stdin:
             expect('[pi-chat startup] rpc_start=')
             assert proc.wait(timeout=6)==0
             sys.exit(0)
+        if sys.argv[1]=='collab':
+            expect('Review changes',20)
+            send(b'\x1bOS')
+            expect('Collaboration')
+            send(b'codex')
+            expect('codex')
+            send(b'\r')
+            expect('Task details')
+            send(b'\r')
+            expect('Original delegation')
+            send(b'\x1b')
+            expect('Task details')
+            send(b'\x1b')
+            screen=expect('Collaboration')
+            assert b'codex' in screen
+            send(b'\t')
+            expect('Manage windows')
+            send(b'\x1b')
+            expect('Collaboration')
+            send(b'\x1b')
+            expect('Review changes')
+            send(b'\x11')
+            expect('\x1b[?1049l')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
         if sys.argv[1]=='rename':
             expect('Sample answer',20)
             send(b'/name Renamed-123')
@@ -323,7 +355,9 @@ for line in sys.stdin:
             expect('pi-chat pi')
             for key,label in [(b'\x02','Session hub'),(b'\x1bOR','Session hub'),(b'\x1bOS','Collaboration'),(b'\x1b[15~','Tool log'),(b'\x1b[17~','Prompt history')]:
                 send(key)
-                expect(label)
+                screen=expect(label)
+                if key==b'\x1bOS':
+                    assert b'@pi' in screen and b'No collaboration history' in screen
                 if key==b'\x1bOR':
                     send(b'\t')
                     expect('[Pinned]')
@@ -539,7 +573,7 @@ for line in sys.stdin:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'collab', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

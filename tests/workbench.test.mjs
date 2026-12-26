@@ -1,3 +1,4 @@
+import {indexSubagents, formatAgentModalLines} from '../dist/subagents.js';
 import {matchingSlashItems} from '../dist/command-palette.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +9,10 @@ import {
   sessionRows,
   sessionTabs,
   tabs,
-  activityRows,
+  collaborationRows,
+  agentRows,
+  collaborationDetail,
+  resolveRowIndex,
   toolRows,
   toolDetail,
   promptRows,
@@ -88,28 +92,156 @@ test('Tool log distinguishes running, waiting, failed and completed, redacts err
   assert.doesNotMatch(expanded, /secret/);
 });
 
-test('Agent hub prioritizes live work and only routes a peer selection to its action menu', () => {
-  const actions = [];
-  const boundaryOutput = 'x'.repeat(200) + 'api_key=super_secret_tail ' + 'y'.repeat(585);
-  const agents = ['running', 'failed'].map((status) => ({
-    name: status,
-    task: 'review',
-    status,
-    activities: [],
-    output: status === 'failed' ? boundaryOutput : 'token=secret',
-  }));
-  const rows = activityRows(
-    agents.map((a) => ({title: 'Review', agents: [a]})),
-    [{name: 'peer', phase: 'working', cwd: '/repo'}],
-    (a) => actions.push(a.name),
-    (p) => actions.push(p.name),
+const delegations = (items, snapshot) => indexSubagents(items, snapshot, undefined, 'delegation').runs;
+function singleCall(id, task, more = {}) {
+  return {
+    kind: 'tool',
+    name: 'orchestrate_agents',
+    id,
+    output: '',
+    status: 'done',
+    args: {target: 'pi', task},
+    details: {mode: 'single', results: [{agent: 'pi', task, status: 'done', runId: id + '-0', ...more}]},
+  };
+}
+
+test('F4 keeps independent calls separate without changing panel grouping or dropping file mentions', () => {
+  const items = [
+    {kind: 'user', text: '@pi @README.md Check changes'},
+    singleCall('A', 'Plan', {durationMs: 1000}),
+    singleCall('B', 'Audit', {durationMs: 3000}),
+  ];
+  assert.equal(indexSubagents(items).runs.length, 1);
+  const runs = delegations(items);
+  assert.deepEqual(
+    runs.map((r) => [r.mode, r.durationMs]),
+    [
+      ['single', 1000],
+      ['single', 3000],
+    ],
   );
-  assert.deepEqual(actions, []);
-  assert.ok(rows[0].label.startsWith('running'));
-  assert.doesNotMatch(rows[1].preview.join(' '), /super_secret_tail/);
-  rows[0].action();
-  rows[2].action();
-  assert.deepEqual(actions, ['running', 'peer']);
+  assert.deepEqual(
+    collaborationRows(runs).map((r) => r.label),
+    ['#2 · Audit · @README.md Check changes', '#1 · Plan · @README.md Check changes'],
+  );
+  assert.equal(indexSubagents(items).runs.length, 1);
+});
+
+test('F4 follows a widget root across arrivals, transcript pairing and completion reordering', () => {
+  const a = {id: 'A', state: 'running', children: [{id: 'A-0', state: 'running', agent: 'pi'}]};
+  const b = {id: 'B', state: 'completed', agent: 'codex'};
+  const [first] = delegations([], {runs: [a]});
+  const live = collaborationRows(delegations([], {runs: [a, b]}));
+  assert.equal(live.length, 2);
+  assert.equal(live[0].collabRunId, first.id);
+  const done = collaborationRows(
+    delegations([singleCall('A', 'Plan')], {
+      runs: [{...a, state: 'completed', children: [{id: 'A-0', state: 'completed'}]}, b],
+    }),
+  );
+  assert.equal(done.length, 2);
+  assert.equal(done[1].collabRunId, first.id);
+  assert.equal(resolveRowIndex(done, 0, first.id), 1);
+  assert.equal(resolveRowIndex(done, 0, 'removed'), 0);
+});
+
+test('Legacy single-element tasks keep context out of labels and search', () => {
+  const call = singleCall('A', 'Plan', {task: 'Plan\n\nprivate-facts'});
+  call.args = {tasks: [call.args]};
+  const [run] = delegations([call]);
+  assert.equal(run.agents[0].delegatedPrompt, 'Plan\n\nprivate-facts');
+  assert.equal(run.agents[0].task, 'Plan');
+  assert.doesNotMatch(JSON.stringify(collaborationRows([run])), /private-facts/);
+  assert.doesNotMatch(agentRows(run)[0].label, /private-facts/);
+});
+
+test('Widget preview cannot overwrite a completed worker result', () => {
+  const output = 'x'.repeat(100) + '\nFinal verdict';
+  const call = singleCall('A', 'Review', {output});
+  const snapshot = {
+    runs: [
+      {
+        id: 'A',
+        state: 'completed',
+        children: [{id: 'A-0', state: 'completed', progressText: output.slice(0, 80)}],
+      },
+    ],
+  };
+  const [run] = delegations([call], snapshot);
+  assert.equal(run.agents[0].output, output);
+  assert.match(JSON.stringify(formatAgentModalLines(run.agents[0])), /Final verdict/);
+  const stale = {runs: [{id: 'A-0', state: 'running', progressText: 'Still working'}]};
+  const [finished] = delegations([call], stale);
+  assert.equal(finished.status, 'done');
+  assert.equal(finished.agents[0].output, output);
+});
+
+test('Detail masks credentials in errors and echoed output without mutating results', () => {
+  const error = 'api_key=sk-FAKEDEMO12345678';
+  const call = singleCall('A', 'Review', {status: 'failed', error, output: error});
+  const [run] = delegations([call]);
+  const agent = run.agents[0];
+  const labels = formatAgentModalLines(agent).map((row) => row.label);
+  assert.equal(labels.filter((label) => label === 'api_key=***').length, 2);
+  assert.doesNotMatch(labels.join(' '), /FAKEDEMO/);
+  assert.equal(agent.error, error);
+  assert.equal(agent.output, error);
+});
+
+test('Collaboration lists a delegation once, separates the prompt and keeps live work first', () => {
+  const prompt = 'Review\n\n' + 'private-context'.repeat(3000);
+  const results = ['codex', 'claude', 'pi'].map((agent, i) => ({
+    agent,
+    task: 'Review',
+    delegatedPrompt: prompt,
+    status: i === 0 ? 'done' : 'running',
+    output: i === 0 ? 'api_key=secret' : '',
+    runId: 'agent' + i,
+  }));
+  const items = [
+    {kind: 'user', id: 'u', text: '@codex @claude @pi Review changes'},
+    {
+      kind: 'tool',
+      name: 'orchestrate_agents',
+      output: '',
+      id: 'r',
+      args: {tasks: results},
+      status: 'running',
+      details: {mode: 'parallel', results},
+    },
+    {kind: 'user', id: 'u2', text: 'Check tests'},
+    {
+      kind: 'tool',
+      name: 'orchestrate_agents',
+      output: '',
+      id: 'r2',
+      args: {target: 'pi', task: 'Tests'},
+      status: 'failed',
+      details: {
+        mode: 'single',
+        results: [{agent: 'pi', task: 'Tests', status: 'failed', error: 'api_key=secret'}],
+      },
+    },
+  ];
+  const runs = delegations(items);
+  const rows = collaborationRows(runs);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].label, 'Review changes');
+  assert.equal(rows[0].detail, '1/3');
+  assert.equal(rows[0].collabRunId, runs[0].id);
+  assert.match(rows[0].search, /claude/);
+  assert.match(collaborationDetail(runs[0]), /@codex @claude @pi/);
+  assert.equal(rows[1].label, 'Check tests');
+  assert.doesNotMatch(JSON.stringify(rows), /private-context|secret/);
+  const agents = agentRows(runs[0]);
+  assert.equal(agents.length, 3);
+  assert.equal(agents[0].collabAgent.task, 'Review');
+  assert.doesNotMatch(agents[0].preview.join(' '), /private-context|secret/);
+  assert.doesNotMatch(agentRows(runs[1])[0].preview.join(' '), /secret/);
+  const detail = formatAgentModalLines(agents[0].collabAgent)
+    .map((row) => row.label)
+    .join('\n');
+  assert.ok(detail.includes(prompt));
   for (const [cmd, menu] of [
     ['/collab', 'collab'],
     ['/tools', 'tools'],

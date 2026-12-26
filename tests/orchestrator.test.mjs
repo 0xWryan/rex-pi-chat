@@ -10,7 +10,7 @@ import {renderToString} from 'ink';
 import {createElement} from 'react';
 
 import {
-  buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, isPeerOnlyMentionContext, MENU_NAMES, splitCommand,
+  buildMentionCandidates, BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, isPeerOnlyMentionContext, MENU_NAMES, splitCommand,
 } from '../dist/app-helpers.js';
 import {Chat} from '../dist/chat.js';
 import {rewindCheckpoints} from '../dist/inspector.js';
@@ -1080,51 +1080,8 @@ test('peer views share verified scans, refresh changed windows and retry on fail
   assert.equal(calls.at(-1).pingTimeoutMs, 1500);
 });
 
-test('Multi-Agent Collab Hub menu exposes @ delegation, live peer status, previews, and actions via /collab', () => {
+test('Collaboration remains available via /collab', () => {
   assert.equal(MENU_NAMES.collab, '协作中心');
-  assert.equal(BUILTIN_COMMANDS.has('/collab'), true);
-  assert.equal(BUILTIN_COMMANDS.has('/orch'), false);
-
-  const triggered = [];
-  const choices = buildCollabChoices({
-    selfName: 'architect',
-    listenStatus: 'online',
-    onlinePeers: [
-      {id: 'p1', name: 'coder', pid: 101, cwd: '/repo/app', socketPath: '/tmp/p1.sock', phase: 'working', branch: 'main', model: 'Sonnet', startedAt: 1, updatedAt: 10},
-    ],
-    hasWorkspace: true,
-    hasSubagentRuns: true,
-    actions: {
-      prefill: text => triggered.push('prefill:' + text),
-      openPeers: () => triggered.push('peers'),
-      openAgents: () => triggered.push('agents'),
-      openSplit: () => triggered.push('split'),
-    },
-  });
-
-  assert.equal(choices.length, 7);
-  assert.ok(choices.every(c => Array.isArray(c.preview) && c.preview.length >= 4));
-  const peerChoice = choices.find(c => c.label === '管理窗口');
-  assert.equal(peerChoice?.detail, '1 在线');
-  assert.ok(peerChoice?.preview?.some(line => line.includes('@coder') && line.includes('运行中')));
-
-  for (const choice of choices) {
-    for (const line of choice.preview.slice(0,2)) assert.ok(widthOf(line) <= 25, line);
-  }
-  assert.deepEqual(choices.slice(0,3).map(c => c.label), ['@pi','@claude','@codex']);
-  assert.match(choices[4].preview[0], /右侧打开终端/);
-  assert.doesNotMatch(JSON.stringify(choices), /0 延迟|0 主模型|立即启动进程/);
-  for (const choice of choices) choice.action();
-  assert.deepEqual(triggered, [
-    'prefill:@pi ', 'prefill:@claude ', 'prefill:@codex ', 'peers', 'split',
-    'prefill:' + choices[5].preview.at(-1), 'agents',
-  ]);
-});
-
-test('collaboration distinguishes disabled and failed listeners and hides rename for both', () => {
-  for (const [listenStatus, label] of [['disabled', '已关闭监听'], ['failed', '监听启动失败']]) {
-    const choices = buildCollabChoices({selfName: 'a', listenStatus, onlinePeers: [], actions: {}});
-    assert.ok(choices.find(c => c.label === '管理窗口').preview[0].includes(label));
-    assert.ok(!choices.some(c => c.label === '修改窗口名称'));
-  }
+  assert.ok(BUILTIN_COMMANDS.has('/collab'));
+  assert.ok(!BUILTIN_COMMANDS.has('/orch'));
 });

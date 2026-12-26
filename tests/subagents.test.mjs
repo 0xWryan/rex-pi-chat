@@ -23,6 +23,24 @@ import {chatRows, createChatLayout, layoutFor, turnFileChanges} from '../dist/vi
 
 const noop = () => {};
 
+test('Worker errors are masked in the expanded transcript and Pi panel', () => {
+  const error = 'api_key=sk-FAKEDEMO12345678';
+  const results = ['pi', 'codex'].map(agent => ({agent, status: 'failed', task: 'Check', error, output: error}));
+  const items = [{kind: 'tool', name: 'orchestrate_agents', id: 'review', args: {tasks: results},
+    status: 'failed', output: '', details: {mode: 'parallel', results}}];
+  const [run] = indexSubagents(items).runs;
+  const transcript = chatRows(items, 120, new Set([run.id])).map(row => row.text).join('\n');
+  const panel = cleanText(renderToString(createElement(SubagentPanel, {
+    run, runIndex: 0, runCount: 1, width: 120, maxHeight: 16, focused: true,
+    column: 'left', selectedPhase: 0, selectedAgent: 0, busy: false,
+    onFocus: noop, onClose: noop, onSelectPhase: noop, onSelectAgent: noop, onInspectAgent: noop,
+  }), {columns: 120}));
+  for (const text of [transcript, panel]) {
+    assert.match(text, /api_key=\*\*\*/);
+    assert.doesNotMatch(text, /FAKEDEMO/);
+  }
+});
+
 test('indexSubagents normalizes parallel details, chain phases, concurrent tool calls, and parentId children', () => {
   // 1. Single tool with parallel details (Pi official subagent extension shape)
   const parallelTool = {

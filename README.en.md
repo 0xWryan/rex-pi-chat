@@ -14,7 +14,7 @@ On Linux desktops, install Zenity or KDialog for file selection, wl-clipboard or
 
 [Static screenshot of the command palette](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/commands-en.png)
 
-Use **F3** for sessions, **F4** for live agents and windows, **F5** for tool failures, **F6** for prompt history and **F7** to review Git changes. Customize F3–F10 under **F2 → Function keys** or use the [equivalent commands](docs/usage.en.md).
+Use **F3** for sessions, **F4** for task progress and results, `/window` for window management, **F5** for tool failures, **F6** for prompt history and **F7** to review Git changes. Customize F3–F10 under **F2 → Function keys** or use the [equivalent commands](docs/usage.en.md).
 
 ## Install and sign in
 

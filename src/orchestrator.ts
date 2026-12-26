@@ -81,6 +81,7 @@ export type OrchestratedTaskSpec = {
 };
 
 type TaskResultBase = {
+  delegatedPrompt?: string;
   runId: string;
   agent: string;
   task: string;

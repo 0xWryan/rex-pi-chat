@@ -5,7 +5,7 @@ import {
   diffLabels,
   diffTabs,
   tabs,
-  activityRows,
+  collaborationRows, collaborationDetail, agentRows, rowIdentity, resolveRowIndex,
   toolRows,
   toolTabs,
   toolDetail,
@@ -21,7 +21,7 @@ import {basename, dirname} from 'node:path';
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 
 import {
-  buildCollabChoices, buildMentionCandidates, BUILTIN_COMMANDS, chatActivity, clamp,
+  buildMentionCandidates, BUILTIN_COMMANDS, chatActivity, clamp,
   clampDragPoint, extensionChoices, flattenSessionTree, helpChoices, isBuiltinOrBash, isPeerOnlyMentionContext,
   MAX_ATTACHMENT_SESSIONS, MAX_CACHED_SESSIONS, MENU_NAMES, mergeAttachments, normalizeOffset,
   pushBoundedHistory, reflowOffset, resolveOutlinePreviewOffset, SEARCH_LABELS, setBounded, setBoundedMap, splitCommand, type Menu, type MenuKind,
@@ -737,28 +737,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
   }, [historySearch, sessions, sessionId, tab, historyHits, filter, archivedTab]);
 
-  const [livePeers, setLivePeers] = useState<PeerInfo[]>([]);
-  const collabVisible = menu?.kind === 'collab' && !extension && !small;
-  useEffect(() => {
-    if (!collabVisible) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const refresh = async () => {
-      try {
-        const found = await readPeers();
-        if (!cancelled) setLivePeers(found);
-      } catch {
-        if (!cancelled) setLivePeers([]);
-      }
-      if (!cancelled) timer = setTimeout(refresh, 3000);
-    };
-    void refresh();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [collabVisible, readPeers]);
-
+  const collabOpen = menu?.kind === 'collab';
+  const collabRuns = useMemo(() => collabOpen
+    ? indexSubagents(items, state.asyncSubagents, lastToolIndex, 'delegation').runs : [],
+    [collabOpen, items, state.asyncSubagents, lastToolIndex]);
+  const collabRun = menu?.collabRunId ? collabRuns.find(run => run.id === menu.collabRunId) : undefined;
   const sessionActions = menu?.kind === 'actions' && !menu.options;
   const needsSessions = historySearch || sessionActions;
   useEffect(() => {
@@ -812,34 +795,13 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const [toolClock, setToolClock] = useState(Date.now);
   const liveRows = useMemo(() => {
     if (sessionActions) return actionChoices();
-    if (menu?.kind === 'collab')
-      return [
-        ...activityRows(
-          subagentRuns,
-          livePeers,
-          (agent) => inspectSubagent(agent, () => openMenu('collab')),
-          (p) => peerActions([p]).find(row => row.windowId === p.id)?.action?.(),
-        ),
-        ...buildCollabChoices({
-          selfName: peerName(),
-          listenStatus,
-          onlinePeers: livePeers,
-          hasWorkspace: Boolean(workspace),
-          hasSubagentRuns: subagentRuns.length > 0,
-          actions: {
-            prefill: (text) => {
-              setValue((old) => prependDraft(old, text));
-              setFocus('draft');
-            },
-            openPeers: () => openMenu('peers'),
-            openAgents: () => openSubagentPanel(),
-            openSplit: workspace ? openRexSplit : undefined,
-          },
-        }),
-      ];
+    if (menu?.kind === 'collab') {
+      if (menu.collabRunId) return collabRun ? agentRows(collabRun) : [];
+      return collaborationRows(collabRuns);
+    }
     if (menu?.kind === 'tools') return toolRows(items, tab, toolClock);
     return undefined;
-  }, [menu, sessionActions, sessions, items, tab, livePeers, subagentRuns, subagentRunId, toolClock, listenStatus, peerServer, workspace]);
+  }, [menu, sessionActions, sessions, items, tab, collabRun, collabRuns, subagentRunId, toolClock, listenStatus, peerServer, workspace]);
 
   const peerLabel = listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : policyLabels[policy];
   const settingsChoices = useMemo(
@@ -903,7 +865,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     showFeedback(job ? '#' + job.id + ' · /tasks' : tr('最多 8 个并发任务','Limit of 8 running jobs'));
   }
 
-  const searchLabel = historySearch ? SEARCH_LABELS.sessions : menu && !menu.turnReview ? SEARCH_LABELS[menu.kind] : undefined;
+  const searchLabel = historySearch ? SEARCH_LABELS.sessions : menu && !menu.turnReview && !menu.collabRunId ? SEARCH_LABELS[menu.kind] : undefined;
   const choices = historySearch ? sessionChoices
     : menu?.kind === 'settings' ? settingsChoices
     : menu?.kind === 'taskLog' ? jobs.list.find(j=>j.id===menu.job)?.log.trimEnd().split('\n').map((label):Choice=>({
@@ -1035,7 +997,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ...(contextSubUsage.cost > 0 ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]] : []),
       ]
       : [];
-    const taskCount = menu.kind === 'collab' ? subagentRuns.reduce((n, r) => n + r.agents.length, 0) : 0;
     const description = () => {
       if (tabLabels) {
         if (historySearch) return undefined;
@@ -1043,11 +1004,12 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         if (menu.kind === 'diff' && menu.description) return strip + '\n' + menu.description;
         return strip;
       }
-      if (menu.kind === 'collab')
-        return tr(
-          `任务 ${taskCount} · 在线窗口 ${livePeers.length} · ${peerLabel}`,
-          `Tasks ${taskCount} · Peers ${livePeers.length} · ${peerLabel}`,
-        );
+      if (menu.kind === 'collab') {
+        if (menu.collabRunId) return collabRun ? collaborationDetail(collabRun) : undefined;
+        return collabRuns.length
+          ? tr(`${collabRuns.length} 项任务 · Enter 详情 · Tab 窗口`, `${collabRuns.length} tasks · Enter Details · Tab Windows`)
+          : tr('在对话中输入 @pi 独立检查当前修改\nTab 窗口管理', 'Try @pi Review the current changes in chat\nTab Manage windows');
+      }
       if (menu.kind === 'help') return helpDescription;
       if (menu.kind === 'context' && ctxGauge) return undefined;
       return menu.description;
@@ -1056,7 +1018,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       sessionHub: historySearch,
       inspectOverview: menu.kind === 'inspect',
       sessionTab: historySearch ? tab : undefined,
-      title: menu.inspectSection?.label ?? (historySearch ? MENU_NAMES.dashboard : menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind]),
+      title: menu.inspectSection?.label ?? (menu.collabRunId ? tr('任务详情', 'Task details') : historySearch ? MENU_NAMES.dashboard : menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind]),
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
       metrics: menu.kind === 'context' && state.stats ? [
@@ -1072,7 +1034,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         ? filtered?.map(row=>row.diffFile === selectedDiff ? {...row,preview:diffPreview.lines} : row) : filtered),
       descriptionRows: menu.kind === 'peerPolicy' ? 4 : menu.kind === 'diff' || menu.step ? 3 : undefined,
       description: description(),
-      emptyLabel: query.text ? undefined : menu.inspectSection ? tr('暂无条目', 'No entries') : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
+      emptyLabel: query.text ? undefined
+        : menu.kind === 'collab' ? (menu.collabRunId ? tr('找不到该任务', 'Task unavailable') : tr('暂无协作记录', 'No collaboration history'))
+        : menu.inspectSection ? tr('暂无条目', 'No entries') : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
         : menu.kind === 'history' ? tr('暂无历史输入', 'No prompts yet')
         : menu.kind === 'diff' && !menu.turnReview ? (menu.options?.length ? tr('此分类暂无变更', 'No changes here') : tr('工作区没有变更', 'No changes'))
         : historySearch ? tr('此分类暂无会话', 'No sessions here') : undefined,
@@ -1090,29 +1054,26 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }, [
     extension, extensionOptions, menu, field, ctxGauge, contextSegments, contextSubUsage,
     menu?.kind === 'context' ? state.stats : undefined,
-    selectedDiff, diffPreview, fileSearchOptions, filtered, historySearch, tabLabels, tab, layout.lane, subagentRuns, livePeers, peerLabel, helpDescription, searchLabel, query, codeOffset,
+    selectedDiff, diffPreview, fileSearchOptions, filtered, historySearch, tabLabels, tab, layout.lane, collabRuns, collabRun, helpDescription, searchLabel, query, codeOffset,
   ]);
 
   const modal = useMemo(() => panel && !small ? measurePanel(layout, panel, selection) : undefined, [panel, small, layout, selection]);
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
 
-  // Keep the same session under the cursor as disk and search results arrive.
+  // Follow sessions and delegations across live reordering, including a return from detail.
   const previousRow = useRef<{menu: number; tab: number; filter: string; index: number; id: string}>(undefined);
   useLayoutEffect(() => {
     const old = previousRow.current;
     const rows = panel?.options;
-    if (!menu || !panel?.sessionHub || !rows?.length) {
+    if (!menu || (!panel?.sessionHub && menu.kind !== 'collab') || !rows?.length) {
       previousRow.current = undefined;
       return;
     }
-    let index = safeSelection;
-    if (old && old.menu === menu.id && old.tab === tab && old.filter === filter &&
-        old.index === selection && old.id !== rows[index]?.session?.id) {
-      const next = rows.findIndex(row => row.session?.id === old.id);
-      if (next >= 0) index = next;
-    }
+    const follow = old && old.menu === menu.id && old.tab === tab && old.filter === filter && old.index === selection;
+    const index = follow ? resolveRowIndex(rows, safeSelection, old.id) : safeSelection;
     if (selection !== index) setSelection(index);
-    previousRow.current = {menu: menu.id, tab, filter, index, id: rows[index]!.session!.id};
+    const id = rowIdentity(rows[index]);
+    previousRow.current = id ? {menu: menu.id, tab, filter, index, id} : undefined;
   }, [menu, panel, tab, filter, safeSelection, selection]);
 
   // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
@@ -1273,7 +1234,12 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function restoreList(previous: Menu, search: Draft, index: number) {
-    setMenu({...previous, id: ++serial.current});
+    const menuId = ++serial.current;
+    if (previous.kind === 'collab') {
+      const id = rowIdentity(panel?.options?.[index]);
+      if (id) previousRow.current = {menu: menuId, tab, filter, index, id};
+    }
+    setMenu({...previous, id: menuId});
     setQuery(search);
     setSelection(index);
     setCodeOffset(0);
@@ -1542,7 +1508,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     );
   }
 
-  function openMenu(kind: MenuKind) {
+  function openMenu(kind: MenuKind, back?: () => void) {
     if (chat.planning && ['collab','worktree','branches','peers','peerMessage','handoff'].includes(kind)) return planWarning();
     if (kind === 'history') {
       const history = historyRef.current.filter((text) => text.trim() !== '/history');
@@ -1589,7 +1555,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       ], tr('下方撤回仅影响 Pi 队列。撤回会恢复文字和文本附件，图片需要重新添加。', 'Restore applies to Pi queue only. Restore text and documents, then attach images again.'));
     }
     if (kind === 'collab') {
-      setLivePeers([]);
       showOptions('collab',[]);
       return;
     }
@@ -1724,7 +1689,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     const id = ++serial.current;
-    setMenu({id, kind});
+    setMenu({id, kind, back});
     setQuery(draft());
     setSelection(0);
     if (kind === 'inspect') {
@@ -1759,7 +1724,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         setMenu({
           id,
           kind,
-          options,
+          options, back,
           description: peers.length
             ? tr(`${peers.length} 个在线窗口 · 当前窗口 @${selfName}`, `${peers.length} windows · @${selfName}`)
             : tr(`另开终端运行 pi-chat --name coder 并开启监听`, `Run pi-chat --name coder in another window and enable listening`),
@@ -1920,6 +1885,16 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       return;
     }
     const option = panel?.options?.[index];
+    if (!extension && menu?.kind === 'collab') {
+      const back = () => restoreList(menu, query, index);
+      if (option?.collabAgent) return inspectSubagent(option.collabAgent, back);
+      if (option?.collabRunId) {
+        setMenu({id: ++serial.current, kind: 'collab', collabRunId: option.collabRunId, back});
+        setSelection(0);
+        setQuery(draft());
+      }
+      return;
+    }
     if (!extension && menu?.kind === 'inspectList' && option?.inspectEntry) {
       const id = ++serial.current;
       const entry = option.inspectEntry;
@@ -1990,7 +1965,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (!option?.action) return;
     if (!extension && !option.keepOpen) closeMenu();
     option.action();
-    if (!extension && option.keepOpen && menu && (menu.kind === 'peers' || menu.kind === 'collab' || menu.kind === 'actions')) {
+    if (!extension && option.keepOpen && menu && (menu.kind === 'peers' || menu.kind === 'actions')) {
       setMenu(next => next && next !== menu && ['peerName', 'peerMessage', 'actions', 'handoff'].includes(next.kind)
         ? {...next, back: () => restoreList(menu, query, index)}
         : next);
@@ -2948,6 +2923,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         setMenu(undefined);
         setFocus('draft');
         insertQuote(path + (lineNo ? ':' + lineNo : '') + '\n' + lines.slice(Math.max(0,safeSelection-2),safeSelection+3).join('\n'));
+      } else if (!extension && menu?.kind === 'collab' && !menu.collabRunId && key.tab) {
+        openMenu('peers', () => restoreList(menu, query, safeSelection));
       } else if (!extension && menu?.step && key.tab) {
         menu.step(key.shift ? -1 : 1);
       } else if (!extension && menu && key.tab && tabLabels) {

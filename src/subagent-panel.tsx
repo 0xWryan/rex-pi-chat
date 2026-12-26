@@ -7,7 +7,7 @@ import {Spinner, useElapsedDuration} from './spinner.js';
 import {
   formatAgentUsage, runCounts, type SubagentAgent, type SubagentPhase, type SubagentRun, type SubagentStatus,
 } from './subagents.js';
-import {clip, oneLine, shortTokens, widthOf} from './text.js';
+import {clip, oneLine, redactError, shortTokens, widthOf} from './text.js';
 import {color, SPINNER_FRAMES} from './theme.js';
 import {Action, Between, Cut, Row} from './views.js';
 
@@ -106,11 +106,11 @@ function agentPreviewLines(agent: SubagentAgent | undefined, width: number, maxL
   const lines: Array<{text: string; tone: string; bold?: boolean}> = [];
 
   if (agent.task && lines.length < maxLines) {
-    lines.push({text: clip(tr('任务  ', 'Task  ') + oneLine(agent.task), width), tone: color.secondary});
+    lines.push({text: clip(tr('任务  ', 'Task  ') + redactError(oneLine(agent.task)), width), tone: color.secondary});
   }
 
   if (agent.error && lines.length < maxLines) {
-    lines.push({text: clip(tr('错误  ', 'Error  ') + oneLine(agent.error), width), tone: color.error});
+    lines.push({text: clip(tr('错误  ', 'Error  ') + redactError(oneLine(agent.error)), width), tone: color.error});
   }
 
   const remainingForSteps = Math.max(0, maxLines - lines.length - (agent.output ? 1 : 0));
@@ -119,7 +119,7 @@ function agentPreviewLines(agent: SubagentAgent | undefined, width: number, maxL
     for (const act of recent) {
       const icon = act.status === 'failed' ? '✗' : act.status === 'running' ? '●' : '→';
       const tone = act.status === 'failed' ? color.error : act.status === 'running' ? color.warning : color.muted;
-      lines.push({text: clip(`${icon} ${act.label}`, width), tone});
+      lines.push({text: clip(`${icon} ${redactError(act.label)}`, width), tone});
     }
   }
 
@@ -127,7 +127,7 @@ function agentPreviewLines(agent: SubagentAgent | undefined, width: number, maxL
     if (agent.output) {
       const lastNonEmpty = agent.output.split('\n').map(l => l.trim()).filter(Boolean).at(-1) ?? '';
       if (lastNonEmpty) {
-        lines.push({text: clip(tr('输出  ', 'Output  ') + oneLine(lastNonEmpty), width), tone: color.text});
+        lines.push({text: clip(tr('输出  ', 'Output  ') + redactError(oneLine(lastNonEmpty)), width), tone: color.text});
       }
     } else if (agent.activities.length === 0) {
       const fallback = agent.status === 'running' ? tr('正在执行中…', 'Running…')
@@ -222,7 +222,7 @@ export const SubagentPanel = memo(function SubagentPanel({
     const durReserve = needsDecision ? 8 : showDur ? 7 : 0;
     const nameBudget = Math.max(4, rowWidth - 4 - durReserve);
     const taskInline = !twoCol && rowWidth >= 42 && agent.task ? '  ' + oneLine(agent.task) : '';
-    const label = taskInline ? agent.name + taskInline : agent.name;
+    const label = redactError(agent.name + taskInline);
     return <HitBox key={agent.id} width={rowWidth} height={1} flexShrink={0} overflow="hidden"
       backgroundColor={selected && colFocused ? color.selected : undefined}
       onPress={() => {
@@ -346,7 +346,7 @@ export const SubagentPanel = memo(function SubagentPanel({
     {hasSubtitle && <Row width={width}>
       <Text color={borderColor}>│ </Text>
       <Box width={innerWidth} height={1} flexShrink={0} overflow="hidden">
-        <Cut text={run.subtitle} width={innerWidth} tone={color.muted}/>
+        <Cut text={redactError(run.subtitle)} width={innerWidth} tone={color.muted}/>
       </Box>
       <Text color={borderColor}> │</Text>
     </Row>}

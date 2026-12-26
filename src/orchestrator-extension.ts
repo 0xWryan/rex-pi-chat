@@ -347,6 +347,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
               signal,
               onProgress,
             });
+          if (task !== spec.task) {
+            res.delegatedPrompt = task;
+            res.task = spec.task;
+          }
           if (!active) return res;
           tracker.updateChild(batchId, childId, {
             state: res.status === 'done' ? 'completed' : res.status,
