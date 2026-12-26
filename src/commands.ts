@@ -6,7 +6,7 @@ export const commandGroups = {
   common: tr('常用操作', 'Essentials'),
   sessions: tr('会话与工作流', 'Sessions and workflows'),
   workspace: tr('Git 与工作区', 'Git and workspace'),
-  agents: tr('多 Agent 协作', 'Agents and peers'),
+  agents: tr('多 Agent 协作', 'Agents and windows'),
   settings: tr('设置与诊断', 'Settings and diagnostics'),
   extensions: tr('Pi 扩展与技能', 'Extensions and skills'),
 };
@@ -21,6 +21,7 @@ type Entry = {
   alias?: string;
   busy?: boolean;
   badge?: string;
+  hidden?: boolean;
 };
 
 const registry: Entry[] = [
@@ -61,11 +62,12 @@ const registry: Entry[] = [
   {command: '/tools', group: 'agents', zh: '查看工具耗时、输出和失败详情', en: 'Inspect tool durations, output and failures', menu: 'tools', busy: true},
   {command: '/history', group: 'sessions', zh: '搜索并插入本次输入历史', en: 'Search and insert recent prompts', menu: 'history', busy: true},
   {command: '/agents', group: 'agents', zh: '打开或收起子代理运行面板', en: 'Toggle the agent panel', shortcut: 'Ctrl+A', busy: true},
-  {command: '/claude', group: 'agents', zh: '直连 Claude Code CLI（支持 --model/--worktree/--resume）', en: 'Run Claude Code (--model/--worktree/--resume)'},
-  {command: '/codex', group: 'agents', zh: '直连 OpenAI Codex CLI（支持 --model/--sandbox/--worktree/--resume）', en: 'Run Codex (--model/--sandbox/--worktree/--resume)'},
-  {command: '/peers', group: 'agents', zh: '查看在线窗口并发送任务', en: 'Browse online windows and send tasks', menu: 'peers', busy: true},
-  {command: '/peer', group: 'agents', zh: '修改当前窗口名称 (/peer 名称)', en: 'Name this window (/peer name)', busy: true},
-  {command: '/peer-to-peer', group: 'agents', zh: '交接任务摘要 (/peer-to-peer @窗口 [目标])', en: 'Hand off a summary (/peer-to-peer @name [goal])'},
+  {hidden: true, command: '/claude', group: 'agents', zh: '直连 Claude Code CLI（支持 --model/--worktree/--resume）', en: 'Run Claude Code (--model/--worktree/--resume)'},
+  {hidden: true, command: '/codex', group: 'agents', zh: '直连 OpenAI Codex CLI（支持 --model/--sandbox/--worktree/--resume）', en: 'Run Codex (--model/--sandbox/--worktree/--resume)'},
+  {command: '/window', group: 'agents', zh: '管理窗口、改名、发送任务与交接上下文', en: 'Manage windows, rename, send tasks and hand off context', menu: 'peers', busy: true},
+  {hidden: true, command: '/peers', group: 'agents', zh: '查看在线窗口并发送任务', en: 'Browse online windows and send tasks', menu: 'peers', busy: true},
+  {hidden: true, command: '/peer', group: 'agents', zh: '修改当前窗口名称 (/peer 名称)', en: 'Name this window (/peer name)', busy: true},
+  {hidden: true, command: '/peer-to-peer', group: 'agents', zh: '交接任务摘要 (/peer-to-peer @窗口 [目标])', en: 'Hand off a summary (/peer-to-peer @name [goal])'},
   {command: '/notify', group: 'settings', zh: '开关长任务完成与确认提醒', en: 'Toggle desktop notifications', busy: true},
   {command: '/split', group: 'workspace', zh: '在 Rex 中打开右侧分屏终端', en: 'Open a Rex split pane', busy: true, badge: 'Rex'},
   {command: '/help', group: 'common', zh: '查看快捷键与会话用量', en: 'Show shortcuts and usage', menu: 'help', shortcut: 'F1', busy: true},
@@ -79,7 +81,7 @@ export const BUILTIN_COMMANDS: ReadonlySet<string> = new Set(registry.map(item =
 export const BUSY_SAFE_COMMANDS: ReadonlySet<string> = new Set(registry.filter(item => item.busy).map(item => item.command));
 
 export function builtinSlashItems(hasWorkspace: boolean): SlashItem[] {
-  return registry.filter(item => hasWorkspace || item.badge !== 'Rex').map(({command, zh, en, badge}) => ({
+  return registry.filter(item => !item.hidden && (hasWorkspace || item.badge !== 'Rex')).map(({command, zh, en, badge}) => ({
     command, description: tr(zh, en), ...(badge ? {badge} : {}),
   }));
 }

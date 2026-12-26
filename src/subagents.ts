@@ -1045,7 +1045,7 @@ export function isMultiAgentRun(run: SubagentRun): boolean {
 }
 
 export function isOrchestratedPanelRun(run: SubagentRun): boolean {
-  return isMultiAgentRun(run) || run.agents.some(a => /^(?:claude|codex|peer)(?:\s|$|·)/i.test(a.name));
+  return isMultiAgentRun(run) || run.agents.some(a => /^(?:claude|codex|pi|peer)(?:\s|$|·)/i.test(a.name));
 }
 
 export function runCounts(run: SubagentRun): Record<SubagentStatus | 'total', number> {

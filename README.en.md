@@ -14,7 +14,7 @@ On Linux desktops, install Zenity or KDialog for file selection, wl-clipboard or
 
 [Static screenshot of the command palette](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/commands-en.png)
 
-Use **F3** for sessions, **F4** for live agents and peers, **F5** for tool failures, **F6** for prompt history and **F7** to review Git changes. Customize F3–F10 under **F2 → Function keys** or use the [equivalent commands](docs/usage.en.md).
+Use **F3** for sessions, **F4** for live agents and windows, **F5** for tool failures, **F6** for prompt history and **F7** to review Git changes. Customize F3–F10 under **F2 → Function keys** or use the [equivalent commands](docs/usage.en.md).
 
 ## Install and sign in
 
@@ -44,7 +44,7 @@ Ask “Where do the tests live in this project?” Press Esc to stop generation,
 | Find a session | Press Ctrl+R |
 | Fork a conversation | Click the fork arrow below a reply. This leaves files unchanged |
 | Check Git changes | Enter `/status` or `/diff` |
-| Ask an external CLI to review changes | Enter `/codex --sandbox read-only Review the current diff` or `/claude Review the current diff`. Install and authenticate the relevant CLI separately |
+| Ask an external CLI to review changes | Enter `@codex Review the current diff` or `@claude Review the current diff`. Install and authenticate the relevant CLI separately |
 | Inspect agent progress | Enter `/agents` |
 
 ## Hand off a task
@@ -53,7 +53,7 @@ On first launch, no listener or discovery record is created until you opt in. Ch
 
 Open **F2 → Peer collaboration** to change the policy for this window and future launches. Existing windows keep their own policy. Compare the current and saved policies and use **Apply saved default** to adopt changes from another window. Enable auto-accept for this window only or save it for all projects. Both require an extra confirmation. Click **Peer:auto** (**P:auto** in narrow windows) in the footer to review the policy. Launch with `pi-chat --no-listen` to prevent discovery from startup, or `pi-chat --peer-policy confirm` to temporarily require approval. CLI overrides last for the current window only and take priority over saved preferences. You can still send tasks to other windows and use external tools.
 
-Start a second window with `pi-chat --name reviewer`. In the first window, check `/peers`, then enter `/peer-to-peer @reviewer` and approve the request in the second window to prefill the other window's empty composer. Review the summary there before sending it. Adding a goal after the name starts the task upon approval. Summaries can include paths, recent prompts and reply excerpts. See the [collaboration guide](docs/collaboration.en.md).
+Start a second window with `pi-chat --name reviewer`. In the first window, open `/window`, choose `@reviewer` → **Hand off context** → **Prefill draft only** and approve the request in the second window to prefill the other window's empty composer. Review the summary there before sending it. Choose **Hand off and request execution** to start the task upon approval. Summaries can include paths, recent prompts and reply excerpts. See the [collaboration guide](docs/collaboration.en.md).
 
 ## Update or remove
 

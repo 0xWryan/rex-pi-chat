@@ -35,7 +35,10 @@ test('first run asks, persists off across restarts and restores live peer state 
   assert.equal(first.snapshot().server, undefined);
   assert.equal(existsSync(meta), false);
   assert.equal(existsSync(file), false);
+  assert.equal(first.rename('@offline-name'), 'offline-name');
+  assert.equal(existsSync(meta), false);
   await first.save('confirm');
+  assert.equal(first.getName(), 'offline-name');
   const original = first.snapshot().server;
   assert.equal(original.getInfo().phase, 'ready');
   original.setName('worker');

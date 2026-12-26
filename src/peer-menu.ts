@@ -70,7 +70,7 @@ export function handoffCommand(
       .then((peer) => {
         if (!peer) {
           showFeedback(
-            tr(`找不到在线伙伴 @${peerRef} · 用 /peers 查看在线窗口`, `No peer @${peerRef} · Check /peers`),
+            tr(`找不到在线窗口 @${peerRef} · 用 /window 查看在线窗口`, `No peer @${peerRef} · Check /window`),
             'warning',
           );
           return;
@@ -104,7 +104,7 @@ export function handoffCommand(
         'handoff',
         [
           ...peers.map<Choice>((peer) => ({
-            group: tr('交接到在线伙伴', 'Online peer'),
+            group: tr('交接到在线窗口', 'Online peer'),
             label: tr(`交接到 @${peer.name}（请求执行）`, `Request handoff to @${peer.name}`),
             detail: peerPhaseLabel(peer.phase),
             action: () => void sendHandoff(actions, peer, packet, true, goal),
@@ -130,13 +130,30 @@ export function peerChoices(
     listenStatus: ListenStatus;
     noListener: string;
     message: (peer: PeerInfo) => void;
-    prefill: (text: string) => void;
+    rename: () => void;
     reply: (peer: PeerInfo, reply: string) => void;
     openSplit?: () => void;
   },
 ): Choice[] {
   const {chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback} = actions;
   return [
+    {
+      group: tr('当前窗口', 'This window'),
+      label: '@' + selfName,
+      detail: tr('修改名称', 'Rename'),
+      active: true,
+      keepOpen: true,
+      preview: [
+        chat.options.cwd,
+        peerServer?.isListening()
+          ? listenStatus === 'auto'
+            ? tr('自动接收', 'Auto-accept')
+            : tr('逐次确认', 'Ask every time')
+          : noListener,
+        tr('按 Enter 修改当前窗口名称', 'Enter to rename this window'),
+      ],
+      action: actions.rename,
+    },
     ...peers.map<Choice>((peer) => {
       const phaseLabel = peerPhaseLabel(peer.phase);
       const preview = [
@@ -153,7 +170,9 @@ export function peerChoices(
         ),
       ];
       return {
-        group: tr('在线伙伴', 'Online peers'),
+        group: tr('在线窗口', 'Online windows'),
+        keepOpen: true,
+        windowId: peer.id,
         label: `@${peer.name}`,
         detail: `${phaseLabel}${peer.branch ? ' · ' + peer.branch : ''}`,
         search: `${peer.name} ${peer.id} ${peer.cwd} ${peer.branch ?? ''} ${peer.title ?? ''}`,
@@ -164,7 +183,8 @@ export function peerChoices(
             [
               {
                 group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                label: tr('直接发送任务指令', 'Send task'),
+                label: tr('发送任务', 'Send task'),
+                keepOpen: true,
                 detail: tr('填写任务', 'Compose task'),
                 action: () => {
                   actions.message(peer);
@@ -172,28 +192,26 @@ export function peerChoices(
               },
               {
                 group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                label: tr('交接当前上下文并请求执行', 'Hand off and request execution'),
-                detail: tr('请求运行', 'Request run'),
-                action: () => void sendHandoff(actions, peer, packetFor(chat, selfName), true),
-              },
-              {
-                group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                label: tr('交接当前上下文（预填到对方输入框）', 'Prefill peer draft'),
-                detail: tr('待对方确认', 'Pending approval'),
-                action: () => void sendHandoff(actions, peer, packetFor(chat, selfName), false),
-              },
-              {
-                group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
-                label: tr('让本窗口 Pi 编排它执行任务', 'Delegate via Pi'),
-                detail: 'orchestrate_agents',
-                action: () => {
-                  actions.prefill(
-                    tr(
-                      `请用 orchestrate_agents 委派给 @${peer.name}：`,
-                      `Use orchestrate_agents to delegate to @${peer.name}: `,
-                    ),
-                  );
-                },
+                label: tr('交接上下文', 'Hand off context'),
+                detail: tr('选择交接方式', 'Choose how'),
+                keepOpen: true,
+                action: () =>
+                  showOptions(
+                    'handoff',
+                    [
+                      {
+                        label: tr('只预填摘要', 'Prefill draft only'),
+                        detail: tr('等对方发送', 'Wait for recipient to send'),
+                        action: () => void sendHandoff(actions, peer, packetFor(chat, selfName), false),
+                      },
+                      {
+                        label: tr('交接并请求执行', 'Hand off and request execution'),
+                        detail: tr('请求运行', 'Request run'),
+                        action: () => void sendHandoff(actions, peer, packetFor(chat, selfName), true),
+                      },
+                    ],
+                    `@${peer.name} · ${peer.cwd}`,
+                  ),
               },
               {
                 group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
@@ -208,7 +226,7 @@ export function peerChoices(
                         );
                         return;
                       }
-                      const reply = res.lastReply?.trim() || tr('(该伙伴暂无回复内容)', '(no reply yet)');
+                      const reply = res.lastReply?.trim() || tr('(该窗口暂无回复内容)', '(no reply yet)');
                       actions.reply(peer, reply);
                     })
                     .catch((err) =>
@@ -226,12 +244,12 @@ export function peerChoices(
       ? [
           {
             group: tr('操作', 'Actions'),
-            label: tr('+ 在 Rex 右分屏打开新伙伴窗口', '+ Open peer in Rex split'),
+            label: tr('+ 在 Rex 右分屏打开新窗口', '+ Open window in Rex split'),
             detail: '/split',
             preview: [
               tr('在 Rex 右侧新建终端分屏', 'New terminal on the right'),
               tr(
-                '可在新窗口运行 pi-chat --name coder，自动接入本地 Peer 总线',
+                '可在新窗口运行 pi-chat --name coder，并开启窗口协作',
                 'Run pi-chat --name coder in the new pane',
               ),
             ],
@@ -239,32 +257,5 @@ export function peerChoices(
           },
         ]
       : []),
-    {
-      group: tr('本窗口身份', 'This window'),
-      label: tr(`当前窗口：@${selfName}`, `This window: @${selfName}`),
-      detail: peerServer?.isListening()
-        ? tr('在线', 'Online')
-        : listenStatus === 'failed'
-          ? tr('监听失败', 'Listener failed')
-          : tr('已关闭监听', 'Listener disabled'),
-      active: true,
-      preview: [
-        tr(`当前窗口 @${selfName}`, `Window name: @${selfName}`),
-        peerServer
-          ? peerServer.isListening()
-            ? `Peer ID: ${peerServer.id}`
-            : tr(`Peer Bus 未监听 (${peerServer.id})`, `Not listening (${peerServer.id})`)
-          : noListener,
-        '',
-        tr('用法提示', 'Tips'),
-        ...(peerServer ? [tr('• /peer coder  修改窗口名称', '• /peer coder  Rename')] : []),
-        tr('• /peer-to-peer @伙伴 下一步目标  直接交接', '• /peer-to-peer @peer goal  Request handoff'),
-        tr('• /claude <任务> 或 /codex <任务>  直连 CLI', '• /claude or /codex  Direct CLI'),
-      ],
-      action: () => {
-        if (!peerServer) return showFeedback(noListener);
-        actions.prefill('/peer ');
-      },
-    },
   ];
 }

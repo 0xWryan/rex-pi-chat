@@ -22,6 +22,7 @@ export type PiOptions = {
   timingSink?: (chunk:string)=>void;
   cwd: string;
   session?: string;
+  review?: {provider: string; model: string; tools: string[]};
   extensions?: string[];
   env?: Record<string, string>;
 };
@@ -53,6 +54,13 @@ export class PiProcess {
 
   start(): void {
     const args = ['--mode', 'rpc'];
+    if (this.options.review) {
+      const {provider, model, tools} = this.options.review;
+      args.push('--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates',
+        '--provider', provider, '--model', model);
+      if (tools.length) args.push('--tools', tools.join(','));
+      else args.push('--no-tools');
+    }
     if (this.options.session) args.push('--session', this.options.session);
     if (this.options.extensions?.length) {
       for (const ext of this.options.extensions) args.push('--extension', ext);

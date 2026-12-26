@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {oneLine} from './text.js';
 import type {Chat} from './chat.js';
 import {createChatPeerServer, type PeerServer} from './peer-bus.js';
 import {agentDir} from './settings.js';
@@ -84,6 +85,13 @@ export async function startPeerListener(chat: Chat, options: Options) {
   let pending = Promise.resolve();
   return {
     initial, override, snapshot,
+    getName: () => active?.server.getInfo().name ?? name,
+    rename(value: string) {
+      const clean = oneLine(value).replace(/^@+/, '').trim();
+      if (clean) name = active?.server.setName(clean).name ?? clean;
+      if (chat.options.env) chat.options.env.PI_CHAT_PEER_NAME = name;
+      return name;
+    },
     preference: () => readPeerPreference(file),
     async save(policy: PeerPolicy, scope: PeerScope = 'default') {
       let saved = false;

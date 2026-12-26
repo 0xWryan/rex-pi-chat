@@ -15,7 +15,8 @@ const fixture = t => {
 
 test('commands share a registry and languages do not change command names', () => {
   const commands = builtinSlashItems(true).map(x => x.command);
-  assert.equal(BUILTIN_COMMANDS.size, commands.length);
+  assert.deepEqual(new Set([...commands, '/claude', '/codex', '/peer', '/peers', '/peer-to-peer']), BUILTIN_COMMANDS);
+  assert.equal(commands.length, new Set(commands).size);
   assert.ok([...BUSY_SAFE_COMMANDS].every(c => BUILTIN_COMMANDS.has(c)));
   assert.equal(builtinSlashItems(false).some(x => x.command === '/split'), false);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `

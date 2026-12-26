@@ -392,7 +392,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     : 0;
   const small = columns < 32 || height < 10;
   const project = oneLine(basename(chat.options.cwd)) || '/';
-  const peerName = () => peerServer?.getInfo().name ?? oneLine(chat.options.env?.PI_CHAT_PEER_NAME || project);
+  const peerName = listener.getName;
   const listenerFailed = tr('窗口监听失败，请检查配置及临时目录权限、路径长度', 'Listener failed. Check path length and Pi/temp directory permissions');
   const noListener = listenStatus === 'failed' ? listenerFailed : tr('已关闭本窗口监听', 'Incoming tasks off');
   const savedName = useMemo(() => state.sessions.find(s => s.id === sessionId)?.customName, [state.sessions, sessionId]);
@@ -801,10 +801,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (attachmentTools.clipboard) options.push({group: tr('工作区', 'Workspace'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')});
     options.push(
       {group: tr('协作', 'Collaboration'), label: tr('协作中心', 'Collaboration'), detail: '/collab', action: () => openMenu('collab')},
-      {group: tr('协作', 'Collaboration'), label: tr('查看所有在线窗口', 'Browse online windows'), detail: '/peers', action: () => openMenu('peers')},
-      {group: tr('协作', 'Collaboration'), label: tr('交给 Codex 执行', 'Run Codex'), detail: '/codex', action: () => { setValue(draft('/codex ')); setFocus('draft'); }},
-      {group: tr('协作', 'Collaboration'), label: tr('交给 Claude Code 执行', 'Run Claude Code'), detail: '/claude', action: () => { setValue(draft('/claude ')); setFocus('draft'); }},
-      {group: tr('协作', 'Collaboration'), label: tr('携带上下文交接任务', 'Hand off a task with context'), detail: '/peer-to-peer', action: () => executeCommand('/peer-to-peer')},
+      {group: tr('协作', 'Collaboration'), label: tr('管理窗口', 'Manage windows'), detail: '/window', action: () => openMenu('peers')},
       {group: tr('工具', 'Tools'), label: tr('工具记录', 'Tool log'), detail: '/tools', action: () => openMenu('tools')},
       {group: tr('工具', 'Tools'), label: tr('输入历史', 'Prompt history'), detail: '/history', action: () => openMenu('history')},
       {group: tr('工具', 'Tools'), label: tr('命令面板', 'Commands'), detail: 'Ctrl+K', action: () => openMenu('commands')},
@@ -821,7 +818,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           subagentRuns,
           livePeers,
           (agent) => inspectSubagent(agent, () => openMenu('collab')),
-          (p) => peerActions([p])[0]?.action?.(),
+          (p) => peerActions([p]).find(row => row.windowId === p.id)?.action?.(),
         ),
         ...buildCollabChoices({
           selfName: peerName(),
@@ -835,7 +832,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
               setFocus('draft');
             },
             openPeers: () => openMenu('peers'),
-            openHandoff: () => runBuiltin('/peer-to-peer', ''),
             openAgents: () => openSubagentPanel(),
             openSplit: workspace ? openRexSplit : undefined,
           },
@@ -1082,7 +1078,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         : historySearch ? tr('此分类暂无会话', 'No sessions here') : undefined,
       search: searchLabel ? query : undefined,
       placeholder: menu.kind === 'worktreeAdd' ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
-        : menu.kind === 'peerMessage' ? tr('输入要发送给伙伴的任务指令（回车投递）', 'Type a task and press Enter')
+        : menu.kind === 'peerMessage' ? tr('输入要发送给窗口的任务指令（回车投递）', 'Type a task and press Enter')
         : searchLabel,
       readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
@@ -1313,10 +1309,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       intro, current: policy, temporary, savedPolicy: preference.firstRun ? undefined : preference.policy, invalid: preference.invalid, override: listener.override,
       failure: listenStatus === 'failed' ? listenerFailed : undefined, name: peerServer?.getInfo().name,
       showOptions, save,
-      rename: () => {
-        setField(draft(peerName()));
-        showOptions('peerName', [], tr('仅修改本窗口，其他窗口默认使用项目目录名', 'This window only. New windows use their project folder name.'));
-      },
+      rename: editWindowName,
     });
   }
 
@@ -1328,11 +1321,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
   }, [ready, extension, menu, small, startupSend]);
 
+  function editWindowName() {
+    setField(draft(peerName()));
+    showOptions('peerName', [], tr('仅修改当前窗口名称', 'Rename this window only'));
+  }
+
   function renamePeer(name: string) {
-    if (!peerServer) return showFeedback(noListener);
-    const updated = peerServer.setName(name);
-    if (chat.options.env) chat.options.env.PI_CHAT_PEER_NAME = updated.name;
-    showFeedback(tr(`已将本窗口角色名设为 @${updated.name}`, `Renamed to @${updated.name}`), 'success');
+    const updated = listener.rename(name);
+    showFeedback(tr(`已将本窗口名称设为 @${updated}`, `Renamed to @${updated}`), 'success');
   }
 
   async function pickAttachment(source: 'disk' | 'clipboard') {
@@ -1475,17 +1471,14 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         peerTargetRef.current = peer;
         openMenu('peerMessage');
       },
-      prefill: (text) => {
-        setValue((old) => prependDraft(old, text));
-        setFocus('draft');
-      },
+      rename: editWindowName,
       reply: (peer, reply) => {
         setCodeOffset(0);
         setSelection(0);
         setMenu({
           id: ++serial.current,
           kind: 'code',
-          description: tr(`@${peer.name} 最近回复 · Esc 返回伙伴列表`, `@${peer.name} latest reply · Esc Back`),
+          description: tr(`@${peer.name} 最近回复 · Esc 返回窗口列表`, `@${peer.name} latest reply · Esc Back`),
           back: () => openMenu('peers'),
           options: reply.split('\n').map<Choice>((line) => ({label: cleanText(line)})),
         });
@@ -1612,7 +1605,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (kind === 'peerMessage') {
       setField(draft());
       const target = peerTargetRef.current;
-      return showOptions(kind, [], target ? tr(`直接通过本地 Socket 向 @${target.name} 投递任务指令`, `Send a local task to @${target.name}`) : tr('向伙伴发送指令', 'Send task'));
+      return showOptions(kind, [], target ? tr(`向 @${target.name} 投递任务指令`, `Send a local task to @${target.name}`) : tr('向窗口发送指令', 'Send task'));
     }
     if (kind === 'settings') {
       return showOptions(kind, [], tr('Enter 切换 · 界面偏好自动保存', 'Enter to toggle · Saved automatically'));
@@ -1768,7 +1761,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           kind,
           options,
           description: peers.length
-            ? tr(`${peers.length} 个在线窗口 · 当前窗口 @${selfName}`, `${peers.length} peers · @${selfName}`)
+            ? tr(`${peers.length} 个在线窗口 · 当前窗口 @${selfName}`, `${peers.length} windows · @${selfName}`)
             : tr(`另开终端运行 pi-chat --name coder 并开启监听`, `Run pi-chat --name coder in another window and enable listening`),
         });
       }).catch(error => menuError(error, id, kind));
@@ -1997,6 +1990,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (!option?.action) return;
     if (!extension && !option.keepOpen) closeMenu();
     option.action();
+    if (!extension && option.keepOpen && menu && (menu.kind === 'peers' || menu.kind === 'collab' || menu.kind === 'actions')) {
+      setMenu(next => next && next !== menu && ['peerName', 'peerMessage', 'actions', 'handoff'].includes(next.kind)
+        ? {...next, back: () => restoreList(menu, query, index)}
+        : next);
+    }
   }
 
   function openExternalEditor(initialText: string) {
@@ -2325,7 +2323,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   function dispatchBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
-    if (planMode && /^\/(bg|claude|codex|worktree|branch|reload|compact|collab|split|export|peers|peer-to-peer)$/.test(cmd)) return planWarning();
+    if (planMode && /^\/(bg|claude|codex|worktree|branch|reload|compact|collab|split|export|window|peers|peer-to-peer)$/.test(cmd)) return planWarning();
     if (cmd !== '/commands') {
       const recent = new Set([cmd,...readLocal('commands:recent').split('\n').filter(Boolean)]);
       void writeLocalAsync('commands:recent',[...recent].slice(0,6).join('\n'));
@@ -2982,8 +2980,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         if (menu?.kind === 'peerName' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
           else if (oneLine(field.text).replace(/^@+/, '').trim()) {
-            closeMenu();
             renamePeer(field.text);
+            if (menu.back) openMenu('peers');
+            else closeMenu();
           }
         } else if (menu?.kind === 'rename' && !extension) {
           if (!key.return) setField(old => edit(old, input, key, modal.bodyWidth));
@@ -3006,7 +3005,8 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
           else if (oneLine(field.text)) {
             const msg = field.text.trim();
             const target = peerTargetRef.current;
-            closeMenu();
+            setMenu(undefined);
+            setFocus('draft');
             if (!target) return;
             const selfName = peerName();
             showFeedback(tr(`正在投递指令给 @${target.name}…`, `Sending to @${target.name}…`));

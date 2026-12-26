@@ -8,13 +8,16 @@ import {
   buildOrchestrationDetails, OrchestratorWidgetTracker, runClaudeCli, runCodexCli, runPeerTask,
   type OrchestratedTaskResult, type OrchestratedTaskSpec,
 } from './orchestrator.js';
+import {currentRequest, delegationPrompt} from './delegation.js';
+import {runPiWorker} from './pi-worker.js';
 import {callPeer, findPeer, listPeers, peersDir} from './peer-bus.js';
 import {errorText, oneLine} from './text.js';
 
 const WIDGET_KEY = 'pi-chat-orchestrator';
 
 type OrchestrateParams = {
-  target?: 'claude' | 'codex' | 'peer';
+  context?: OrchestratedTaskSpec['context'];
+  target?: OrchestratedTaskSpec['target'];
   name?: string;
   task?: string;
   peer?: string;
@@ -48,11 +51,20 @@ const TASK_SPEC_SCHEMA = {
   properties: {
     target: {
       type: 'string',
-      enum: ['claude', 'codex', 'peer'],
-      description: 'Execution runtime: "claude" spawns local Claude Code CLI; "codex" spawns local OpenAI Codex CLI; "peer" sends task to another live pi-chat window.',
+      enum: ['claude', 'codex', 'pi', 'peer'],
+      description: 'Execution runtime: "claude" spawns local Claude Code CLI; "codex" spawns local OpenAI Codex CLI; "pi" runs a fresh read-only Pi task on the current model; "peer" sends task to another live pi-chat window.',
     },
     name: {type: 'string', description: 'Short display label for this worker (e.g. reviewer, coder).'},
-    task: {type: 'string', description: 'Clear task prompt to delegate.'},
+    task: {type: 'string', description: 'Specific goal, scope and deliverable for this worker only.'},
+    context: {
+      type: 'object',
+      description: 'Summarize relevant prior context for this worker. Include it whenever the task depends on previous turns. Omit speculation, secrets and irrelevant history.',
+      properties: {
+        facts: {type: 'string', description: 'Relevant verified facts, confirmed decisions and completed work.'},
+        constraints: {type: 'string', description: 'User requirements, exclusions and acceptance criteria.'},
+        references: {type: 'string', description: 'Relevant files, plans, changes or evidence. Do not include other answers during independent analysis.'},
+      },
+    },
     peer: {type: 'string', description: 'Target pi-chat peer name or id (required when target is "peer").'},
     model: {type: 'string', description: 'Optional model alias/id (for target "claude" or "codex").'},
     resumeId: {type: 'string', description: 'Optional session/thread id to resume a previous Claude or Codex worker.'},
@@ -68,9 +80,10 @@ const TASK_SPEC_SCHEMA = {
 const ORCHESTRATE_PARAMS = {
   type: 'object',
   properties: {
-    target: {type: 'string', enum: ['claude', 'codex', 'peer'], description: 'Single-task shortcut runtime ("claude", "codex", or "peer"). Omit when using `tasks`.'},
+    target: {type: 'string', enum: ['claude', 'codex', 'pi', 'peer'], description: 'Single-task shortcut runtime ("claude", "codex", "pi", or "peer"). Omit when using `tasks`.'},
     name: {type: 'string', description: 'Single-task worker label.'},
-    task: {type: 'string', description: 'Single-task prompt.'},
+    task: TASK_SPEC_SCHEMA.properties.task,
+    context: TASK_SPEC_SCHEMA.properties.context,
     peer: {type: 'string', description: 'Single-task target peer name/id.'},
     model: {type: 'string', description: 'Single-task Claude or Codex model.'},
     resumeId: {type: 'string', description: 'Single-task Claude session_id or Codex thread_id to resume.'},
@@ -79,7 +92,7 @@ const ORCHESTRATE_PARAMS = {
     worktree: {type: 'string', description: 'Single-task Git worktree branch slug.'},
     wait: {type: 'boolean', description: 'Wait for peer completion (default true).'},
     steerIfBusy: {type: 'boolean', description: 'Steer peer if currently busy.'},
-    tasks: {type: 'array', items: TASK_SPEC_SCHEMA, description: 'Run multiple claude, codex, and/or peer tasks concurrently in one orchestrated batch.'},
+    tasks: {type: 'array', items: TASK_SPEC_SCHEMA, description: 'Run multiple claude, codex, pi, and/or peer tasks concurrently in one orchestrated batch.'},
   },
 } as any;
 
@@ -207,8 +220,8 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'orchestrate_agents',
     label: 'Orchestrate Agents',
-    description: 'Delegate one or more tasks in parallel to local Claude Code CLI ("claude"), local OpenAI Codex CLI ("codex"), and/or live sibling pi-chat windows ("peer"), streaming live progress into the pi-chat Subagent panel. When the user mentions @claude or @codex in chat, use target="claude" or target="codex".',
-    promptSnippet: 'Delegate tasks to Claude Code CLI (@claude), Codex CLI (@codex), or live pi-chat peer windows (@peer); supports parallel execution, --resume, and Git worktree isolation',
+    description: 'Delegate explicit tasks, optionally in parallel. @claude uses target="claude", @codex uses "codex", @pi uses "pi" (fresh read-only Pi context on current model, no window needed). Summarize prior facts, constraints and references in context for each worker. The host appends the user’s current text automatically for explicitly named local workers, so do not repeat it. Do not delegate private material to other workers. Other named windows use "peer". Never delegate just because a mention is being discussed.',
+    promptSnippet: 'Delegate to @pi (independent read-only review), @claude, @codex or named Pi Chat windows. Use one task per requested worker.',
     parameters: ORCHESTRATE_PARAMS,
     async execute(_toolCallId, rawParams, signal, onUpdate, ctx) {
       const params = rawParams as OrchestrateParams;
@@ -219,6 +232,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             target: params.target,
             name: params.name,
             task: params.task,
+            context: params.context,
             peer: params.peer,
             model: params.model,
             resumeId: params.resumeId,
@@ -241,12 +255,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       const childMeta = specs.map((spec, idx) => ({
         id: `${batchId}-${idx}`,
         kind: spec.target,
-        agent: spec.target === 'claude'
-          ? (spec.name ? `claude · ${oneLine(spec.name)}` : 'claude')
-          : spec.target === 'codex'
-            ? (spec.name ? `codex · ${oneLine(spec.name)}` : 'codex')
-            : `peer · ${oneLine(spec.peer || spec.name || `peer-${idx + 1}`)}`,
-        model: spec.model,
+        agent: spec.target === 'peer'
+          ? `peer · ${oneLine(spec.peer || spec.name || `peer-${idx + 1}`)}`
+          : spec.name ? `${spec.target} · ${oneLine(spec.name)}` : spec.target,
+        model: spec.target === 'pi' ? ctx.model?.id : spec.model,
       }));
       const batchLabel = specs.length > 1
         ? `Orchestration (${specs.length} agents)`
@@ -279,10 +291,12 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       };
       emitWidgetNow();
 
-      const fromName = await selfPeerName();
+      const request = specs.some(s => s.target !== 'peer') ? currentRequest(ctx.sessionManager) : '';
+      const fromName = specs.some(s => s.target === 'peer') ? await selfPeerName() : undefined;
       const runSpec = async (spec: OrchestratedTaskSpec, idx: number): Promise<OrchestratedTaskResult> => {
         const childId = childMeta[idx]!.id;
-        if (spec.target === 'claude' || spec.target === 'codex') {
+        if (spec.target !== 'peer') {
+          const task = delegationPrompt(spec, request);
           const onProgress = (st: {
             model?: string;
             progressText: string;
@@ -301,10 +315,16 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             });
             scheduleEmit(`${childMeta[idx]!.agent}: ${st.progressText}`, st.progressText);
           };
-          const res = spec.target === 'claude'
+          const res = spec.target === 'pi'
+            ? await runPiWorker({
+              runId: childId, task, name: spec.name, cwd: ctx.cwd,
+              model: ctx.model, tools: pi.getActiveTools(), signal, onProgress,
+            })
+            : spec.target === 'claude'
             ? await runClaudeCli({
               runId: childId,
-              task: spec.task,
+              task,
+              viaStdin: task !== spec.task,
               cwd: ctx.cwd,
               name: spec.name,
               model: spec.model,
@@ -316,7 +336,8 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             })
             : await runCodexCli({
               runId: childId,
-              task: spec.task,
+              task,
+              viaStdin: task !== spec.task,
               cwd: ctx.cwd,
               name: spec.name,
               model: spec.model,

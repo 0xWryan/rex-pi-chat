@@ -34,7 +34,7 @@ export const Welcome = memo(function Welcome({width, height, onResume, project, 
     hints.push(width >= 56 ? tr('未选择模型 · Ctrl+P 选择模型', 'No model selected · Ctrl+P to choose') : tr('Ctrl+P 选择模型', 'Ctrl+P Choose model'));
     hints.push(width >= 56 ? tr('首次登录？退出后运行 pi-chat pi，再输入 /login', 'Sign in with pi-chat pi, then enter /login') : 'pi-chat pi → /login');
   }
-  if (listenStatus === 'failed') hints.push(tr('窗口监听失败 · /peer 查看提示', 'Listener failed · /peer'));
+  if (listenStatus === 'failed') hints.push(tr('窗口监听失败 · /window 查看提示', 'Listener failed · /window'));
   if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
   const visibleHints = width >= 24 && height >= 12 ? hints.slice(0, height - 11) : [];
   const frame = height >= 8;
@@ -77,9 +77,9 @@ export const CHANGELOG = [
   {label: tr('工具分组与本轮变更', 'Tools and changes')},
   {label: tr('分屏提示与状态栏预设', 'Split and status bar')},
   {label: tr('多 Agent 协作中心菜单', 'Agent collaboration')},
-  {label: tr('/claude /codex', '/claude and /codex')},
-  {label: tr('双窗口 Peer 互通交接', 'Window handoff')},
-  {label: tr('行内 @ 补全伙伴与 CLI', 'Inline @ completion')},
+  {label: tr('@ 委派独立任务', 'Delegate with @')},
+  {label: tr('跨窗口交接', 'Window handoff')},
+  {label: tr('@ 补全窗口与 Agent', 'Inline @ completion')},
   {label: tr('新增启动页与更新记录', 'Welcome screen')},
   {label: tr('底栏显示分支和用量', 'Branch and usage')},
   {label: tr('弹窗沿用终端底色', 'Terminal backgrounds')},
@@ -88,6 +88,7 @@ export const CHANGELOG = [
 ];
 
 export type Choice = {
+  windowId?: string;
   session?: Session;
   snippet?: string;
   inspectEntry?: import('./inspector.js').EnvironmentEntry;

@@ -72,12 +72,12 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   diff: tr('工作区 Diff', 'Workspace diff'), queue: tr('等待发送', 'Queue'), related: tr('关联会话', 'Related sessions'), message: tr('消息操作', 'Message actions'), retry: tr('重新发送提问', 'Retry prompt'), attachments: tr('管理附件', 'Attachments'),
   actions: tr('更多操作', 'More actions'), archive: tr('已归档', 'Archived'), rename: tr('重命名会话', 'Rename session'), context: 'Context',
   language: tr('界面语言', 'Interface language'),
-  peerPolicy: tr('本机窗口协作', 'Local peer collaboration'), peerName: tr('本窗口名称', 'Window name'),
+  peerPolicy: tr('本机窗口协作', 'Local window collaboration'), peerName: tr('本窗口名称', 'Window name'),
   settings: tr('设置', 'Settings'), inspect: tr('会话详情', 'Session details'), inspectList: tr('列表','List'), inspectDetail: tr('详情','Details'), worktree: 'Git Worktrees', worktreeAdd: tr('新建 Worktree', 'New worktree'), plan: tr('审阅计划', 'Review plan'),
   files: tr('引用项目路径', 'Reference path'), commands: tr('命令面板', 'Commands'), code: tr('代码', 'Code'), subagent: tr('子代理', 'Agents'), supervisor: tr('子代理决策', 'Agent decision'),
   models: tr('选择模型', 'Choose model'), levels: tr('推理级别', 'Reasoning'), branches: tr('切换分支', 'Switch branch'), sessions: tr('会话中心', 'Session hub'), dashboard: tr('会话中心', 'Session hub'),
   fork: tr('分叉会话', 'Fork session'), rewind: tr('Rewind 检查点', 'Rewind'), tree: tr('会话分支树', 'Session tree'), outline: tr('对话大纲', 'Outline'),
-  peers: tr('在线窗口', 'Online windows'), peerMessage: tr('向伙伴发送任务', 'Send task'), handoff: tr('任务交接 Handoff', 'Handoff'), collab: tr('协作中心', 'Collaboration'), help: tr('快捷键与用量', 'Shortcuts and usage'),
+  peers: tr('窗口管理', 'Manage windows'), peerMessage: tr('向窗口发送任务', 'Send task'), handoff: tr('任务交接 Handoff', 'Handoff'), collab: tr('协作中心', 'Collaboration'), help: tr('快捷键与用量', 'Shortcuts and usage'),
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
@@ -95,7 +95,7 @@ export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
   rewind: tr('搜索回退检查点…', 'Find checkpoint…'),
   tree: tr('搜索分支节点…', 'Find branch node…'),
   outline: tr('搜索提问、回复或改动文件…', 'Find questions, answers or paths…'),
-  peers: tr('搜索在线伙伴名称、目录或分支…', 'Find peers by name, directory or branch…'),
+  peers: tr('搜索窗口名称、目录或分支…', 'Find windows by name, directory or branch…'),
   collab: tr('搜索任务、窗口或协作方式…', 'Search tasks, windows or actions…'),
 };
 
@@ -111,12 +111,12 @@ export function helpChoices(): Choice[] {
     {group: tr('编辑与发送', 'Compose'), label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'), detail: '!cmd / !!cmd'},
     {group: tr('编辑与发送', 'Compose'), label: attachmentTools.disk ? tr('添加或管理附件', 'Manage attachments') : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'), detail: 'Ctrl+G'},
     ...(attachmentTools.clipboard ? [{group: tr('编辑与发送', 'Compose'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V'}] : []),
-    {group: tr('导航与查找', 'Navigate'), label: tr('命令面板 / 行内 @ 伙伴与文件模糊补全', 'Commands / inline completion'), detail: 'Ctrl+K / @peer · @file'},
+    {group: tr('导航与查找', 'Navigate'), label: tr('命令面板 / 行内 @ 窗口与文件模糊补全', 'Commands / inline completion'), detail: 'Ctrl+K / @pi · @file'},
     {group: tr('导航与查找', 'Navigate'), label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'), detail: 'Ctrl+F · /outline · Ctrl+↑↓'},
     {group: tr('导航与查找', 'Navigate'), label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'), detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y')},
     {group: tr('导航与查找', 'Navigate'), label: tr('滚动 / 跟随最新', 'Scroll / latest'), detail: 'PgUp · PgDn / Ctrl+End'},
     {group: tr('子代理与工具', 'Agents and tools'), label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'), detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents')},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('直连 Claude / Codex CLI · 查看伙伴 · 交接', 'Claude / Codex / peers / handoff'), detail: '/claude · /codex · /peers · /peer-to-peer'},
+    {group: tr('子代理与工具', 'Agents and tools'), label: tr('委派任务与窗口管理', 'Delegation and windows'), detail: '@claude · @codex · @pi · /window'},
     {group: tr('子代理与工具', 'Agents and tools'), label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'), detail: 's / c / o / Enter'},
     {group: tr('子代理与工具', 'Agents and tools'), label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'), detail: 'Ctrl+O'},
     {group: tr('子代理与工具', 'Agents and tools'), label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'), detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
@@ -354,6 +354,7 @@ export type MentionCandidate = {
 };
 
 const BUILTIN_WORKER_MENTIONS: ReadonlyArray<{id: string; name: string; description: string; keywords: readonly string[]}> = [
+  {id: 'worker:pi', name: 'pi', description: tr('Pi · 独立只读分析', 'Pi · independent read-only analysis'), keywords: ['pi']},
   {id: 'worker:claude', name: 'claude', description: tr('Claude Code CLI · 主模型编排委派', 'Delegate to Claude Code'), keywords: ['claude', 'anthropic', 'cli']},
   {id: 'worker:codex', name: 'codex', description: tr('OpenAI Codex CLI · 主模型编排委派', 'Delegate to Codex'), keywords: ['codex', 'openai', 'cli']},
 ];
@@ -400,12 +401,13 @@ export function buildMentionCandidates(
   const peerCandidates: MentionCandidate[] = matchedPeers.map(peer => {
     const duplicate = (nameCounts.get(peer.name.toLowerCase()) ?? 0) > 1;
     const hasSpace = /\s/.test(peer.name);
-    const insertToken = duplicate || hasSpace ? peer.id : peer.name;
+    const reserved = BUILTIN_WORKER_MENTIONS.some(w => w.name === peer.name.toLowerCase());
+    const insertToken = duplicate || hasSpace || reserved ? peer.id : peer.name;
     const badge = peer.phase === 'working'
-      ? tr('伙伴·运行中', 'Peer · busy')
+      ? tr('窗口·运行中', 'Window · busy')
       : peer.phase === 'stopping'
-        ? tr('伙伴·停止中', 'Peer · stopping')
-        : tr('伙伴·空闲', 'Peer · idle');
+        ? tr('窗口·停止中', 'Window · stopping')
+        : tr('窗口·空闲', 'Window · idle');
     const meta = [
       duplicate ? peer.id : '',
       peer.branch,
@@ -417,7 +419,7 @@ export function buildMentionCandidates(
       value: insertToken,
       item: {
         id: `peer:${peer.id}`,
-        command: duplicate ? `@${peer.name} (${peer.id})` : `@${peer.name}`,
+        command: duplicate || reserved ? `@${peer.name} (${peer.id})` : `@${peer.name}`,
         description: meta || peer.id,
         badge,
       },
@@ -436,7 +438,7 @@ export function buildMentionCandidates(
         id: w.id,
         command: '@' + w.name,
         description: w.description,
-        badge: 'CLI',
+        badge: w.name === 'pi' ? 'Pi' : 'CLI',
       },
     }));
 
@@ -456,7 +458,10 @@ export function buildMentionCandidates(
     };
   });
 
-  return [...peerCandidates, ...workerCandidates, ...fileCandidates];
+  const exact = workerCandidates.find(w => w.value === cleanQuery);
+  return exact
+    ? [exact, ...peerCandidates, ...fileCandidates]
+    : [...peerCandidates, ...workerCandidates, ...fileCandidates];
 }
 
 export function buildCollabChoices(params: {
@@ -468,13 +473,11 @@ export function buildCollabChoices(params: {
   actions: {
     prefill: (text: string) => void;
     openPeers: () => void;
-    openHandoff: () => void;
     openAgents: () => void;
     openSplit?: () => void;
   };
 }): Choice[] {
   const {selfName, listenStatus, onlinePeers, hasWorkspace, hasSubagentRuns, actions} = params;
-  const listening = listenStatus === 'online' || listenStatus === 'auto';
   const listenerLabel = listenStatus === 'failed' ? tr('监听启动失败', 'Listener failed')
     : listenStatus === 'disabled' ? tr('已关闭监听', 'Listener disabled')
     : listenStatus === 'auto' ? tr('自动接收', 'Auto accept') : tr('逐次确认', 'Approval required');
@@ -486,48 +489,30 @@ export function buildCollabChoices(params: {
 
   const example = tr('请让 @codex 补测试，同时让 @claude 检查边界情况。', 'Ask @codex to add tests and @claude to review edge cases in parallel.');
   const choices: Choice[] = [
-    {
-      group: tr('直接调用 AI', 'Run an AI directly'),
-      label: tr('交给 Codex 执行', 'Run Codex'),
-      detail: '/codex',
-      search: 'codex openai cli direct 直连 派活',
+    ...BUILTIN_WORKER_MENTIONS.map<Choice>(worker => ({
+      group: tr('委派任务', 'Delegate a task'),
+      label: '@' + worker.name,
+      detail: worker.description,
+      search: worker.keywords.join(' '),
       preview: [
-        tr('按 Enter 填入 /codex', 'Enter inserts /codex'),
+        tr(`按 Enter 填入 @${worker.name}`, `Enter inserts @${worker.name}`),
         tr('补充任务后再发送', 'Add a task, then send'),
-        tr('Codex CLI 在当前项目执行，跳过 Pi 的任务分配。', 'Codex CLI runs in this project without Pi coordinating.'),
-        tr('想让 Pi 参与分工，在对话中用 @codex。', 'Use @codex in chat to let Pi coordinate.'),
         '',
-        tr('/codex 为登录接口补充测试', '/codex Add tests for sign-in'),
-        tr('用 --worktree fix 在独立工作树中运行。', 'Use --worktree fix to isolate changes.'),
+        tr('主模型整理相关背景，附上本次输入原文。', 'Pi adds relevant context and your current message.'),
+        worker.description,
       ],
-      action: () => actions.prefill('/codex '),
-    },
-    {
-      group: tr('直接调用 AI', 'Run an AI directly'),
-      label: tr('交给 Claude Code 执行', 'Run Claude Code'),
-      detail: '/claude',
-      search: 'claude anthropic cli direct 直连 派活',
-      preview: [
-        tr('按 Enter 填入 /claude', 'Enter inserts /claude'),
-        tr('补充任务后再发送', 'Add a task, then send'),
-        tr('Claude Code 在当前项目执行，跳过 Pi 的任务分配。', 'Claude Code runs in this project without Pi coordinating.'),
-        tr('想让 Pi 参与分工，在对话中用 @claude。', 'Use @claude in chat to let Pi coordinate.'),
-        '',
-        tr('/claude 检查当前改动的边界情况', '/claude Review edge cases in the current diff'),
-        tr('用 --worktree fix 在独立工作树中运行。', 'Use --worktree fix to isolate changes.'),
-      ],
-      action: () => actions.prefill('/claude '),
-    },
+      action: () => actions.prefill('@' + worker.name + ' '),
+    })),
     {
       group: tr('窗口协作', 'Work across windows'),
-      label: tr('查看所有在线窗口', 'Browse online windows'),
-      detail: onlinePeers.length ? tr(`${onlinePeers.length} 在线`, `${onlinePeers.length} online`) : '/peers',
+      label: tr('管理窗口', 'Manage windows'),
+      detail: onlinePeers.length ? tr(`${onlinePeers.length} 在线`, `${onlinePeers.length} online`) : '/window',
       search: 'peers peer socket 伙伴 窗口 互通 在线',
       preview: [
         listenerLabel,
         tr('按 Enter 打开窗口列表', 'Enter lists windows'),
         tr('当前窗口', 'This window') + ' @' + selfName,
-        tr('选中窗口后再选择操作。', 'Pick a window to see actions.'),
+        tr('选中当前窗口改名，或选择其他窗口。', 'Rename this window or select another.'),
         tr('可发送任务、交接上下文或查看最近回复。', 'Send a task, hand off context or read the latest reply.'),
         tr('对方可能需要先批准请求。', 'The other window may require approval.'),
         '',
@@ -535,40 +520,7 @@ export function buildCollabChoices(params: {
       ],
       action: actions.openPeers,
     },
-    {
-      group: tr('窗口协作', 'Work across windows'),
-      label: tr('携带上下文交接任务', 'Hand off a task with context'),
-      detail: '/peer-to-peer',
-      search: 'peer-to-peer handoff 交接 上下文 摘要',
-      preview: [
-        tr('按 Enter 选择交接目标', 'Enter to pick a target'),
-        tr('无伙伴时新建本地会话', 'No peers? New local chat'),
-        tr('本地会话会预填摘要，包括近期提问、回复和文件改动等。', 'A local chat opens with a draft summary of questions, replies and edits.'),
-        '',
-        tr('只填入对方草稿', 'Send a draft only'),
-        '/peer-to-peer @coder',
-        tr('附上目标，请求对方执行', 'Add a goal to request execution'),
-        tr('/peer-to-peer @coder 补齐测试', '/peer-to-peer @coder Add missing tests'),
-      ],
-      action: actions.openHandoff,
-    },
   ];
-  if (listening) {
-    choices.push({
-      group: tr('窗口协作', 'Work across windows'),
-      label: tr('修改窗口名称', 'Rename this window'),
-      detail: '@' + selfName,
-      search: 'peer rename 角色名 改名',
-      preview: [
-        tr('按 Enter 填入 /peer', 'Enter inserts /peer'),
-        tr('输入新名称后发送', 'Add a name, then send'),
-        tr('改名后，其他窗口可以用 @新名称 指定这个窗口。', 'Other windows can mention you by the new name.'),
-        '',
-        '/peer coder',
-      ],
-      action: () => actions.prefill('/peer '),
-    });
-  }
 
   if (hasWorkspace && actions.openSplit) {
     choices.push({
@@ -591,13 +543,13 @@ export function buildCollabChoices(params: {
     {
       group: tr('多 AI 协作', 'Coordinate agents'),
       label: tr('让当前 AI 分配并行任务', 'Ask Pi to coordinate parallel tasks'),
-      detail: '@claude · @codex · @peer',
-      search: 'mention orchestrate 并行 编排 @claude @codex @peer',
+      detail: '@claude · @codex · @pi',
+      search: 'mention orchestrate 并行 编排 @claude @codex @窗口名',
       preview: [
         tr('按 Enter 填入协作示例', 'Enter inserts an example'),
         tr('修改分工后再发送', 'Edit roles, then send'),
         tr('用 @ 指定分工，让 Pi 协调任务并汇总结果。', 'Use @ to assign roles and ask Pi to combine results.'),
-        tr('要直接交给一个助手执行，可用 /codex 或 /claude。', 'Use /codex or /claude to run a single CLI directly.'),
+        tr('每位执行者会看到这条消息的完整文字。', 'Each named worker receives this entire message.'),
         '',
         example,
       ],
@@ -612,7 +564,7 @@ export function buildCollabChoices(params: {
         hasSubagentRuns ? tr('按 Enter 打开任务面板', 'Enter opens agent runs') : tr('当前会话暂无子代理记录', 'No agent runs yet'),
         tr('查看进度、工具和输出', 'Progress, tools, output'),
         '',
-        tr('使用 /codex、/claude 或 @ 分配任务后再查看。', 'Run /codex, /claude or delegate with @ to see activity.'),
+        tr('使用 @ 分配任务后再查看。', 'Delegate with @ to see activity.'),
       ],
       action: actions.openAgents,
     },

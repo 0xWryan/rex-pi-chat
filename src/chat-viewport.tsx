@@ -258,7 +258,7 @@ const menuOverhang = widthOf(menuIcon) - 1;
 export const footerWidth = (lane: number) => lane + menuOverhang;
 
 export function footerMetrics(width: number, ctxGauge: ReturnType<typeof contextGauge>, mode: UiSettings['statusLine'], git?: Snapshot['git'], cost?: number, stats?: string, auto = false) {
-  const badge = auto ? width < 48 ? 'P:auto' : 'Peer:auto' : '';
+  const badge = auto ? width < 48 ? 'W:auto' : 'Win:auto' : '';
   if (badge) width -= widthOf(badge) + 1;
   const usage = ctxGauge && (mode !== 'minimal' && width >= 54 && ctxGauge.tokens ? ctxGauge.tokens : ctxGauge.icon + ' ' + ctxGauge.label);
   const room = width - buttonWidth - (usage ? widthOf(usage) + 2 : 0);

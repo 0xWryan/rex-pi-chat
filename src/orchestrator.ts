@@ -43,6 +43,7 @@ export type ClaudeRunOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   tracePath?: string;
+  viaStdin?: boolean;
   onProgress?: (state: ClaudeStreamState) => void;
 };
 
@@ -59,11 +60,13 @@ export type CodexRunOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   tracePath?: string;
+  viaStdin?: boolean;
   onProgress?: (state: ClaudeStreamState) => void;
 };
 
 export type OrchestratedTaskSpec = {
-  target: 'claude' | 'codex' | 'peer';
+  target: 'claude' | 'codex' | 'pi' | 'peer';
+  context?: {facts?: string; constraints?: string; references?: string};
   name?: string;
   task: string;
   peer?: string;
@@ -107,6 +110,9 @@ type CliTaskResult = TaskResultBase & {
 };
 
 export type OrchestratedTaskResult = CliTaskResult | (TaskResultBase & {
+  target: 'pi';
+  status: CliTaskResult['status'];
+}) | (TaskResultBase & {
   target: 'peer';
   status: CliTaskResult['status'] | 'delivered';
 });
@@ -518,7 +524,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
     });
   };
 
-  const stdin = options.task.startsWith('-') || Buffer.byteLength(options.task) > 32_768;
+  const stdin = options.viaStdin || options.task.startsWith('-') || Buffer.byteLength(options.task) > 32_768;
   const args = cliArgs(target, options, execCwd, stdin);
   const streamState = target === 'claude' ? createClaudeStreamState() : createCodexStreamState();
   streamState.model = options.model?.trim() || undefined;
@@ -1070,7 +1076,7 @@ export class OrchestratorWidgetTracker {
     return this.runs.size;
   }
 
-  startRun(runId: string, label: string, children: Array<{id: string; agent: string; kind: 'claude' | 'codex' | 'peer'; model?: string}>): void {
+  startRun(runId: string, label: string, children: Array<{id: string; agent: string; kind: 'claude' | 'codex' | 'pi' | 'peer'; model?: string}>): void {
     if (!this.runs.has(runId)) {
       while (this.runs.size >= MAX_TRACKED_RUNS) {
         const oldest = this.runs.keys().next().value;

@@ -17,8 +17,9 @@ Pi Chat 是基于 [Pi RPC](https://docs.pi.dev/latest/rpc) 的终端编程工作
 | 读懂一个新项目 | 输入 `@` 选择项目文件，询问代码如何运行 |
 | 比较两种实现思路 | 点击回复下方的分叉箭头，保留原会话。分叉不会回滚磁盘文件 |
 | 检查实际修改 | 用 `/diff` 查看 Git 差异，用 `/status` 查看工作区状态 |
-| 请另一个 Agent 审查代码 | 用 `/claude` 或 `/codex` 分配任务，`/agents` 查看进度。需另行配置对应 CLI |
-| 换个窗口继续任务 | 用 `/peers` 找到目标窗口，按[交接教程](docs/collaboration.md)预填摘要 |
+| 让当前模型独立审查 | 输入 `@pi 独立检查 src/app.tsx 的按键冲突`。子任务使用新上下文和只读工具，无需打开另一个窗口 |
+| 请另一个 Agent 审查代码 | 用 `@claude` 或 `@codex` 委派任务，`/agents` 查看进度。需另行配置对应 CLI |
+| 换个窗口继续任务 | 用 `/window` 找到目标窗口，按[交接教程](docs/collaboration.md)预填摘要 |
 
 ## 常用入口
 

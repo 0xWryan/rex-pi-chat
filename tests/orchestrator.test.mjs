@@ -853,21 +853,19 @@ test('Inline @ mention surfaces online peers (idle & working) above files, handl
   // Normal chat (方式 C): online peers -> built-in CLI workers (@claude/@codex) -> workspace files.
   assert.equal(isPeerOnlyMentionContext('请让 @', 3), false);
   const mixed = buildMentionCandidates(peers, files, '', false);
-  assert.equal(mixed.length, 6);
+  assert.equal(mixed.length, 7);
   assert.equal(mixed[0].kind, 'peer');
   assert.equal(mixed[0].value, 'coder');
-  assert.equal(mixed[0].item.badge, '伙伴·运行中');
+  assert.equal(mixed[0].item.badge, '窗口·运行中');
   assert.equal(mixed[1].kind, 'peer');
   assert.equal(mixed[1].value, 'reviewer');
-  assert.equal(mixed[1].item.badge, '伙伴·空闲');
-  assert.equal(mixed[2].kind, 'worker');
-  assert.equal(mixed[2].value, 'claude');
-  assert.equal(mixed[2].item.badge, 'CLI');
-  assert.equal(mixed[3].kind, 'worker');
-  assert.equal(mixed[3].value, 'codex');
-  assert.equal(mixed[3].item.badge, 'CLI');
-  assert.equal(mixed[4].kind, 'file');
-  assert.equal(mixed[4].item.badge, '文件');
+  assert.equal(mixed[1].item.badge, '窗口·空闲');
+  assert.deepEqual(mixed.slice(2,5).map(item => item.value), ['pi', 'claude', 'codex']);
+  assert.ok(mixed.slice(2,5).every(item => item.kind === 'worker'));
+  assert.equal(mixed[5].kind, 'file');
+  assert.equal(mixed[5].item.badge, '文件');
+  const reserved = buildMentionCandidates([{...peers[0], name: 'pi'}], [], 'pi', false);
+  assert.deepEqual(reserved.map(item => item.value), ['pi','p1']);
 
   // Filtering by query narrows peers, CLI workers, and files cleanly.
   const filtered = buildMentionCandidates(peers, ['src/coder-helper.ts'], 'cod', false);
@@ -1082,7 +1080,7 @@ test('peer views share verified scans, refresh changed windows and retry on fail
   assert.equal(calls.at(-1).pingTimeoutMs, 1500);
 });
 
-test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, previews, and actions via /collab', () => {
+test('Multi-Agent Collab Hub menu exposes @ delegation, live peer status, previews, and actions via /collab', () => {
   assert.equal(MENU_NAMES.collab, '协作中心');
   assert.equal(BUILTIN_COMMANDS.has('/collab'), true);
   assert.equal(BUILTIN_COMMANDS.has('/orch'), false);
@@ -1099,37 +1097,34 @@ test('Multi-Agent Collab Hub menu exposes direct CLIs, live peer status, preview
     actions: {
       prefill: text => triggered.push('prefill:' + text),
       openPeers: () => triggered.push('peers'),
-      openHandoff: () => triggered.push('handoff'),
       openAgents: () => triggered.push('agents'),
       openSplit: () => triggered.push('split'),
     },
   });
 
-  assert.equal(choices.length, 8);
+  assert.equal(choices.length, 7);
   assert.ok(choices.every(c => Array.isArray(c.preview) && c.preview.length >= 4));
-  const peerChoice = choices.find(c => c.label === '查看所有在线窗口');
+  const peerChoice = choices.find(c => c.label === '管理窗口');
   assert.equal(peerChoice?.detail, '1 在线');
   assert.ok(peerChoice?.preview?.some(line => line.includes('@coder') && line.includes('运行中')));
 
   for (const choice of choices) {
     for (const line of choice.preview.slice(0,2)) assert.ok(widthOf(line) <= 25, line);
   }
-  assert.match(choices[0].preview[0], /填入 \/codex/);
-  assert.match(choices[1].preview[0], /填入 \/claude/);
-  assert.match(choices[3].preview[1], /新建本地会话/);
-  assert.match(choices[5].preview[0], /右侧打开终端/);
+  assert.deepEqual(choices.slice(0,3).map(c => c.label), ['@pi','@claude','@codex']);
+  assert.match(choices[4].preview[0], /右侧打开终端/);
   assert.doesNotMatch(JSON.stringify(choices), /0 延迟|0 主模型|立即启动进程/);
   for (const choice of choices) choice.action();
   assert.deepEqual(triggered, [
-    'prefill:/codex ', 'prefill:/claude ', 'peers', 'handoff', 'prefill:/peer ', 'split',
-    'prefill:' + choices[6].preview.at(-1), 'agents',
+    'prefill:@pi ', 'prefill:@claude ', 'prefill:@codex ', 'peers', 'split',
+    'prefill:' + choices[5].preview.at(-1), 'agents',
   ]);
 });
 
 test('collaboration distinguishes disabled and failed listeners and hides rename for both', () => {
   for (const [listenStatus, label] of [['disabled', '已关闭监听'], ['failed', '监听启动失败']]) {
     const choices = buildCollabChoices({selfName: 'a', listenStatus, onlinePeers: [], actions: {}});
-    assert.ok(choices.find(c => c.label === '查看所有在线窗口').preview[0].includes(label));
+    assert.ok(choices.find(c => c.label === '管理窗口').preview[0].includes(label));
     assert.ok(!choices.some(c => c.label === '修改窗口名称'));
   }
 });

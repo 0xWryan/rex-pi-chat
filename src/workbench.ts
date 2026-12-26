@@ -163,6 +163,7 @@ export function activityRows(
   for (const p of peers)
     rows.push({
       group: tr('在线窗口', 'Live windows'),
+      keepOpen: true,
       label: '@' + p.name,
       detail: peerPhaseLabel(p.phase),
       search: [p.cwd, p.branch, p.model].join(' '),

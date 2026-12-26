@@ -12,7 +12,7 @@ export function slashItems(commands: Snapshot['commands'], hasWorkspace: boolean
   for (const cmd of commands) {
     if (cmd.name.startsWith('__')) continue;
     const name = '/' + cmd.name;
-    if (seen.has(name)) continue;
+    if (seen.has(name) || commandByName.get(name)?.hidden) continue;
     seen.add(name);
     dynamic.push({
       command: name,

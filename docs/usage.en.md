@@ -2,6 +2,12 @@
 
 [Home](../README.en.md) · [简体中文](usage.md) · [Collaboration and privacy](collaboration.en.md)
 
+## Delegation and windows
+
+- Try `@pi independently review src/app.tsx`. The main agent delegates to a fresh Pi process in this project using the current model. It receives your current message and context summarized by the main agent without copying the full chat. Only active read, grep, find and ls tools are eligible. Extensions, MCP and skills are disabled. This limits tools but does not sandbox filesystem access.
+- Open `/window`. Select this window to rename it or another window to send a task, hand off context or read the latest reply. Handoffs default to prefilling a draft. The older `/peer`, `/peers` and `/peer-to-peer` commands still work.
+- For windows named pi, claude or codex, select the window in completion to insert its ID.
+
 ## Language and commands
 
 Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
@@ -13,7 +19,7 @@ Open **Ctrl+K** or **☰ → Commands** to browse groups. Search built-ins by Ch
 | Key | Alternative | Action |
 | --- | --- | --- |
 | F3 | Ctrl+R, `/resume`, `/dashboard` | Tab or Shift+Tab switches recent, pinned, forked and archived sessions without losing the query. Ctrl+P toggles pinning. Ctrl+D requests confirmation before archiving. Enter restores on the archive tab. `/archive` opens it directly |
-| F4 | `/collab` | Inspect session tasks and traces. The peer list refreshes roughly every three seconds while open. Select a peer to review actions. Its incoming policy still applies |
+| F4 | `/collab` | Inspect session tasks and traces. The window list refreshes roughly every three seconds while open. Select a window to review actions. Its incoming policy still applies |
 | F5 | `/tools` | Filter all, active, failed or completed calls with Tab. Search names and argument summaries. Enter shows captured output and timing when available. Esc returns to the list |
 | F6 | `/history` | Search deduplicated prompts and commands from this process. Enter inserts at the cursor without sending or replacing the draft |
 | F7 | `/diff` | Tab filters unstaged, staged and untracked changes. Open a file with Enter. Tab and Shift+Tab review the next or previous filtered entry. Esc returns to the same query and position |

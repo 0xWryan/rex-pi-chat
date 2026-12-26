@@ -25,7 +25,7 @@ export function settingsMenu(chat: Chat, uiSettings: UiSettings, actions: Settin
   return [
     {
       group: tr('本机窗口', 'Local windows'),
-      label: tr('Peer 窗口协作', 'Peer collaboration'),
+      label: tr('窗口协作', 'Window collaboration'),
       detail: actions.peerLabel,
       action: actions.openPeerSettings,
     },
@@ -159,21 +159,21 @@ export function showPeerMenu(params: PeerMenu) {
   const back = () => showPeerMenu(params);
   const details = () => showOptions('peerPolicy', [
     {label: tr('返回', 'Back'), action: back},
-  ], tr('本机伙伴可见名称、目录、分支、模型与状态。关闭监听仍可发送任务。', 'Peers see name, folder, branch, model and status. You can still send when off.'));
+  ], tr('本机窗口可见名称、目录、分支、模型与状态。关闭监听仍可发送任务。', 'Windows share name, folder, branch, model and status. You can still send when off.'));
   const confirmAuto = (scope: PeerScope) => showOptions('peerPolicy', [
     {label: tr('取消', 'Cancel'), action: back},
-    {label: scope === 'default' ? tr('信任本机窗口并设为默认', 'Trust local peers by default')
-      : tr('仅本窗口信任本机伙伴', 'Trust local peers this window'), action: () => save('auto', scope)},
+    {label: scope === 'default' ? tr('信任本机窗口并设为默认', 'Trust local windows by default')
+      : tr('仅本窗口信任本机窗口', 'Trust local windows this window'), action: () => save('auto', scope)},
   ], scope === 'default'
-    ? tr('为所有项目保存自动接收？本机伙伴可直接执行任务、引导和读取最近回复。', 'Save for all projects? Local peers can run tasks, steer and read replies without asking.')
-    : tr('允许本机伙伴在本窗口直接执行任务、引导和读取最近回复？', 'Let local peers run tasks, steer and read replies in this window without asking?'));
+    ? tr('为所有项目保存自动接收？本机窗口可直接执行任务、引导和读取最近回复。', 'Save for all projects? Local windows can run tasks, steer and read replies without asking.')
+    : tr('允许本机窗口在本窗口直接执行任务、引导和读取最近回复？', 'Let local windows run tasks, steer and read replies in this window without asking?'));
   const more = {label: tr('了解详情', 'Learn more'), action: details};
   if (intro && !invalid && !savedPolicy) {
     showOptions('peerPolicy', [
       {label: tr('开启协作，逐次确认', 'Enable and ask each time'), action: () => save('confirm', 'default')},
       {label: tr('保持关闭', 'Stay off'), action: () => save('off', 'default')},
       more,
-    ], tr('开启后本机窗口可见名称和目录。接收任务和共享回复需确认。Esc 暂不开启。', 'Share name and folder with local peers? Approve tasks and replies individually. Esc stays off.'));
+    ], tr('开启后本机窗口可见名称和目录。接收任务和共享回复需确认。Esc 暂不开启。', 'Share name and folder with local windows? Approve tasks and replies individually. Esc stays off.'));
     return;
   }
 

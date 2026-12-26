@@ -473,7 +473,7 @@ test('automatic peer status stays visible across footer widths and presets', () 
       onActions() {}, onBranch() {}, onSessions() {}, onContext() {}};
     const row = screen(FooterBar, {...props, onPeerSettings() {}}, width);
     assert.ok(row.includes('◷') && row.trimEnd().endsWith('☰'), row);
-    assert.ok(row.includes(width < 48 ? 'P:auto' : 'Peer:auto'), row);
+    assert.ok(row.includes(width < 48 ? 'W:auto' : 'Win:auto'), row);
     assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
     assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);
   }

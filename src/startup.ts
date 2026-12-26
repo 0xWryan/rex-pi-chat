@@ -38,6 +38,7 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
     extensions: [orchestratorExt],
     env: {
       PI_CHAT_LANG: language,
+      PI_CHAT_PI_EXECUTABLE: executable,
       PI_CHAT_PEER_ID: peerId,
       PI_CHAT_PEER_NAME: peerName,
       PI_CHAT_PEERS_DIR: peersDir(),
