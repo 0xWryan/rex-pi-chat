@@ -418,12 +418,18 @@ test('Daily upgrades 4 & 6: Chat cloneSession, reload, cycleModel, recentModels,
 
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-reload-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(dir, 'agent');
+  t.after(() => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+  });
   const script = join(dir, 'fake-pi-daily');
   await writeFile(script, [
     '#!' + process.execPath,
     'const models = [{provider: "anthropic", id: "m1", name: "Model One"}, {provider: "deepseek", id: "m2", name: "Model Two"}];',
     'let idx = 0;',
-    'let state = {sessionId: "s-" + process.pid, sessionFile: "/tmp/s.jsonl", model: models[0], thinkingLevel: "off", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0};',
+    'let state = {sessionId: "s-" + process.pid, sessionFile: process.cwd()+"/s.jsonl", model: models[0], thinkingLevel: "off", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0};',
     'let buf = "";',
     'const send = obj => process.stdout.write(JSON.stringify(obj) + "\\n");',
     'process.stdin.setEncoding("utf8");',
@@ -440,6 +446,7 @@ test('Daily upgrades 4 & 6: Chat cloneSession, reload, cycleModel, recentModels,
     '    else if (cmd.type === "get_commands") send({id: cmd.id, type: "response", command: cmd.type, success: true, data: {commands: []}});',
     '    else if (cmd.type === "get_available_models") send({id: cmd.id, type: "response", command: cmd.type, success: true, data: {models}});',
     '    else if (cmd.type === "set_model") { if (cmd.modelId === "bad") send({id: cmd.id, type: "response", command: cmd.type, success: false, error: "model unavailable"}); else { const found = models.find(m => m.id === cmd.modelId); state = {...state, model: found || state.model}; send({id: cmd.id, type: "response", command: cmd.type, success: true}); } }',
+    '    else if (cmd.type === "set_session_name") { state.sessionName = cmd.name; send({id: cmd.id, type:"response", command:cmd.type, success:true}); }',
     '    else if (cmd.type === "clone") { state = {...state, sessionId: "cloned-" + process.pid}; send({id: cmd.id, type: "response", command: cmd.type, success: true, data: {cancelled: false}}); }',
     '    else if (cmd.type === "cycle_model") { idx = (idx + 1) % models.length; state = {...state, model: models[idx]}; send({id: cmd.id, type: "response", command: cmd.type, success: true, data: {model: state.model, thinkingLevel: "off", isScoped: false}}); }',
     '  }',
@@ -460,6 +467,7 @@ test('Daily upgrades 4 & 6: Chat cloneSession, reload, cycleModel, recentModels,
   const clonedOk = await chat.cloneSession();
   assert.equal(clonedOk, true);
   assert.ok(chat.snapshot().state.sessionId.startsWith('cloned-'));
+  assert.equal(chat.snapshot().state.sessionName,'copy-新会话');
 
   const reloadedOk = await chat.reload();
   assert.equal(reloadedOk, true);

@@ -22,7 +22,7 @@ import {matchPaths, projectFiles, targetAt} from '../dist/references.js';
 import {IconContext, IconLayer, IconOverlay} from '../dist/icons.js';
 import {Pointer, PointerContext} from '../dist/pointer.js';
 import {PiProcess} from '../dist/rpc.js';
-import {activeMessages, archiveSession, listSessions, renameStoredSession, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
+import {activeMessages, archiveSession, listSessions, renameStoredSession, reserveBranchName, pinSession, readLocal, searchHistory, sessionGroup, writeLocal} from '../dist/sessions.js';
 import {TerminalInput} from '../dist/terminal.js';
 import {applyScheme, ansi} from '../dist/theme.js';
 import {cellWindow, cleanText, clip, parseError, promptTitle, widthOf, wrap} from '../dist/text.js';
@@ -705,6 +705,80 @@ test('history rename appends metadata to the selected leaf and refuses concurren
   const file = join(root,'session.jsonl');
   const source = [
     {type:'session',id:'stored'},
+test('fork and copy titles reserve independent numbers across windows, including archived sessions', async t => {
+  const root = await mkdtemp(join(tmpdir(),'pi-chat-branch-names-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root,'agent');
+  t.after(()=> {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+  });
+  const source = {id:'root',title:'检查项目'};
+  const file = join(root,'archived.jsonl');
+  const reserve = (kind, parent, id) => reserveBranchName(root,kind,parent,{id,file:join(root,id+'.jsonl')});
+  const first = await reserve('fork',source,'first');
+  assert.equal(first.title,'fork-检查项目');
+  const child = {id:'first',title:first.title};
+  assert.equal((await reserve('fork',child,'second')).title,'fork(2)-检查项目');
+  const copy = await reserve('copy',child,'third');
+  assert.equal(copy.title,'copy-检查项目');
+  assert.equal((await reserve('copy',{id:'third',title:copy.title},'fourth')).title,'copy(2)-检查项目');
+  assert.equal((await reserve('fork',{...child,title:'改名'},'fifth')).title,'fork-改名');
+  assert.equal((await reserve('fork',{...child,title:'fork-手动命名'},'manual')).title,'fork-fork-手动命名');
+  await writeFile(file,[{type:'session',id:'archived'},{type:'session_info',id:'n',name:'fork(5)-检查项目'}].map(e=>JSON.stringify(e)).join('\n')+'\n');
+  await archiveSession('archived',true);
+  const simultaneous = await Promise.all(Array.from({length:5},(_,i)=>reserve('fork',source,'s'+i)));
+  assert.deepEqual(new Set(simultaneous.map(n=>n.title)),new Set([6,7,8,9,10].map(n=>'fork('+n+')-检查项目')));
+});
+
+test('cancelled and failed fork naming cannot rename the parent or lose the new session', async t => {
+  const root = await mkdtemp(join(tmpdir(),'pi-chat-fork-recovery-'));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root,'agent');
+  const chat = new Chat({cwd:root});
+  t.after(async () => {
+    await chat.close();
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(root,{recursive:true,force:true});
+  });
+  const parent = {sessionId:'parent',sessionName:'原始标题'};
+  Object.assign(chat.snapshot(),{phase:'ready',state:parent});
+  let mode = 'cancel';
+  const titles = [];
+  chat.rpc.call = async req => {
+    if (req.type === 'fork') return {cancelled:mode==='cancel'};
+    if (req.type === 'get_state') return mode==='unchanged' ? parent : {
+      sessionId:mode,sessionFile:join(root,mode+'.jsonl'),
+    };
+    if (req.type === 'set_session_name') {
+      titles.push(req.name);
+      if (mode==='fail') throw new Error('unavailable');
+      chat.event({type:'session_info_changed',name:req.name});
+    }
+    if (req.type === 'get_entries') return {leafId:null,entries:[]};
+    if (req.type === 'get_commands') return {commands:[]};
+    return {};
+  };
+  assert.equal(await chat.forkAtEntry('one'),false);
+  mode = 'unchanged';
+  assert.equal(await chat.forkAtEntry('one'),false);
+  assert.deepEqual(titles,[]);
+  assert.equal(chat.snapshot().state.sessionName,'原始标题');
+  mode = 'fail';
+  assert.equal(await chat.forkAtEntry('one'),true);
+  assert.equal(chat.snapshot().state.sessionId,'fail');
+  assert.equal(chat.snapshot().state.sessionName,undefined);
+  assert.match(chat.snapshot().notice.text,/自动命名失败/);
+  chat.snapshot().state = parent;
+  mode = 'retry';
+  assert.equal(await chat.forkAtEntry('one'),true);
+  assert.deepEqual(titles,['fork-原始标题','fork-原始标题']);
+  assert.equal(chat.snapshot().state.sessionName,'fork-原始标题');
+  assert.equal(parent.sessionName,'原始标题');
+});
+
     ...['请帮我检查这个项目','第二次','最后一次'].map((content,i)=>({
       type:'message',id:String(i+1),parentId:i ? String(i) : null,message:{role:'user',content},
     })),

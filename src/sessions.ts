@@ -591,10 +591,15 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
 }
 
 export async function listSessions(cwd: string, file?: string): Promise<Session[]> {
+  return scanSessions(cwd, file, false);
+}
+
+async function scanSessions(cwd: string, file: string | undefined, forNaming: boolean): Promise<Session[]> {
   const project = await canonical(cwd);
   const slug = project.replace(/^[/\\]+/, '').replace(/[/\\:]/g, '-');
   const agent = agentDir();
-  const [pinsList, archivedList] = await Promise.all([
+  // A name lookup covers all sessions regardless of pin or archive markers.
+  const [pinsList, archivedList] = forNaming ? [[], []] : await Promise.all([
     readdir(pinDir()).catch(() => []),
     readdir(archiveDir()).catch(() => []),
   ]);
@@ -610,6 +615,8 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
   const present = new Set(candidates.map(item=>item.name));
   for (const key of cache.keys()) if (!present.has(key)) cache.delete(key);
   const parsed = await mapLimit(candidates, 8, async (item): Promise<Session | undefined> => {
+    // Avoid parsing a potentially large, just-cloned transcript before naming it.
+    if (forNaming && file && item.name === basename(file)) return undefined;
     const path = join(directory, item.name);
     const info = await stat(path).catch(() => undefined);
     if (!info || !info.isFile()) return undefined;
@@ -648,6 +655,51 @@ export async function listSessions(cwd: string, file?: string): Promise<Session[
   });
   const sessions = parsed.filter((item): item is Session => item !== undefined);
   return sessions.sort((a, b) => b.modified - a.modified || b.path.localeCompare(a.path));
+}
+
+export type BranchKind = 'fork' | 'copy';
+const branchPattern = /^(fork|copy)(?:\(([1-9]\d*)\))?-(.+)$/;
+
+// Pi can keep an empty branch in memory until its first message. Reserve the
+// number atomically across windows, even when there is no JSONL file yet.
+export async function reserveBranchName(
+  cwd: string, kind: BranchKind, source: {id: string; title: string}, child: {id: string; file?: string},
+) {
+  const project = await canonical(cwd);
+  const series = (prefix: string, title: string) =>
+    join(agentDir(), 'pi-chat', 'branch-names', marker(JSON.stringify([project, prefix, title])));
+  let base = source.title;
+  const match = branchPattern.exec(base);
+  if (match) {
+    // A user-chosen title beginning with "fork-" must remain intact.
+    const owner = await readFile(join(series(match[1]!, match[3]!), match[2] ?? '1'), 'utf8').catch(() => '');
+    if (owner === source.id) base = match[3]!;
+  }
+  const dir = series(kind, base);
+  await mkdir(dir, {recursive: true, mode: 0o700});
+  const [reserved, sessions] = await Promise.all([readdir(dir), scanSessions(project, child.file, true)]);
+  let next = 1;
+  const include = (value: string) => {
+    const n = Number(value);
+    if (Number.isSafeInteger(n) && n < Number.MAX_SAFE_INTEGER) next = Math.max(next, n + 1);
+  };
+  for (const file of reserved) include(file);
+  for (const session of sessions) {
+    if (session.id === child.id) continue;
+    const parsed = branchPattern.exec(session.title);
+    if (parsed?.[1] === kind && parsed[3] === base) include(parsed[2] ?? '1');
+  }
+  for (; Number.isSafeInteger(next); next++) {
+    const path = join(dir, String(next));
+    try {
+      await writeFile(path, child.id, {flag: 'wx', mode: 0o600});
+      const title = kind + (next === 1 ? '' : '(' + next + ')') + '-' + base;
+      return {title, release: () => rm(path, {force: true})};
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  throw new Error(tr('会话编号已达上限', 'Session number limit reached'));
 }
 
 // Use Pi's append-only session_info format for an inactive history entry.

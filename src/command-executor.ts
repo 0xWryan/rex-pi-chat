@@ -34,7 +34,8 @@ export function executeBuiltin(command: string, arg: string, actions: CommandAct
   switch (cmd) {
     case '/clone':
       void chat.cloneSession().then((ok) => {
-        if (ok) showFeedback(tr('已克隆当前会话', 'Session cloned'), 'success');
+        if (ok && !chat.snapshot().notice?.error)
+          showFeedback(tr('已克隆当前会话', 'Session cloned'), 'success');
       });
       return;
     case '/reload':

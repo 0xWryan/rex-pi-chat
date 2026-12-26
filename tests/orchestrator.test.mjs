@@ -260,8 +260,24 @@ test('Bundled Pi persists direct-only sessions, aligns mixed turns and isolates 
     assert.equal(chat.snapshot().asyncSubagents.runs.length, 1);
     assert.equal(chat.snapshot().asyncSubagents.runs[0].label, 'claude');
     assert.equal(await chat.switchSession(session), true);
+    assert.ok(await chat.renameSession('项目审查'));
+    await chat.refreshSessions();
     await chat.revisit(1, false);
     assert.equal(chat.snapshot().draft?.text, 'ordinary');
+    assert.equal(chat.snapshot().state.sessionName, 'fork-项目审查');
+    assert.equal(chat.snapshot().sessions.find(s=>s.path===session).title,'项目审查');
+    const fork = chat.snapshot().state.sessionFile;
+    assert.ok(await chat.forkFromTurn(0));
+    assert.equal(chat.snapshot().state.sessionName, 'fork(2)-项目审查');
+    assert.ok(await chat.cloneSession());
+    assert.equal(chat.snapshot().state.sessionName, 'copy-项目审查');
+    assert.ok(await chat.switchSession(fork));
+    assert.equal(chat.snapshot().state.sessionName,'fork-项目审查');
+    assert.ok(await chat.renameSession('手动标题'));
+    assert.ok(await chat.cloneSession());
+    assert.equal(chat.snapshot().state.sessionName,'copy-手动标题');
+    assert.ok(await chat.switchSession(session));
+    assert.equal(chat.snapshot().state.sessionName,'项目审查');
   } finally {
     await chat.close();
   }

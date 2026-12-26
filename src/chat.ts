@@ -11,7 +11,7 @@ import {
   type DirectWorkerArgs, type OrchestratedTaskResult,
 } from './orchestrator.js';
 import {PiProcess, type Data, type PiEvent, type PiOptions} from './rpc.js';
-import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, type ForkOrigin, type Session} from './sessions.js';
+import {activeEntries, archiveSession, listSessions, pinSession, readSessionOrigin, reserveBranchName, type BranchKind, type ForkOrigin, type Session} from './sessions.js';
 import {cleanText, contentText, errorText, modelName, oneLine, redactError, userText} from './text.js';
 import {
   activeDetailsActivity, isSubagentTool, parseAsyncWidgetSnapshot, type AsyncStatusSnapshot,
@@ -87,6 +87,7 @@ export class Chat {
   private stateRequest?: {version: number; epoch: number; promise: Promise<FreshState | undefined>};
   private version = 0;
   private sessionRead = 0;
+  private creatingBranch = false;
   private pinWrite?: Promise<void>;
   private branchChange = 0;
   private draftSequence = 0;
@@ -711,7 +712,7 @@ export class Chat {
 
   async forkAtEntry(entryId: string): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
-    return this.forkEntry(entryId);
+    return this.createBranch('fork', entryId);
   }
 
   async revisit(turn: number, retry: boolean): Promise<void> {
@@ -725,7 +726,7 @@ export class Chat {
       if (retry && files.some(f => 'image' in f) && state.model && !state.model.input.includes('image')) {
         throw new Error(tr('请先切换到支持图片的模型', 'Choose a model with image support'));
       }
-      if (!await this.forkEntry(user.entryId)) return;
+      if (!await this.createBranch('fork', user.entryId)) return;
       if (!retry) return this.setDraft(text, 'replace', files);
       if (state.model && (this.value.state?.model?.id !== state.model.id || this.value.state?.model?.provider !== state.model.provider)) {
         await this.setModel(state.model.provider, state.model.id);
@@ -752,21 +753,58 @@ export class Chat {
     } catch (error) { this.notice(errorText(error), true); }
   }
 
-  private async forkEntry(entryId: string): Promise<boolean> {
-    this.set({phase: 'switching', activity: 'Forking session…', notice: undefined});
+  private async createBranch(kind: BranchKind, entryId?: string): Promise<boolean> {
+    const original = this.value.state;
+    if (!original) return false;
+    const copy = kind === 'copy';
+    const rpc = this.rpc;
+    const source = {
+      id: original.sessionId,
+      title: oneLine(original.sessionName ?? '') ||
+        this.value.sessions.find(s => s.id === original.sessionId)?.customName || titleOf(this.value.items),
+    };
+    this.creatingBranch = true;
+    this.set({phase: 'switching', activity: copy ? 'Cloning session…' : 'Forking session…', notice: undefined});
     try {
-      const result = await this.rpc.call({type: 'fork', entryId}, 0);
-      if (result.cancelled) {
-        this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice(tr('Pi 取消了会话分叉', 'Fork cancelled'));
+      // Forking after the last reply also uses Pi's clone RPC.
+      const result = entryId === undefined
+        ? await rpc.call({type: 'clone'}, 0)
+        : await rpc.call({type: 'fork', entryId}, 0);
+      if (result?.cancelled) {
+        this.notice(copy ? tr('Pi 取消了会话克隆', 'Clone cancelled') : tr('Pi 取消了会话分叉', 'Fork cancelled'));
         return false;
       }
-      await this.loadHistory();
+      const state = {...await rpc.call({type: 'get_state'})};
+      if (!state.sessionId || state.sessionId === original.sessionId) {
+        throw new Error(tr('未能打开新会话', 'Cannot open new session'));
+      }
+      let warning: string | undefined;
+      try {
+        const name = await reserveBranchName(this.options.cwd, kind, source, {id: state.sessionId, file: state.sessionFile});
+        try {
+          if (this.disposed || rpc !== this.rpc) {
+            await name.release();
+            return false;
+          }
+          await rpc.call({type: 'set_session_name', name: name.title});
+          state.sessionName = name.title;
+        } catch (error) {
+          await name.release().catch(() => undefined);
+          throw error;
+        }
+      } catch (error) {
+        warning = tr('已创建会话，自动命名失败 · ', 'Session created, automatic naming failed · ') + errorText(error);
+      }
+      if (this.disposed || rpc !== this.rpc) return false;
+      await this.loadHistory(undefined, {state});
+      if (warning) this.notice(warning, true);
       return this.snapshot().phase === 'ready';
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice(tr('分叉失败 · ', 'Fork failed · ') + errorText(error), true);
+      this.notice((copy ? tr('克隆失败 · ', 'Clone failed · ') : tr('分叉失败 · ', 'Fork failed · ')) + errorText(error), true);
       return false;
+    } finally {
+      this.creatingBranch = false;
+      if (this.snapshot().phase === 'switching') this.set({phase: 'ready', activity: this.statusLine()});
     }
   }
 
@@ -777,20 +815,8 @@ export class Chat {
       const original = this.value.state?.sessionId;
       const messages = await this.forkMessages();
       if (!messages[turnIndex]) throw new Error(tr('找不到原始消息', 'Original message missing'));
-      const nextUser = messages[turnIndex + 1];
-      const result = nextUser
-        ? await this.rpc.call({type: 'fork', entryId: nextUser.entryId}, 0)
-        : await this.rpc.call({type: 'clone'}, 0);
-      if (result.cancelled) {
-        this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice(tr('Pi 取消了会话分叉', 'Fork cancelled'));
-        return false;
-      }
-      await this.loadHistory();
-      if (!this.value.state?.sessionId || this.value.state.sessionId === original) {
-        throw new Error(tr('未能打开分叉会话', 'Cannot open fork'));
-      }
-      return true;
+      if (this.value.state?.sessionId !== original) throw new Error(tr('会话已变化', 'Session changed'));
+      return await this.createBranch('fork', messages[turnIndex + 1]?.entryId);
     } catch (error) {
       if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
       this.notice(tr('分叉失败 · ', 'Fork failed · ') + errorText(error), true);
@@ -811,21 +837,7 @@ export class Chat {
 
   async cloneSession(): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
-    this.set({phase: 'switching', activity: 'Cloning session…', notice: undefined});
-    try {
-      const result = await this.rpc.call({type: 'clone'}, 0);
-      if (result?.cancelled) {
-        this.set({phase: 'ready', activity: this.statusLine()});
-        this.notice(tr('Pi 取消了会话克隆', 'Clone cancelled'));
-        return false;
-      }
-      await this.loadHistory();
-      return this.snapshot().phase === 'ready';
-    } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice(tr('克隆失败 · ', 'Clone failed · ') + errorText(error), true);
-      return false;
-    }
+    return this.createBranch('copy');
   }
 
   async reload(): Promise<boolean> {
@@ -1428,7 +1440,8 @@ export class Chat {
         if (!this.nativeSettled && !event.success) this.legacyDone();
         return;
       case 'session_info_changed':
-        this.applySessionName(event.name);
+        // Until loadHistory publishes the child, the snapshot still belongs to the parent.
+        if (!this.creatingBranch) this.applySessionName(event.name);
         return;
       case 'thinking_level_changed': {
         this.stateRefreshEpoch++;
