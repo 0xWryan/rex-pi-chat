@@ -89,6 +89,7 @@ export const CHANGELOG = [
 
 export type Choice = {
   collabRunId?: string;
+  collabRunAliases?: string[];
   collabAgent?: import('./subagents.js').SubagentAgent;
   session?: Session;
   snippet?: string;

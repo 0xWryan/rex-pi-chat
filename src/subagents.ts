@@ -5,9 +5,9 @@ import {isAbsolute, relative} from 'node:path';
 
 import {agentDir} from './settings.js';
 import {cleanText, contentText, formatDuration, oneLine, redactError, shortTokens} from './text.js';
-import {toolArguments, type Item, type ToolItem} from './transcript.js';
+import {toolArguments, type AsyncChildResult, type Item, type ToolItem} from './transcript.js';
 
-export type SubagentStatus = 'pending' | 'running' | 'delivered' | 'done' | 'failed' | 'stopped';
+export type SubagentStatus = 'pending' | 'running' | 'delivered' | 'done' | 'failed' | 'stopped' | 'paused' | 'unreported';
 
 export type SubagentActivity = {
   kind: 'tool' | 'text';
@@ -50,6 +50,8 @@ export type SubagentPhase = {
 export type SubagentRun = {
   request?: string;
   id: string;
+  aliases?: string[];
+  output?: string;
   title: string;
   subtitle: string;
   mode: 'single' | 'parallel' | 'chain';
@@ -218,7 +220,14 @@ export function parseAsyncWidgetSnapshot(lines: readonly string[] | undefined): 
   return undefined;
 }
 
-function parseDetails(details: unknown): {
+function asyncRootId(details: unknown, hasNotice: boolean): string | undefined {
+  if (!isRecord(details) || details.mode === 'management') return undefined;
+  // An explicit completion notice also identifies a runId-only background receipt.
+  const emptyReceipt = Array.isArray(details.results) && !details.results.length;
+  return asString(details.asyncId) || (hasNotice && emptyReceipt ? asString(details.runId) : '') || undefined;
+}
+
+function parseDetails(details: unknown, hasNotice = false): {
   mode: 'single' | 'parallel' | 'chain';
   results: RawSingleResult[];
   title?: string;
@@ -250,12 +259,12 @@ function parseDetails(details: unknown): {
     results,
     title,
     runId: asString(raw.runId) || undefined,
-    asyncId: asString(raw.asyncId) || undefined,
+    asyncId: asyncRootId(raw, hasNotice),
     isWorkflow: raw.mode === 'workflow',
   };
 }
 
-type RawTaskArg = {agent: string; label?: string; task: string; phase?: string};
+type RawTaskArg = {key?: string; agent: string; label?: string; task: string; phase?: string};
 
 function parseTaskList(value: unknown): RawTaskArg[] {
   if (!Array.isArray(value)) return [];
@@ -266,7 +275,8 @@ function parseTaskList(value: unknown): RawTaskArg[] {
     const label = oneLine(asString(entry.label));
     const task = asString(entry.task) || asString(entry.prompt) || asString(entry.description);
     const phase = oneLine(asString(entry.phase));
-    if (agent || label || task) out.push({agent: agent || label || 'agent', ...(label ? {label} : {}), task, ...(phase ? {phase} : {})});
+    const key = asString(entry.workflowKey) || asString(entry.key);
+    if (agent || label || task) out.push({agent: agent || label || 'agent', ...(key ? {key} : {}), ...(label ? {label} : {}), task, ...(phase ? {phase} : {})});
   }
   return out;
 }
@@ -346,8 +356,8 @@ function mapAsyncState(state: string | undefined, fallback: SubagentStatus = 'ru
       return 'pending';
     case 'running':
     case 'in_progress':
-    case 'paused':
       return 'running';
+    case 'paused': return 'paused';
     case 'delivered': return 'delivered';
     case 'complete':
     case 'completed':
@@ -379,6 +389,7 @@ function mapChildStatus(raw: RawSingleResult, fallback: SubagentStatus): Subagen
     return 'failed';
   }
   if (status === 'delivered') return 'delivered';
+  if (status === 'paused') return 'paused';
   if (status === 'completed' || status === 'done' || status === 'success' || exitCode === 0) return 'done';
   return fallback;
 }
@@ -391,7 +402,9 @@ function aggregateStatus(statuses: readonly SubagentStatus[], fallback: Subagent
   }
   if (statuses.some(s => s === 'failed')) return 'failed';
   if (statuses.some(s => s === 'stopped')) return 'stopped';
+  if (statuses.includes('paused')) return 'paused';
   if (statuses.includes('delivered')) return 'delivered';
+  if (statuses.includes('unreported')) return 'unreported';
   return 'done';
 }
 
@@ -503,11 +516,25 @@ function childActivitiesFor(toolId: string, childrenByParent: ReadonlyMap<string
   }));
 }
 
-function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): SubagentAgent {
+function nodeDuration(node?: AsyncStatusNode): number | undefined {
+  return node?.endedAt !== undefined && node.startedAt !== undefined ? Math.max(0, node.endedAt - node.startedAt) : undefined;
+}
+
+function isActive(status: SubagentStatus): boolean {
+  return status === 'running' || status === 'pending';
+}
+
+function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode, hasResult: boolean): SubagentAgent {
+  // A final result owns status and stdout, including empty stdout. Only a matching
+  // terminal snapshot can fill missing telemetry; stale activity is not evidence.
   const status = mapAsyncState(node.state, agent.status);
-  const live = status === 'running' || status === 'pending';
-  // The final tool result can arrive before the widget's last update.
-  if (live && agent.status !== 'running' && agent.status !== 'pending' && agent.output) return agent;
+  if (hasResult && !isActive(agent.status)) {
+    if (mapAsyncState(node.state, 'unreported') !== agent.status) return agent;
+    return {...agent, startedAt: agent.startedAt ?? node.startedAt,
+      durationMs: agent.durationMs ?? nodeDuration(node),
+      turns: agent.turns ?? node.activity?.turnCount, model: agent.model || oneLine(asString(node.model)) || undefined};
+  }
+  const live = isActive(status);
   const activities = [...agent.activities];
   if (node.activity?.currentTool) {
     const label = oneLine(node.activity.currentTool);
@@ -515,9 +542,7 @@ function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): Subagen
       activities.push({kind: 'tool', label, status: status === 'running' ? 'running' : 'done'});
     }
   }
-  const durationMs = node.endedAt && node.startedAt
-    ? Math.max(0, node.endedAt - node.startedAt)
-    : agent.durationMs;
+  const durationMs = nodeDuration(node) ?? agent.durationMs;
   // A completed widget carries only a short preview of the tool result.
   const output = node.progressText && (live || !agent.output) ? cleanText(node.progressText).trim() : agent.output;
   return {
@@ -525,7 +550,7 @@ function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): Subagen
     name: agent.name || cleanDisplayName(asString(node.agent), node.label) || node.id,
     status,
     startedAt: node.startedAt ?? agent.startedAt,
-    durationMs: status === 'running' || status === 'pending' ? undefined : durationMs,
+    durationMs: live ? undefined : durationMs,
     model: oneLine(asString(node.model)) || agent.model,
     turns: node.activity?.turnCount ?? agent.turns,
     activities,
@@ -533,16 +558,28 @@ function applyAsyncOverlay(agent: SubagentAgent, node: AsyncStatusNode): Subagen
   };
 }
 
+type AsyncNodesById = ReadonlyMap<string, AsyncStatusNode | undefined>;
+
+function workerNode(id: string, root: AsyncStatusNode | undefined, byId: AsyncNodesById): AsyncStatusNode | undefined {
+  if (root?.id === id) return root;
+  const local = root?.children?.find(child => child.id === id && child.kind !== 'host-step');
+  // Positional keys are never global identities, even when only one other root currently has the step.
+  const node = local ?? (/^step:\d+$/.test(id) ? undefined : byId.get(id));
+  return node?.kind === 'host-step' ? undefined : node;
+}
+
 function buildAgentFromTool(
   tool: ToolItem,
   childrenByParent: ReadonlyMap<string, ToolItem[]>,
-  asyncById: ReadonlyMap<string, AsyncStatusNode>,
+  asyncById: AsyncNodesById,
   index: number,
 ): SubagentAgent {
-  const parsed = parseDetails(tool.details);
+  const parsed = parseDetails(tool.details, Boolean(tool.asyncResult));
   const childActivities = childActivitiesFor(tool.id, childrenByParent);
-  const liveChild = asyncById.get(tool.id)?.children?.[0];
+  const root = asyncById.get(parsed?.asyncId || tool.id);
+  const liveChild = root?.children?.find(node => node.kind === 'step') ?? root?.children?.find(node => node.kind !== 'host-step');
   const asyncRunId = parsed?.asyncId || parsed?.runId || liveChild?.id;
+  const isAsyncLaunch = Boolean(parsed?.asyncId && parsed.results.length === 0);
 
   let agent: SubagentAgent;
   if (parsed && parsed.results.length === 1) {
@@ -563,11 +600,10 @@ function buildAgentFromTool(
       asString(args?.agent) || asString(args?.role) || asString(args?.name) || asString(args?.subagent_type) || asString(args?.target) || tool.name,
     );
     const label = oneLine(asString(args?.label));
-    const name = liveChild?.agent || cleanDisplayName(rawAgent, label) || `agent-${index + 1}`;
+    const name = label || liveChild?.agent || cleanDisplayName(rawAgent, label) || `agent-${index + 1}`;
     const task = cleanText(
       asString(args?.task) || asString(args?.prompt) || asString(args?.description) || toolArguments(tool.args).summary,
     ).trim();
-    const isAsyncLaunch = Boolean(parsed?.asyncId && parsed.results.length === 0);
     const asyncDone = tool.asyncResult;
     let status = mapToolStatus(tool.status);
     let durationMs = tool.duration;
@@ -575,12 +611,13 @@ function buildAgentFromTool(
     if (isAsyncLaunch) {
       if (asyncDone) {
         status = mapAsyncState(asyncDone.status, 'done');
-        durationMs = asyncDone.durationMs ?? durationMs;
-        if (asyncDone.output) output = cleanText(asyncDone.output).trim();
-      } else if (status === 'done') {
-        // The launch tool returned immediately while the background child is still running.
-        status = 'running';
+        durationMs = asyncDone.durationMs;
+        output = cleanText(asyncDone.output ?? '').trim();
+      } else if (status !== 'failed' && status !== 'stopped') {
+        // The successful launch receipt is not a worker result.
+        if (status === 'done') status = 'running';
         durationMs = undefined;
+        output = '';
       }
     }
     agent = {
@@ -599,147 +636,167 @@ function buildAgentFromTool(
     };
   }
 
+  if (isAsyncLaunch && root) {
+    const hasResult = Boolean(tool.asyncResult) || agent.status === 'failed' || agent.status === 'stopped';
+    // Pi's root owns the run state, but its first step owns the worker's progress and metrics.
+    // Step IDs such as "step:0" are only unique inside this root.
+    if (liveChild) agent = applyAsyncOverlay(agent, liveChild, hasResult);
+    if (hasResult || !liveChild) return applyAsyncOverlay(agent, root, hasResult);
+    const status = mapAsyncState(root.state, agent.status);
+    return {...agent, status,
+      durationMs: isActive(status) ? undefined : agent.durationMs ?? nodeDuration(root),
+      turns: agent.turns ?? root.activity?.turnCount};
+  }
   if (agent.runId) {
-    const liveNode = asyncById.get(agent.runId);
-    if (liveNode) agent = applyAsyncOverlay(agent, liveNode);
+    const node = workerNode(agent.runId, root, asyncById);
+    if (node) agent = applyAsyncOverlay(agent, node, true);
   }
   return agent;
+}
+
+type WorkflowLane = {spec?: RawTaskArg; node?: AsyncStatusNode; report?: AsyncChildResult};
+
+function workflowLanes(
+  mode: 'parallel' | 'chain', specs: readonly RawTaskArg[], nodes: readonly AsyncStatusNode[],
+  reports: readonly AsyncChildResult[],
+): WorkflowLane[] {
+  const lanes: WorkflowLane[] = specs.map(spec => ({spec}));
+  const slotKey = (slot: WorkflowLane, i: number, key?: string) => Boolean(key && (
+    slot.spec?.key ? slot.spec.key === key : key === 'step:' + i || key === (mode === 'chain' ? 'step-' : 'task-') + (i + 1)
+  ));
+  for (const [i, node] of nodes.entries()) {
+    // A projected ID can be a workflow key or a child run ID. A correlated report
+    // disambiguates it; a known conflicting key must not match by agent name.
+    const reportedKey = reports.find(r => r.workflowKey && (r.runId === node.id || r.workflowKey === node.id))?.workflowKey;
+    const named = lanes.filter(lane => !lane.node && lane.spec?.agent === node.agent
+      && (!reportedKey || !lane.spec?.key || lane.spec.key === reportedKey));
+    const positional = lanes[i];
+    const slot = lanes.find((lane, idx) => !lane.node && slotKey(lane, idx, reportedKey || node.id))
+      ?? (named.length === 1 ? named[0] : undefined)
+      ?? (positional && !positional.node && !positional.spec?.key && (!node.agent || positional.spec?.agent === node.agent) ? positional : undefined);
+    if (slot) slot.node = node;
+    else lanes.push({node});
+  }
+  const unresolved: AsyncChildResult[] = [];
+  for (const report of reports) {
+    // Step IDs and workflow keys are local to this root. A receipt may list only
+    // some workers or list them out of order; preserve the declared lane order.
+    const keyFits = (lane: WorkflowLane) => !lane.spec?.key || !report.workflowKey || lane.spec.key === report.workflowKey;
+    const byKey = lanes.find((lane, i) => !lane.report && keyFits(lane) && (lane.node?.id === report.runId ||
+      (report.workflowKey && (lane.node?.id === report.workflowKey || slotKey(lane, i, report.workflowKey)))));
+    const byAgent = report.agent ? lanes.filter(lane => (lane.spec?.agent || lane.node?.agent) === report.agent
+      && keyFits(lane)) : [];
+    const lane = byKey ?? (byAgent.length === 1 && !byAgent[0]!.report ? byAgent[0] : undefined);
+    if (lane) lane.report = report;
+    else unresolved.push(report);
+  }
+  for (const report of unresolved) {
+    // A bare run ID is evidence of a verdict, not evidence of which named task it belongs to.
+    if (!report.agent) {
+      lanes.push({report});
+      continue;
+    }
+    // Legacy receipts can name two identical agents without matching keys. Keep the
+    // reported verdicts, but do not guess which original prompt or preview belonged to one.
+    const candidates = lanes.filter(lane => !lane.report && !lane.spec?.key &&
+      (!report.workflowKey || !lane.node || /^step:\d+$/.test(lane.node.id)) &&
+      (lane.spec?.agent || lane.node?.agent || report.agent) === report.agent);
+    if (!candidates.length) lanes.push({report});
+    else {
+      for (const lane of candidates) {
+        lane.node = undefined;
+        if (lane.spec) lane.spec = {agent: lane.spec.agent, task: ''};
+      }
+      candidates[0]!.report = report;
+    }
+  }
+  return lanes;
 }
 
 function buildRunFromSingleMultiTool(
   tool: ToolItem,
   anchor: number,
   childrenByParent: ReadonlyMap<string, ToolItem[]>,
-  asyncById: ReadonlyMap<string, AsyncStatusNode>,
+  asyncById: AsyncNodesById,
   includePlainSingle = false,
 ): SubagentRun | undefined {
-  const parsed = parseDetails(tool.details);
+  const parsed = parseDetails(tool.details, Boolean(tool.asyncResult));
   const {tasks: argTasks, chain: argChain, workflow} = extractArgTaskLists(tool.args);
 
   const mode: 'single' | 'parallel' | 'chain' = parsed?.mode
     ?? (argChain.length > 0 || workflow === 'chain' ? 'chain' : argTasks.length > 0 || workflow ? 'parallel' : 'single');
 
-  if (mode === 'chain') {
+  const aliases = parsed?.asyncId && parsed.asyncId !== tool.id ? ['subagents:' + parsed.asyncId] : undefined;
+  if (mode !== 'single') {
+    const specs = mode === 'chain' ? argChain : argTasks;
     const rawResults = parsed?.results ?? [];
-    const total = Math.max(rawResults.length, argChain.length);
-    if (total === 0) return undefined;
-    const phases: SubagentPhase[] = [];
+    const launch = Boolean(parsed?.asyncId && !rawResults.length);
+    const root = asyncById.get(parsed?.asyncId || tool.id);
+    const notice = launch ? tool.asyncResult : undefined;
+    const toolStatus = mapToolStatus(tool.status);
+    const launchFailed = toolStatus === 'failed' || toolStatus === 'stopped';
+    const rootStatus = notice ? mapAsyncState(notice.status, 'done') : !launch ? undefined : launchFailed ? toolStatus
+      : mapAsyncState(root?.state, toolStatus === 'done' ? 'running' : toolStatus);
+    const children = root?.children?.filter(node => node.kind !== 'host-step') ?? [];
+    const lanes: WorkflowLane[] = launch ? workflowLanes(mode, specs, children, notice?.childRuns ?? [])
+      : Array.from({length: Math.max(rawResults.length, specs.length)}, (_, i) => ({spec: specs[i], node: children[i]}));
+    if (!lanes.length && !launch) return undefined;
     const agents: SubagentAgent[] = [];
-    for (let i = 0; i < total; i++) {
+    const buckets = new Map<string, SubagentAgent[]>();
+    for (const [i, {spec, node, report}] of lanes.entries()) {
       const raw = rawResults[i];
-      const spec = argChain[i];
-      let agent: SubagentAgent = raw
-        ? buildAgentFromResult(tool, raw, i, spec?.agent, spec?.label, spec?.task)
-        : {
-          id: `${tool.id}:${i}`,
-          toolId: tool.id,
-          name: cleanDisplayName(spec?.agent || '', spec?.label) || `step-${i + 1}`,
+      let agent: SubagentAgent;
+      if (raw) {
+        agent = buildAgentFromResult(tool, raw, i, spec?.agent, spec?.label, spec?.task);
+        const widget = agent.runId ? workerNode(agent.runId, root, asyncById) : undefined;
+        if (widget) agent = applyAsyncOverlay(agent, widget, true);
+      } else {
+        const defaultStatus = mode === 'chain' ? (i === 0 && tool.status === 'running' ? 'running' : 'pending') : mapToolStatus(tool.status);
+        const rootEnded = rootStatus !== undefined && !isActive(rootStatus);
+        const observed = node && mapAsyncState(node.state);
+        // Only per-child evidence may settle a worker. A failed workflow is not N failed workers.
+        const status = report ? mapAsyncState(report.status, 'unreported')
+          : launch ? (rootEnded && (!observed || isActive(observed)) ? 'unreported' : observed ?? 'pending') : defaultStatus;
+        agent = {
+          id: `${tool.id}:${i}`, toolId: tool.id, runId: report?.runId === 'unavailable' ? report.workflowKey : report?.runId || node?.id,
+          name: cleanDisplayName(spec?.agent || report?.agent || asString(node?.agent), spec?.label || node?.label)
+            || (!spec && !node && report ? tr('未归属回执', 'Unassigned receipt') : `${mode === 'chain' ? 'step' : 'agent'}-${i + 1}`),
           task: cleanText(spec?.task || '').trim(),
-          status: i === 0 && tool.status === 'running' ? 'running' : 'pending',
-          startedAt: i === 0 && tool.status === 'running' ? tool.startedAt : undefined,
-          activities: [],
-          output: '',
-          step: i + 1,
+          status, startedAt: status === 'running' ? tool.startedAt : undefined, activities: [], output: '',
+          ...(mode === 'chain' ? {step: i + 1} : {}),
         };
-      if (agent.runId) {
-        const liveNode = asyncById.get(agent.runId);
-        if (liveNode) agent = applyAsyncOverlay(agent, liveNode);
+        // A matching final widget preview is child-specific; the workflow notice body is not.
+        if (node && status !== 'unreported' && (!report || mapAsyncState(node.state, 'unreported') === status)) {
+          agent = applyAsyncOverlay(agent, node, false);
+        }
+        if (!launch && mode === 'parallel' && tool.status === 'done' && !agent.output && !rawResults.length) {
+          agent.output = cleanText(tool.output).trim();
+        }
       }
       agents.push(agent);
-      phases.push({
-        id: `${tool.id}:phase:${i}`,
-        index: i + 1,
-        title: spec?.phase || agent.name,
-        status: agent.status,
-        agents: [agent],
-      });
-    }
-    const status = aggregateStatus(agents.map(a => a.status), mapToolStatus(tool.status));
-    const subtitle = oneLine(agents[0]?.task || parsed?.title || '');
-    return {
-      id: 'subagents:' + tool.id,
-      title: parsed?.title || 'Subagent Chain',
-      subtitle,
-      mode: 'chain',
-      status,
-      startedAt: tool.startedAt,
-      durationMs: tool.duration,
-      phases,
-      agents,
-      toolIds: [tool.id],
-      anchor,
-    };
-  }
-
-  if (mode === 'parallel') {
-    const rawResults = parsed?.results ?? [];
-    const total = Math.max(rawResults.length, argTasks.length);
-    if (total === 0) return undefined;
-    const agents: SubagentAgent[] = [];
-    const phaseBuckets = new Map<string, SubagentAgent[]>();
-    let hasExplicitPhases = false;
-    for (let i = 0; i < total; i++) {
-      const raw = rawResults[i];
-      const spec = argTasks[i];
-      const liveChild = asyncById.get(tool.id)?.children?.[i];
-      let agent: SubagentAgent = raw
-        ? buildAgentFromResult(tool, raw, i, spec?.agent, spec?.label, spec?.task)
-        : {
-          id: `${tool.id}:${i}`,
-          toolId: tool.id,
-          runId: liveChild?.id,
-          name: liveChild?.agent || cleanDisplayName(spec?.agent || '', spec?.label) || `agent-${i + 1}`,
-          task: cleanText(spec?.task || '').trim(),
-          status: mapToolStatus(tool.status),
-          startedAt: tool.status === 'running' ? tool.startedAt : undefined,
-          activities: [],
-          output: '',
-        };
-      if (agent.runId) {
-        const liveNode = asyncById.get(agent.runId);
-        if (liveNode) agent = applyAsyncOverlay(agent, liveNode);
-      }
-      if (tool.status === 'done' && !agent.output && rawResults.length === 0) {
-        agent.output = cleanText(tool.output).trim();
-      }
-      agents.push(agent);
-      const phaseName = oneLine(asString(raw?.phase)) || spec?.phase || '';
-      if (phaseName) hasExplicitPhases = true;
-      const bucketKey = phaseName || 'Parallel';
-      const bucket = phaseBuckets.get(bucketKey) ?? [];
+      const phase = oneLine(asString(raw?.phase)) || spec?.phase || 'Parallel';
+      const bucket = buckets.get(phase) ?? [];
       bucket.push(agent);
-      phaseBuckets.set(bucketKey, bucket);
+      buckets.set(phase, bucket);
     }
-    const phases: SubagentPhase[] = hasExplicitPhases
-      ? [...phaseBuckets.entries()].map(([title, list], idx) => ({
-        id: `${tool.id}:phase:${idx}`,
-        index: idx + 1,
-        title,
-        status: aggregateStatus(list.map(a => a.status), mapToolStatus(tool.status)),
-        agents: list,
-      }))
-      : [{
-        id: `${tool.id}:phase:0`,
-        index: 1,
-        title: parsed?.title || 'Parallel',
-        status: aggregateStatus(agents.map(a => a.status), mapToolStatus(tool.status)),
-        agents,
-      }];
-    const status = aggregateStatus(agents.map(a => a.status), mapToolStatus(tool.status));
-    const names = agents.map(a => a.name).slice(0, 4).join(', ');
-    const subtitle = agents.length > 4 ? `${names} +${agents.length - 4}` : names;
+    const status = rootStatus ?? aggregateStatus(agents.map(a => a.status), mapToolStatus(tool.status));
+    const phases = mode === 'chain'
+      ? agents.map((agent, i) => ({id: `${tool.id}:phase:${i}`, index: i + 1, title: lanes[i]?.spec?.phase || agent.name, status: agent.status, agents: [agent]}))
+      : [...buckets.entries()].map(([title, list], i) => ({
+        id: `${tool.id}:phase:${i}`, index: i + 1, title: title === 'Parallel' ? parsed?.title || title : title,
+        status: buckets.size === 1 ? status : aggregateStatus(list.map(a => a.status)), agents: list,
+      }));
+    const names = agents.slice(0, 4).map(a => a.name).join(', ');
+    const output = notice?.output ?? (launch && launchFailed ? tool.output : '');
     return {
-      id: 'subagents:' + tool.id,
-      title: parsed?.title && parsed.title.toLowerCase() !== 'parallel' ? parsed.title : 'Subagents',
-      subtitle,
-      mode: 'parallel',
-      status,
-      startedAt: tool.startedAt,
-      durationMs: tool.duration,
-      phases,
-      agents,
-      toolIds: [tool.id],
-      anchor,
+      id: 'subagents:' + tool.id, aliases,
+      title: mode === 'chain' ? parsed?.title || 'Subagent Chain'
+        : parsed?.title && parsed.title.toLowerCase() !== 'parallel' ? parsed.title : 'Subagents',
+      subtitle: mode === 'chain' ? oneLine(agents[0]?.task || parsed?.title || '') : agents.length > 4 ? `${names} +${agents.length - 4}` : names,
+      mode, status, startedAt: launch ? root?.startedAt ?? tool.startedAt : tool.startedAt,
+      durationMs: launch ? notice?.durationMs ?? (!isActive(status) && root && mapAsyncState(root.state) === status ? nodeDuration(root) : undefined) : tool.duration,
+      ...(output ? {output: cleanText(output).trim()} : {}),
+      phases, agents, toolIds: [tool.id], anchor,
     };
   }
 
@@ -748,6 +805,7 @@ function buildRunFromSingleMultiTool(
     const agent = buildAgentFromTool(tool, childrenByParent, asyncById, 0);
     return {
       id: 'subagents:' + tool.id,
+      aliases,
       title: parsed?.title || agent.name,
       subtitle: oneLine(agent.task),
       mode: 'single',
@@ -770,16 +828,18 @@ function buildRunFromSingleMultiTool(
   return undefined;
 }
 
-function collectAsyncNodes(snapshot: AsyncStatusSnapshot | undefined): Map<string, AsyncStatusNode> {
-  const map = new Map<string, AsyncStatusNode>();
+function collectAsyncNodes(snapshot: AsyncStatusSnapshot | undefined): AsyncNodesById {
+  const map = new Map<string, AsyncStatusNode | undefined>();
   if (!snapshot?.runs?.length) return map;
   const walk = (node: AsyncStatusNode) => {
-    if (node.id) map.set(node.id, node);
+    if (node.id) map.set(node.id, map.has(node.id) ? undefined : node);
     if (Array.isArray(node.children)) {
       for (const child of node.children) walk(child);
     }
   };
   for (const root of snapshot.runs) walk(root);
+  // Some projections repeat a run ID on its own step. Root lookups must still return the root.
+  for (const root of snapshot.runs) if (root.id) map.set(root.id, root);
   return map;
 }
 
@@ -787,10 +847,12 @@ function buildRunFromOrphanAsyncNodes(nodes: readonly AsyncStatusNode[], anchor:
   if (!nodes.length) return undefined;
   const agents: SubagentAgent[] = [];
   const phases: SubagentPhase[] = [];
+  const rootStatuses: SubagentStatus[] = [];
 
   for (const [idx, root] of nodes.entries()) {
-    if (Array.isArray(root.children) && root.children.length > 0) {
-      const phaseAgents: SubagentAgent[] = root.children.map((child, cIdx) => {
+    if (root.children?.length || root.kind === 'workflow') {
+      const workers = root.children?.filter(child => child.kind !== 'host-step') ?? [];
+      const phaseAgents: SubagentAgent[] = workers.map((child, cIdx) => {
         const status = mapAsyncState(child.state, 'running');
         const activities: SubagentActivity[] = child.activity?.currentTool
           ? [{kind: 'tool', label: oneLine(child.activity.currentTool), status: status === 'running' ? 'running' : 'done'}]
@@ -812,15 +874,18 @@ function buildRunFromOrphanAsyncNodes(nodes: readonly AsyncStatusNode[], anchor:
         };
       });
       agents.push(...phaseAgents);
+      const status = mapAsyncState(root.state, aggregateStatus(phaseAgents.map(a => a.status)));
+      rootStatuses.push(status);
       phases.push({
         id: `async-phase:${root.id}`,
         index: idx + 1,
         title: oneLine(asString(root.label)) || `Run ${idx + 1}`,
-        status: mapAsyncState(root.state, aggregateStatus(phaseAgents.map(a => a.status))),
+        status,
         agents: phaseAgents,
       });
     } else {
       const status = mapAsyncState(root.state, 'running');
+      rootStatuses.push(status);
       const activities: SubagentActivity[] = root.activity?.currentTool
         ? [{kind: 'tool', label: oneLine(root.activity.currentTool), status: status === 'running' ? 'running' : 'done'}]
         : [];
@@ -842,8 +907,7 @@ function buildRunFromOrphanAsyncNodes(nodes: readonly AsyncStatusNode[], anchor:
     }
   }
 
-  if (!agents.length) return undefined;
-  const status = aggregateStatus(agents.map(a => a.status));
+  const status = aggregateStatus(rootStatuses);
   const startedAt = agents.reduce<number | undefined>((min, a) =>
     a.startedAt === undefined ? min : (min === undefined ? a.startedAt : Math.min(min, a.startedAt)), undefined);
   const finalPhases: SubagentPhase[] = phases.length > 0
@@ -920,12 +984,16 @@ export function indexSubagents(
   }
 
   const asyncById = collectAsyncNodes(asyncSnapshot);
-  const matchedAsyncIds = new Set<string>();
+  const matchedNodes = new Set<AsyncStatusNode>();
   const childrenByParent = new Map<string, ToolItem[]>();
   const toolIdsPresent = new Set<string>();
+  const asyncRoots = new Map<string, string>();
   for (let i = 0; i <= lastToolIdx; i++) {
     const item = items[i]!;
-    if (item.kind === 'tool') toolIdsPresent.add(item.id);
+    if (item.kind !== 'tool') continue;
+    toolIdsPresent.add(item.id);
+    const rootId = asyncRootId(item.details, Boolean(item.asyncResult));
+    if (rootId) asyncRoots.set(item.id, rootId);
   }
   const nestedToolIds = new Set<string>();
   for (let i = 0; i <= lastToolIdx; i++) {
@@ -954,10 +1022,14 @@ export function indexSubagents(
     if (run.toolIds[0]) byFirstToolId.set(run.toolIds[0], run);
     for (const id of run.toolIds) {
       consumedToolIds.add(id);
-      if (grouping === 'delegation' || !asyncById.get(id)?.children?.length) matchedAsyncIds.add(id);
+      const explicit = asyncRoots.get(id);
+      const root = asyncById.get(explicit || id);
+      if (root && (explicit || grouping === 'delegation' || !root.children?.length)) matchedNodes.add(root);
     }
     for (const agent of run.agents) {
-      if (agent.runId) matchedAsyncIds.add(agent.runId);
+      if (!agent.runId || asyncRoots.has(agent.toolId)) continue;
+      const node = workerNode(agent.runId, asyncById.get(agent.toolId), asyncById);
+      if (node) matchedNodes.add(node);
     }
   };
 
@@ -1043,10 +1115,11 @@ export function indexSubagents(
   // Surface any live async widget runs not already paired with a ToolItem.
   let hasOrphan = false;
   if (hasAsyncRuns) {
-    const orphans = asyncSnapshot!.runs.filter(node =>
-      !matchedAsyncIds.has(node.id)
-      && !(node.children?.length && node.children.every(child => matchedAsyncIds.has(child.id))),
-    );
+    const orphans = asyncSnapshot!.runs.filter(node => {
+      if (matchedNodes.has(node)) return false;
+      const children = node.children?.filter(child => child.kind !== 'host-step');
+      return !children?.length || !children.every(child => matchedNodes.has(child));
+    });
     const groups = grouping === 'delegation' ? orphans.map(root => [root]) : [orphans];
     for (const group of groups) {
       const orphanRun = buildRunFromOrphanAsyncNodes(group, Math.max(0, items.length - 1));
@@ -1075,6 +1148,10 @@ export function indexSubagents(
   return result;
 }
 
+export function findSubagentRun(runs: readonly SubagentRun[], id: string): SubagentRun | undefined {
+  return runs.find(run => run.id === id) ?? runs.find(run => run.aliases?.includes(id));
+}
+
 export function isMultiAgentRun(run: SubagentRun): boolean {
   return run.agents.length >= 2 || run.phases.length >= 2;
 }
@@ -1084,7 +1161,7 @@ export function isOrchestratedPanelRun(run: SubagentRun): boolean {
 }
 
 export function runCounts(run: SubagentRun): Record<SubagentStatus | 'total', number> {
-  const counts = {total: run.agents.length, done: 0, delivered: 0, running: 0, pending: 0, failed: 0, stopped: 0};
+  const counts = {total: run.agents.length, done: 0, delivered: 0, running: 0, pending: 0, failed: 0, stopped: 0, paused: 0, unreported: 0};
   for (const agent of run.agents) {
     counts[agent.status]++;
   }
@@ -1092,9 +1169,20 @@ export function runCounts(run: SubagentRun): Record<SubagentStatus | 'total', nu
 }
 
 export function formatRunSummary(run: SubagentRun): string {
-  const {total, done, delivered, running, pending, failed, stopped} = runCounts(run);
+  const {total, done, delivered, running, pending, failed, stopped, unreported} = runCounts(run);
   const finished = done + failed + stopped;
   const label = run.mode === 'chain' ? tr('子代理流水线', 'Agent pipeline') : total > 1 ? tr('并行子代理', 'Parallel agents') : tr(`子代理 ${run.agents[0]?.name ?? ''}`, `Agent ${run.agents[0]?.name ?? ''}`).trim();
+  if (run.status === 'paused') return tr(`${label} · 已暂停`, `${label} · Paused`);
+  if (run.status === 'unreported') return tr(`${label} · 未报告`, `${label} · Unreported`);
+  if (isActive(run.status) && !running && !pending) {
+    return [label, run.status === 'pending' ? tr('等待中', 'Waiting') : tr('运行中', 'Running'),
+      failed ? tr(`${failed} 失败`, `${failed} failed`) : '', unreported ? tr(`${unreported} 未报告`, `${unreported} unreported`) : ''].filter(Boolean).join(' · ');
+  }
+  if (unreported || (run.status === 'failed' && !failed) || (run.status === 'stopped' && !stopped)) {
+    const summary = run.status === 'failed' ? tr('失败', 'Failed') : run.status === 'stopped' ? tr('已停止', 'Stopped')
+      : run.status === 'done' ? tr('完成', 'Done') : tr('处理中', 'In progress');
+    return [label, summary, unreported ? tr(`${unreported} 未报告`, `${unreported} unreported`) : ''].filter(Boolean).join(' · ');
+  }
   if (delivered === total && total > 0) return tr(`${label} · 已投递`, `${label} · Delivered`);
   if (running > 0 || pending > 0 || delivered > 0) {
     const parts = [tr(`${finished}/${total} 完成`, `${finished}/${total} done`)];
@@ -1137,7 +1225,8 @@ export function formatAgentModalLines(agent: SubagentAgent): SubagentModalLine[]
     : agent.status === 'running' ? tr('● 运行中', '● Running')
     : agent.status === 'pending' ? tr('○ 等待中', '○ Waiting')
     : agent.status === 'failed' ? tr('✗ 失败', '✗ Failed')
-    : tr('■ 已停止', '■ Stopped');
+    : agent.status === 'paused' ? tr('Ⅱ 已暂停', 'Ⅱ Paused')
+    : agent.status === 'unreported' ? tr('○ 未报告', '○ Unreported') : tr('■ 已停止', '■ Stopped');
   const statusTone = agent.status === 'done' ? 'success'
     : agent.status === 'failed' ? 'error'
     : agent.status === 'running' ? 'warning'

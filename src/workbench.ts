@@ -75,6 +75,8 @@ const statusLabels = {
   failed: tr('失败', 'Failed'),
   stopped: tr('停止', 'Stopped'),
   incomplete: tr('未完成', 'Incomplete'),
+  unreported: tr('未报告', 'Unreported'),
+  paused: tr('已暂停', 'Paused'),
   delivered: tr('已投递', 'Delivered'),
 };
 function elapsed(ms?: number) {
@@ -140,7 +142,9 @@ export function rowIdentity(row?: Choice) {
 export function resolveRowIndex(rows: readonly Choice[], fallback: number, id: string) {
   if (rowIdentity(rows[fallback]) === id) return fallback;
   const index = rows.findIndex((row) => rowIdentity(row) === id);
-  return index < 0 ? fallback : index;
+  if (index >= 0) return index;
+  const aliasIndex = rows.findIndex((row) => row.collabRunAliases?.includes(id));
+  return aliasIndex < 0 ? fallback : aliasIndex;
 }
 
 function taskTitle(run: SubagentRun) {
@@ -151,7 +155,7 @@ function taskTitle(run: SubagentRun) {
 function progressLabel(run: SubagentRun) {
   const counts = runCounts(run);
   const settled = counts.done + counts.failed + counts.stopped;
-  if (counts.running || counts.pending)
+  if ((run.status === 'running' || run.status === 'pending') && (counts.running || counts.pending))
     return [
       `${settled}/${counts.total}`,
       counts.failed && statusLabels.failed,
@@ -186,6 +190,7 @@ export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
     const progress = progressLabel(run);
     const row: Choice = {
       collabRunId: run.id,
+      collabRunAliases: run.aliases,
       group: live ? tr('进行中', 'Active') : tr('历史任务', 'History'),
       label,
       detail: progress,
@@ -199,6 +204,7 @@ export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
       preview: [
         label,
         '',
+        ...(run.output ? [redactError(oneLine(run.output)).slice(0, 600), ''] : []),
         ...run.agents.flatMap((a) => [a.name + ' · ' + statusLabels[a.status], latestActivity(a), '']),
       ],
     };
@@ -212,7 +218,22 @@ export function collaborationDetail(run: SubagentRun): string {
 }
 
 export function agentRows(run: SubagentRun): Choice[] {
-  return run.agents.map((agent: SubagentAgent) => {
+  const rows = run.output
+    ? [
+        ...run.agents,
+        {
+          id: run.id + ':result',
+          toolId: run.toolIds[0] ?? run.id,
+          name: tr('工作流结果', 'Workflow result'),
+          task: '',
+          status: run.status,
+          durationMs: run.durationMs,
+          activities: [],
+          output: run.output,
+        },
+      ]
+    : run.agents;
+  return rows.map((agent: SubagentAgent) => {
     const state = statusLabels[agent.status] + elapsed(agent.durationMs);
     const task = redactError(oneLine(agent.task));
     const output = redactError(oneLine(agent.error || agent.output)).slice(-600);

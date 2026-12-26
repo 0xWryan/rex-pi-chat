@@ -521,21 +521,23 @@ function toolRows(
   return rows;
 }
 
-function subagentAgentStatus(agent: SubagentAgent, spinner: string): NonNullable<ChatRow['status']> {
-  switch (agent.status) {
+function subagentStatusBadge(status: SubagentAgent['status'], durationMs: number | undefined, spinner: string): NonNullable<ChatRow['status']> {
+  switch (status) {
     case 'failed': return {text: tr('✗ 失败', '✗ Failed'), tone: color.error};
     case 'running': return {text: spinner + tr(' 运行中', ' Running'), tone: color.codeKeyword};
     case 'pending': return {text: tr('○ 等待', '○ Waiting'), tone: color.faint};
+    case 'paused': return {text: tr('Ⅱ 已暂停', 'Ⅱ Paused'), tone: color.warning};
+    case 'unreported': return {text: tr('○ 未报告', '○ Unreported'), tone: color.faint};
     case 'stopped': return {text: tr('已停止', 'Stopped'), tone: color.warning};
     case 'delivered': return {text: tr('↗ 已投递', '↗ Delivered'), tone: color.secondary};
     case 'done': return {
-      text: agent.durationMs && agent.durationMs >= 100 ? '✓ ' + formatDuration(agent.durationMs) : tr('✓ 完成', '✓ Done'),
+      text: durationMs && durationMs >= 100 ? '✓ ' + formatDuration(durationMs) : tr('✓ 完成', '✓ Done'),
       tone: color.success,
     };
   }
 }
 
-function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
+export function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner: string, anchor: number): ChatRow[] {
   const running = run.status === 'running' || run.status === 'pending';
   const spinKey = running ? spinner : '';
   const cached = subagentRunCache.get(run);
@@ -543,20 +545,11 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
     return cached.rows;
   }
   const counts = runCounts(run);
-  const failed = counts.failed > 0;
+  const failed = run.status === 'failed' || counts.failed > 0;
   const headerTone = failed ? color.error : running ? color.secondary : color.muted;
-  const status: NonNullable<ChatRow['status']> = running
-    ? {text: spinner + tr(' 运行中', ' Running'), tone: color.codeKeyword}
-    : failed
-      ? {text: tr(`✗ ${counts.failed} 失败`, `✗ ${counts.failed} failed`), tone: color.error}
-      : run.status === 'stopped'
-        ? {text: tr('已停止', 'Stopped'), tone: color.warning}
-        : run.status === 'delivered'
-          ? {text: tr('↗ 已投递', '↗ Delivered'), tone: color.secondary}
-          : {
-            text: run.durationMs && run.durationMs >= 100 ? '✓ ' + formatDuration(run.durationMs) : tr('✓ 完成', '✓ Done'),
-            tone: color.success,
-          };
+  const status = !running && counts.failed > 0
+    ? {text: tr(`✗ ${counts.failed} 失败`, `✗ ${counts.failed} failed`), tone: color.error}
+    : subagentStatusBadge(run.status, run.durationMs, spinner);
 
   const rows: ChatRow[] = [{
     text: redactError(formatRunSummary(run)),
@@ -566,7 +559,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
     status,
     running,
     spinMarker: running,
-    spinStatus: running,
+    spinStatus: run.status === 'running',
     tool: run.id,
     subagentRunId: run.id,
     children: run.agents.map(a => a.id),
@@ -604,7 +597,7 @@ function subagentRunRows(run: SubagentRun, width: number, open: boolean, spinner
           surface: color.tool,
           marker: '│',
           markerTone: agent.status === 'failed' ? color.error : agent.status === 'running' ? color.codeKeyword : color.border,
-          status: subagentAgentStatus(agent, spinner),
+          status: subagentStatusBadge(agent.status, agent.durationMs, spinner),
           running: agent.status === 'running',
           spinStatus: agent.status === 'running',
           tool: 'subagent-item:' + agent.id,

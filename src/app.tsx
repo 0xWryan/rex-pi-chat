@@ -55,7 +55,7 @@ import {findModelMatch, modelKey, readUiSettings, recordRecentModel, writeUiSett
 import {changeStats, turnPreviews} from './turn-changes.js';
 import {SubagentPanel, subagentPanelLayout, type SubagentPanelColumn} from './subagent-panel.js';
 import {
-  aggregateSubagentUsage, formatAgentModalLines, indexSubagents, isOrchestratedPanelRun, readSubagentTrace, runCounts,
+  aggregateSubagentUsage, findSubagentRun, formatAgentModalLines, indexSubagents, isOrchestratedPanelRun, readSubagentTrace, runCounts,
   type SubagentAgent,
 } from './subagents.js';
 import {
@@ -741,7 +741,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   const collabRuns = useMemo(() => collabOpen
     ? indexSubagents(items, state.asyncSubagents, lastToolIndex, 'delegation').runs : [],
     [collabOpen, items, state.asyncSubagents, lastToolIndex]);
-  const collabRun = menu?.collabRunId ? collabRuns.find(run => run.id === menu.collabRunId) : undefined;
+  const collabRun = menu?.collabRunId ? findSubagentRun(collabRuns, menu.collabRunId) : undefined;
   const sessionActions = menu?.kind === 'actions' && !menu.options;
   const needsSessions = historySearch || sessionActions;
   useEffect(() => {

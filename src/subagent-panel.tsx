@@ -51,7 +51,8 @@ function statusSymbol(status: SubagentStatus): {glyph: string; tone: string} {
     case 'delivered': return {glyph: '↗', tone: color.secondary};
     case 'failed': return {glyph: '✗', tone: color.error};
     case 'running': return {glyph: SPINNER_FRAMES[0], tone: color.codeKeyword};
-    case 'pending': return {glyph: '○', tone: color.faint};
+    case 'pending': case 'unreported': return {glyph: '○', tone: color.faint};
+    case 'paused': return {glyph: 'Ⅱ', tone: color.warning};
     case 'stopped': return {glyph: '■', tone: color.warning};
   }
 }

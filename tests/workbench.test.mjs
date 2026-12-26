@@ -1,4 +1,5 @@
-import {indexSubagents, formatAgentModalLines} from '../dist/subagents.js';
+import {Transcript} from '../dist/transcript.js';
+import {findSubagentRun, indexSubagents, formatAgentModalLines, formatRunSummary} from '../dist/subagents.js';
 import {matchingSlashItems} from '../dist/command-palette.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +22,7 @@ import {readUiSettings, writeUiSettings, DEFAULT_UI_SETTINGS} from '../dist/sett
 import {parseKeys, defaultKeys} from '../dist/shortcuts.js';
 import {edit, draft, insert} from '../dist/editor.js';
 import {widthOf} from '../dist/text.js';
-import {chatRows} from '../dist/views.js';
+import {chatRows, subagentRunRows} from '../dist/views.js';
 import {commandByName} from '../dist/commands.js';
 
 test('Session filters keep archives isolated, order active and pinned, and include parent titles', () => {
@@ -143,6 +144,151 @@ test('F4 follows a widget root across arrivals, transcript pairing and completio
   assert.equal(done[1].collabRunId, first.id);
   assert.equal(resolveRowIndex(done, 0, first.id), 1);
   assert.equal(resolveRowIndex(done, 0, 'removed'), 0);
+});
+
+test('F4 keeps widget-first and tool-first plugin tasks addressable after pairing', () => {
+  const snapshot = {runs: [{id: 'async-r1', state: 'running', agent: 'worker'}]};
+  const tool = {
+    kind: 'tool',
+    id: 'bg-1',
+    name: 'subagent',
+    status: 'running',
+    args: {agent: 'worker', task: 'Check'},
+    output: '',
+  };
+  const [widgetFirst] = delegations([], snapshot);
+  const [toolFirst] = delegations([tool]);
+  const paired = {
+    ...tool,
+    status: 'done',
+    output: 'Launched async run async-r1',
+    details: {mode: 'single', asyncId: 'async-r1', runId: 'async-r1', results: []},
+  };
+  const other = singleCall('other', 'Other');
+  for (const widget of [snapshot, undefined]) {
+    const runs = delegations([other, paired], widget);
+    assert.equal(runs.length, 2);
+    const rows = collaborationRows(runs);
+    const otherIndex = rows.findIndex((row) => row.collabRunId === 'subagents:other');
+    const pairedIndex = rows.findIndex((row) => row.collabRunId === 'subagents:bg-1');
+    assert.notEqual(otherIndex, pairedIndex);
+    for (const opened of [widgetFirst, toolFirst]) {
+      assert.equal(resolveRowIndex(rows, otherIndex, opened.id), pairedIndex);
+      assert.equal(findSubagentRun(runs, opened.id)?.id, 'subagents:bg-1');
+    }
+  }
+});
+
+test('Async launch receipt never masks the completed widget output or final notification', () => {
+  const tool = {
+    kind: 'tool',
+    id: 'bg-1',
+    name: 'subagent',
+    status: 'done',
+    duration: 42,
+    args: {agent: 'worker', task: 'Check'},
+    output: 'Launched async run async-r1',
+    details: {mode: 'single', asyncId: 'async-r1', results: []},
+  };
+  const done = {runs: [{id: 'async-r1', state: 'completed', progressText: '42 assertions passed'}]};
+  const live = {runs: [{id: 'async-r1', state: 'running', progressText: 'Still checking'}]};
+  const [completed] = delegations([tool], done);
+  assert.equal(completed.status, 'done');
+  assert.equal(completed.agents[0].output, '42 assertions passed');
+  const [notified] = delegations(
+    [{...tool, asyncResult: {status: 'completed', output: 'Full final result'}}],
+    live,
+  );
+  assert.equal(notified.status, 'done');
+  assert.equal(notified.agents[0].output, 'Full final result');
+  const [empty] = delegations([{...tool, asyncResult: {status: 'completed'}}], live);
+  assert.equal(empty.status, 'done');
+  assert.equal(empty.agents[0].output, '');
+});
+
+// Run nodes emitted by pi-subagents 0.90.0's projectAsyncStatusSnapshot for synthetic jobs.
+const [singleWidget, workflowWidget] = [
+  {
+    id: 'r-single',
+    kind: 'subagent',
+    label: 'reviewer',
+    state: 'complete',
+    startedAt: 1000,
+    updatedAt: 5000,
+    endedAt: 5000,
+    children: [
+      {
+        id: 'step:0',
+        kind: 'step',
+        label: 'reviewer',
+        state: 'complete',
+        startedAt: 1000,
+        updatedAt: 5000,
+        endedAt: 5000,
+        activity: {
+          turnCount: 7,
+        },
+        progressText: '42 tests passed',
+        agent: 'reviewer',
+        model: 'fixture-model',
+      },
+    ],
+  },
+  {
+    id: 'r-batch',
+    kind: 'workflow',
+    label: 'scout, reviewer',
+    state: 'running',
+    startedAt: 1000,
+    updatedAt: 1000,
+    children: [
+      {
+        id: 'scan',
+        kind: 'step',
+        label: 'scout',
+        state: 'complete',
+        progressText: 'scan ready',
+        agent: 'scout',
+      },
+      {
+        id: 'review',
+        kind: 'step',
+        label: 'reviewer',
+        state: 'running',
+        progressText: 'checking result',
+        agent: 'reviewer',
+      },
+    ],
+  },
+];
+
+test('Confirmed failed worker with no stdout cannot regress to running from stale widget', () => {
+  const call = {
+    kind: 'tool',
+    name: 'orchestrate_agents',
+    id: 'parallel',
+    status: 'running',
+    output: '',
+    args: {
+      tasks: [
+        {agent: 'pi', task: 'Check'},
+        {agent: 'pi', task: 'Verify'},
+      ],
+    },
+    details: {
+      mode: 'parallel',
+      results: [
+        {agent: 'pi', task: 'Check', runId: 'worker-a', status: 'failed', error: 'exit 1'},
+        {agent: 'pi', task: 'Verify', runId: 'worker-b', status: 'done', output: 'OK'},
+      ],
+    },
+  };
+  const stale = {runs: [{id: 'worker-a', state: 'running', progressText: 'Old progress'}]};
+  const [run] = delegations([call], stale);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.agents[0].status, 'failed');
+  assert.equal(run.agents[0].error, 'exit 1');
+  assert.equal(run.agents[0].output, '');
 });
 
 test('Legacy single-element tasks keep context out of labels and search', () => {
@@ -283,4 +429,431 @@ test('Slash completion prioritizes exact commands ahead of longer names and desc
     matchingSlashItems(items, '/peer').map((i) => i.command),
     ['/peer', '/peers', '/help'],
   );
+});
+
+function launchInTranscript(mode, widget) {
+  const tr = new Transcript();
+  const callId = 'call-' + mode;
+  const tasks = [
+    {agent: 'scout', task: 'Scan'},
+    {agent: 'reviewer', task: 'Review'},
+  ];
+  const args =
+    mode === 'single'
+      ? {agent: 'reviewer', task: 'Inspect'}
+      : {workflow: mode, args: {[mode === 'chain' ? 'chain' : 'tasks']: tasks}};
+  tr.tool(callId, {name: 'subagent', args, status: 'running'});
+  const receipt = () =>
+    tr.message({
+      role: 'toolResult',
+      toolName: 'subagent',
+      toolCallId: callId,
+      content: [{type: 'text', text: 'Launched background job'}],
+      isError: false,
+      details: {
+        mode: mode === 'single' ? mode : 'workflow',
+        ...(mode === 'single' ? {} : {workflow: mode}),
+        asyncId: widget.id,
+        runId: widget.id,
+        results: [],
+      },
+    });
+  const notify = (status, extra = {}) =>
+    tr.message({
+      role: 'custom',
+      customType: 'subagent-notify',
+      display: true,
+      content:
+        'Background task ' +
+        status +
+        ': **' +
+        (mode === 'single' ? 'reviewer' : 'workflow') +
+        '**\n\nFinal notice',
+      details: {runs: [{runId: widget.id, status, ...extra}]},
+    });
+  return {tr, receipt, notify};
+}
+
+test('Real plugin single: nested preview survives pairing without borrowing another root’s step:0', () => {
+  const {tr, receipt} = launchInTranscript('single', singleWidget);
+  const unrelated = {
+    ...singleWidget,
+    id: 'another-run',
+    children: [{...singleWidget.children[0], progressText: 'not ours'}],
+  };
+  const snapshot = {runs: [singleWidget, unrelated]};
+  const opened = delegations([], snapshot)[0];
+  assert.equal(opened.agents[0].output, '42 tests passed');
+  receipt();
+  const runs = delegations(tr.snapshot(), snapshot);
+  assert.equal(runs.length, 2);
+  for (const id of [opened.id, 'subagents:call-single']) {
+    const run = findSubagentRun(runs, id);
+    assert.equal(run.status, 'done');
+    assert.equal(run.agents[0].output, '42 tests passed');
+  }
+});
+
+test('Real plugin single: matching terminal snapshot only fills missing notification metadata', () => {
+  const {tr, receipt, notify} = launchInTranscript('single', singleWidget);
+  receipt();
+  notify('completed');
+  const run = () => delegations(tr.snapshot(), {runs: [singleWidget]})[0];
+  assert.equal(run().agents[0].output, 'Final notice');
+  assert.equal(run().durationMs, 4000);
+  assert.equal(run().agents[0].turns, 7);
+  assert.equal(run().agents[0].model, 'fixture-model');
+  notify('completed', {durationMs: 4300});
+  assert.equal(run().durationMs, 4300);
+});
+
+for (const mode of ['parallel', 'chain']) {
+  test('Real plugin ' + mode + ': receipt pairs one F4 row and failure survives widget removal', () => {
+    const snapshot = {runs: [workflowWidget]};
+    const {tr, receipt, notify} = launchInTranscript(mode, workflowWidget);
+    const widgetFirst = delegations([], snapshot)[0].id;
+    const toolFirst = delegations(tr.snapshot())[0].id;
+    receipt();
+    const live = delegations(tr.snapshot(), snapshot);
+    assert.equal(live.length, 1);
+    for (const id of [widgetFirst, toolFirst]) assert.equal(findSubagentRun(live, id), live[0]);
+    assert.equal(live[0].status, 'running');
+    assert.deepEqual(
+      live[0].agents.map((a) => [a.status, a.output]),
+      [
+        ['done', 'scan ready'],
+        ['running', 'checking result'],
+      ],
+    );
+    notify('failed', {
+      workflowRunId: workflowWidget.id,
+      childRuns: [
+        {workflowKey: 'review', runId: 'child-b', agent: 'reviewer', status: 'failed'},
+        {workflowKey: 'scan', runId: 'child-a', agent: 'scout', status: 'completed'},
+      ],
+    });
+    for (const snap of [snapshot, undefined]) {
+      const runs = delegations(tr.snapshot(), snap);
+      assert.equal(runs.length, 1);
+      const run = findSubagentRun(runs, widgetFirst);
+      assert.equal(run.mode, mode);
+      assert.equal(run.status, 'failed');
+      assert.deepEqual(
+        run.agents.map((a) => [a.name, a.status, a.task]),
+        [
+          ['scout', 'done', 'Scan'],
+          ['reviewer', 'failed', 'Review'],
+        ],
+      );
+      assert.equal(agentRows(run).at(-1).collabAgent.output, 'Final notice');
+      assert.ok(run.agents.every((a) => !/Launched background job|Final notice/.test(a.output)));
+      assert.match(collaborationRows(runs)[0].detail, /失败/);
+      assert.match(collaborationRows(runs)[0].preview.join('\n'), /Final notice/);
+    }
+  });
+}
+
+test('A workflow-only stop reports the overall outcome, not fictional worker verdicts', () => {
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  notify('stopped');
+  const [run] = delegations(tr.snapshot());
+  assert.equal(run.status, 'stopped');
+  assert.equal(run.agents.length, 2);
+  for (const agent of run.agents) {
+    assert.equal(agent.status, 'unreported');
+    assert.equal(agent.output, '');
+  }
+  const [row] = collaborationRows([run]);
+  assert.match(row.detail, /停止/);
+  assert.match(row.preview.join('\n'), /Final notice/);
+});
+
+test('A notification overtaking the receipt stays with its workflow and keeps missing children unreported', () => {
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  notify('failed', {
+    childRuns: [{runId: 'child-b', workflowKey: 'task-2', agent: 'reviewer', status: 'failed'}],
+  });
+  tr.tool('management', {
+    name: 'subagent',
+    args: {action: 'status'},
+    status: 'done',
+    details: {mode: 'management', asyncId: workflowWidget.id, results: []},
+  });
+  receipt();
+  const [run] = delegations(tr.snapshot());
+  assert.equal(run.status, 'failed');
+  assert.deepEqual(
+    run.agents.map((a) => a.status),
+    ['unreported', 'failed'],
+  );
+  assert.equal(tr.snapshot().find((t) => t.id === 'management').asyncResult, undefined);
+  assert.equal(agentRows(run).at(-1).collabAgent.output, 'Final notice');
+});
+
+test('Indistinguishable legacy child receipts keep the worker count without guessing prompt ownership', () => {
+  const tr = new Transcript();
+  const tasks = [
+    {agent: 'worker', task: 'private-a'},
+    {agent: 'worker', task: 'private-b'},
+  ];
+  tr.tool('call', {
+    name: 'subagent',
+    status: 'done',
+    args: {tasks},
+    details: {mode: 'parallel', asyncId: 'r', results: []},
+    output: 'launch receipt',
+    asyncResult: {
+      status: 'failed',
+      childRuns: [
+        {runId: 'r17', agent: 'worker', status: 'failed'},
+        {runId: 'r13', agent: 'worker', status: 'completed'},
+      ],
+    },
+  });
+  const snapshot = {
+    runs: [
+      {
+        id: 'r',
+        state: 'running',
+        children: tasks.map((spec, i) => ({
+          id: 'step:' + i,
+          agent: spec.agent,
+          state: 'running',
+          progressText: 'stale preview',
+        })),
+      },
+    ],
+  };
+  for (const widget of [snapshot, undefined]) {
+    const [run] = delegations(tr.snapshot(), widget);
+    assert.deepEqual(
+      run.agents.map((a) => [a.runId, a.status, a.task, a.output]),
+      [
+        ['r17', 'failed', '', ''],
+        ['r13', 'done', '', ''],
+      ],
+    );
+  }
+});
+
+test('A paused workflow notice is not overwritten by a stale running snapshot', () => {
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  notify('paused');
+  for (const snapshot of [{runs: [workflowWidget]}, undefined]) {
+    const [run] = delegations(tr.snapshot(), snapshot);
+    assert.equal(run.status, 'paused');
+    assert.equal(run.output, 'Final notice');
+    assert.match(collaborationRows([run])[0].detail, /暂停/);
+  }
+  tr.message({
+    role: 'custom',
+    customType: 'subagent-notify',
+    content: 'Background task paused: **workflow**',
+    details: {runs: [{runId: workflowWidget.id, status: 'paused'}]},
+  });
+  assert.equal(delegations(tr.snapshot())[0].output, undefined);
+});
+
+test('A valid but unreported aggregate has no success badge in the chat card', () => {
+  // Current root notices usually settle the workflow even when no worker reported.
+  // The view must still render the full SubagentStatus contract without inventing success.
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  notify('stopped');
+  const [stopped] = delegations(tr.snapshot());
+  const run = {...stopped, status: 'unreported'};
+  const rows = subagentRunRows(run, 100, true, '⠋', 0);
+  assert.equal(rows[0].status.text, '○ 未报告');
+  assert.equal(rows[0].status.tone, rows.find((row) => row.subagentAgentId).status.tone);
+  assert.doesNotMatch(rows[0].text, /处理中|完成/);
+});
+
+test('Empty or settled lanes never label a still-active workflow complete', () => {
+  const {tr, receipt} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  tr.tool('call-parallel', {args: {workflow: 'parallel'}});
+  for (const [state, children, expected] of [
+    ['running', [], /运行中/],
+    ['queued', [], /等待/],
+    ['running', [workflowWidget.children[0]], /运行中/],
+  ]) {
+    const [run] = delegations(tr.snapshot(), {runs: [{...workflowWidget, state, children}]});
+    const summary = formatRunSummary(run);
+    assert.match(summary, expected);
+    assert.doesNotMatch(summary, /\d+\/\d+ 完成/);
+    assert.match(subagentRunRows(run, 100, false, '⠋', 0)[0].status.text, expected);
+  }
+});
+
+test('An anonymous failed receipt cannot borrow either differently named worker or its task', () => {
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  notify('failed', {childRuns: [{runId: 'r99', status: 'failed'}]});
+  for (const snapshot of [
+    undefined,
+    {runs: [{...workflowWidget, children: workflowWidget.children.map((n) => ({...n, state: 'running'}))}]},
+  ]) {
+    const [run] = delegations(tr.snapshot(), snapshot);
+    assert.deepEqual(
+      run.agents.slice(0, 2).map((a) => [a.name, a.task, a.status]),
+      [
+        ['scout', 'Scan', 'unreported'],
+        ['reviewer', 'Review', 'unreported'],
+      ],
+    );
+    const anonymous = run.agents.filter((a) => a.status === 'failed');
+    assert.equal(anonymous.length, 1);
+    assert.equal(anonymous[0].runId, 'r99');
+    assert.equal(anonymous[0].name, '未归属回执');
+    assert.equal(anonymous[0].task, '');
+  }
+});
+
+test('An explicit conflicting receipt key cannot override a named task by agent alone', () => {
+  const {tr, receipt, notify} = launchInTranscript('parallel', workflowWidget);
+  receipt();
+  tr.tool('call-parallel', {args: {tasks: [{key: 'review-A', agent: 'reviewer', task: 'Review A'}]}});
+  notify('failed', {
+    childRuns: [{agent: 'reviewer', workflowKey: 'different-B', runId: 'r99', status: 'failed'}],
+  });
+  const snapshots = [
+    undefined,
+    ...['different-B', 'r99'].map((id) => ({
+      runs: [{...workflowWidget, children: [{...workflowWidget.children[1], id, state: 'failed'}]}],
+    })),
+  ];
+  for (const snap of snapshots) {
+    const [run] = delegations(tr.snapshot(), snap);
+    assert.deepEqual(
+      run.agents.map((a) => [a.task, a.status]),
+      [
+        ['Review A', 'unreported'],
+        ['', 'failed'],
+      ],
+    );
+  }
+  // A node ID may instead be the worker runId: trust a corroborating receipt key.
+  notify('failed', {
+    childRuns: [{agent: 'reviewer', workflowKey: 'review-A', runId: 'r99', status: 'failed'}],
+  });
+  const [matched] = delegations(tr.snapshot(), snapshots[2]);
+  assert.deepEqual(
+    matched.agents.map((a) => [a.task, a.status]),
+    [['Review A', 'failed']],
+  );
+});
+
+test('Pre-receipt local step IDs neither borrow progress nor consume the other root', () => {
+  const tool = {
+    kind: 'tool',
+    id: singleWidget.id,
+    name: 'subagent',
+    args: {agent: 'reviewer', task: 'ours'},
+    status: 'running',
+    output: '',
+  };
+  const another = {
+    ...singleWidget,
+    id: 'unrelated',
+    children: [{...singleWidget.children[0], progressText: 'other root'}],
+  };
+  for (const roots of [
+    [singleWidget, another],
+    [another, singleWidget],
+  ]) {
+    const snapshot = {runs: roots};
+    for (const grouping of ['panel', 'delegation']) {
+      const {runs} = indexSubagents([tool], snapshot, undefined, grouping);
+      assert.equal(runs.find((r) => r.toolIds.includes(tool.id)).agents[0].output, '42 tests passed');
+      const orphans = runs.filter((r) => !r.toolIds.length);
+      assert.equal(orphans.length, 1);
+      assert.deepEqual(
+        orphans[0].agents.map((a) => a.output),
+        ['other root'],
+      );
+    }
+  }
+});
+
+test('Early and late notifications agree on nonempty runId even with an empty or distinct asyncId', () => {
+  for (const asyncId of ['', 'async-alias']) {
+    for (const early of [true, false]) {
+      const tr = new Transcript();
+      const payload = {
+        name: 'subagent',
+        status: 'done',
+        output: 'launch',
+        details: {mode: 'single', asyncId, runId: 'other-id', results: []},
+      };
+      const notify = () =>
+        tr.message({
+          role: 'custom',
+          customType: 'subagent-notify',
+          content: 'worker output',
+          details: {runs: [{runId: 'other-id', status: 'failed'}]},
+        });
+      if (early) notify();
+      tr.tool('mgmt', {...payload, details: {...payload.details, mode: 'management'}});
+      tr.tool('call', payload);
+      if (!early) notify();
+      assert.equal(tr.snapshot()[0].asyncResult, undefined);
+      assert.equal(tr.snapshot()[1].asyncResult?.status, 'failed');
+      const [run] = delegations(tr.snapshot());
+      assert.equal(run.status, 'failed');
+      assert.equal(run.agents[0].output, 'worker output');
+    }
+  }
+});
+
+test('When both IDs have notifications, the latest wins just as it would after the receipt', () => {
+  for (const early of [true, false]) {
+    const tr = new Transcript();
+    const receipt = () =>
+      tr.tool('call', {
+        name: 'subagent',
+        status: 'done',
+        details: {mode: 'single', asyncId: 'a', runId: 'b', results: []},
+      });
+    if (!early) receipt();
+    for (const [runId, output] of [
+      ['a', 'first'],
+      ['b', 'second'],
+      ['a', 'third'],
+    ]) {
+      tr.message({
+        role: 'custom',
+        customType: 'subagent-notify',
+        content: output,
+        details: {runs: [{runId, status: 'completed'}]},
+      });
+    }
+    if (early) receipt();
+    assert.equal(tr.snapshot()[0].asyncResult?.output, 'third');
+    tr.tool('other', {name: 'subagent', details: {mode: 'single', asyncId: 'b', results: []}});
+    assert.equal(tr.snapshot()[1].asyncResult, undefined);
+  }
+});
+
+test('Widget-first host steps are never workers, even when the root only has a host step', () => {
+  const host = {id: 'setup', kind: 'host-step', state: 'running', label: 'Host bookkeeping'};
+  for (const workers of [[], workflowWidget.children]) {
+    const snapshot = {runs: [{...workflowWidget, children: [...workers, host]}]};
+    const [orphan] = delegations([], snapshot);
+    assert.equal(orphan.status, 'running');
+    assert.deepEqual(
+      orphan.agents.map((a) => a.name),
+      workers.map((n) => n.label),
+    );
+    const {tr, receipt} = launchInTranscript('parallel', workflowWidget);
+    receipt();
+    tr.tool('call-parallel', {args: {workflow: 'parallel'}});
+    const paired = delegations(tr.snapshot(), snapshot);
+    assert.equal(paired.length, 1);
+    assert.deepEqual(
+      paired[0].agents.map((a) => a.name),
+      orphan.agents.map((a) => a.name),
+    );
+  }
 });

@@ -20,6 +20,7 @@ export type SupervisorRequestItem = {
   resolved?: boolean;
   replyText?: string;
 };
+export type AsyncChildResult = {runId: string; workflowKey?: string; agent?: string; status: string};
 export type ToolItem = {
   pictures?: Picture[];
   kind: 'tool'; id: string; name: string; args?: unknown;
@@ -28,8 +29,16 @@ export type ToolItem = {
   startedAt?: number;
   parentId?: string;
   details?: unknown;
-  asyncResult?: {status: string; durationMs?: number; output?: string; sessionFile?: string};
+  asyncResult?: {status: string; durationMs?: number; output?: string; sessionFile?: string; childRuns?: AsyncChildResult[]};
 };
+// IDs are aliases on execution receipts, never on management/status queries.
+function notificationIds(details: unknown): string[] {
+  if (!details || typeof details !== 'object') return [];
+  const d = details as {mode?: unknown; asyncId?: unknown; runId?: unknown};
+  if (d.mode === 'management') return [];
+  return [d.asyncId, d.runId].filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
 export type Item = MessageItem | ThinkingItem | ToolItem | ModelChangeItem | SupervisorRequestItem;
 
 function normLevel(level?: string): string | undefined {
@@ -87,6 +96,7 @@ export function hasReplyText(part: Extract<PiEvent, {type: 'message_update'}>['a
 export class Transcript {
   private entries: Item[] = [];
   private tools = new Map<string, number>();
+  private earlyAsyncResults = new Map<string, NonNullable<ToolItem['asyncResult']>>();
   private partial = makeStreamBuffer();
   private thinkingTimes = new Map<number, {id: string; start: number; end?: number}>();
   private partialThinking = makeStreamBuffer();
@@ -154,6 +164,7 @@ export class Transcript {
     this.entries = [];
     this.thinkingTimes.clear();
     this.tools.clear();
+    this.earlyAsyncResults.clear();
     clearStreamBuffer(this.partial);
     clearStreamBuffer(this.partialThinking);
     this.partialTools.clear();
@@ -440,6 +451,17 @@ export class Transcript {
     const entry: ToolItem = prevTool
       ? {...prevTool, ...cleanUpdate, ...(startedAt !== undefined ? {startedAt} : {})}
       : {kind: 'tool', id, name: tr('工具', 'Tool'), status: 'waiting', output: '', ...cleanUpdate};
+    if (update.details && this.earlyAsyncResults.size) {
+      const ids = notificationIds(update.details);
+      if (ids.some(key => this.earlyAsyncResults.has(key))) {
+        // Replay and consume both aliases in arrival order, just as for a late notice.
+        for (const [key, notice] of this.earlyAsyncResults) {
+          if (!ids.includes(key)) continue;
+          entry.asyncResult = notice;
+          this.earlyAsyncResults.delete(key);
+        }
+      }
+    }
     this.partialTools.delete(id);
     if (position === undefined) {
       this.tools.set(id, this.entries.length);
@@ -567,34 +589,49 @@ export class Transcript {
     const rawNotify = cleanText(contentText(message.content)).trim();
     const cleanedNotify = rawNotify
       .split('\n')
-      .filter(line => !/^(Background task (?:completed|failed|stopped):|Retention-managed async directory:|Session file:|Parent action:)/i.test(line.trim()))
+      .filter(line => !/^(Background task (?:completed|failed|stopped|paused):|Retention-managed async directory:|Session file:|Parent action:)/i.test(line.trim()))
       .join('\n')
-      .trim() || rawNotify;
+      .trim();
     for (const raw of details.runs) {
       if (!raw || typeof raw !== 'object') continue;
-      const run = raw as {runId?: unknown; status?: unknown; durationMs?: unknown; output?: unknown; sessionValue?: unknown; sessionFile?: unknown};
+      const run = raw as {runId?: unknown; status?: unknown; durationMs?: unknown; output?: unknown; sessionValue?: unknown; sessionFile?: unknown; childRuns?: unknown};
       const runId = typeof run.runId === 'string' ? run.runId : '';
       if (!runId) continue;
       const status = typeof run.status === 'string' ? run.status : 'completed';
       const durationMs = typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) ? run.durationMs : undefined;
-      const output = typeof run.output === 'string' && run.output.trim() ? run.output : cleanedNotify;
+      const output = typeof run.output === 'string' ? run.output : cleanedNotify;
+      const childRuns: AsyncChildResult[] = Array.isArray(run.childRuns) ? run.childRuns.flatMap(child =>
+        child && typeof child.runId === 'string' && typeof child.status === 'string'
+          ? [{runId: child.runId, status: child.status,
+            ...(typeof child.workflowKey === 'string' ? {workflowKey: child.workflowKey} : {}),
+            ...(typeof child.agent === 'string' ? {agent: child.agent} : {})}]
+          : []
+      ) : [];
       const sessionFile = (typeof run.sessionFile === 'string' && run.sessionFile)
         || (typeof run.sessionValue === 'string' && run.sessionValue)
         || undefined;
+      const result = {
+        status,
+        ...(durationMs !== undefined ? {durationMs} : {}),
+        ...(output ? {output} : {}),
+        ...(sessionFile ? {sessionFile} : {}),
+        ...(childRuns.length ? {childRuns} : {}),
+      };
+      let matched = false;
       for (const [index, entry] of this.entries.entries()) {
-        if (entry.kind !== 'tool' || !entry.details || typeof entry.details !== 'object') continue;
-        const td = entry.details as {asyncId?: unknown; runId?: unknown};
-        if (td.asyncId === runId || td.runId === runId) {
-          this.entries[index] = {
-            ...entry,
-            asyncResult: {
-              status,
-              ...(durationMs !== undefined ? {durationMs} : {}),
-              ...(output ? {output} : {}),
-              ...(sessionFile ? {sessionFile} : {}),
-            },
-          };
+        if (entry.kind === 'tool' && notificationIds(entry.details).includes(runId)) {
+          this.entries[index] = {...entry, asyncResult: result};
+          matched = true;
         }
+      }
+      if (!matched) {
+        // A fast background job can notify before toolResult supplies its asyncId.
+        // Unmatched notices (e.g. another extension's work) must not grow indefinitely.
+        this.earlyAsyncResults.delete(runId);
+        if (this.earlyAsyncResults.size >= 128) {
+          this.earlyAsyncResults.delete(this.earlyAsyncResults.keys().next().value!);
+        }
+        this.earlyAsyncResults.set(runId, result);
       }
     }
   }
