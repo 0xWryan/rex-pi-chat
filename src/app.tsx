@@ -140,6 +140,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   } | undefined>(undefined);
   const [nativeSelect, setNativeSelect] = useState(false);
   const [workspace] = useState(() => rexContext());
+  const [expandedReply, setExpandedReply] = useState<ChatRow['reply']>();
   const [check, setCheck] = useState<{id: string; action: IconName}>();
   useEffect(() => {
     if (!check) return;
@@ -484,6 +485,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     }
     if (old) clearFeedback();
     setFind(undefined);
+    setExpandedReply(undefined);
     previousSession.current = sessionId;
     setOffset(positions.current.get(sessionId));
     setExpanded(new Set());
@@ -3473,6 +3475,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
       const x = event.x - layout.laneLeft;
       const y = event.y - layout.inputY;
+      const inChat = !panel && !slashOpen && !mentionOpen && items.length > 0 && x >= 2 && x < layout.lane - 2
+        && event.y >= layout.chatY && event.y < layout.chatY + layout.chatRows;
+      if (expandedReply && event.kind === 'click' && !inChat) setExpandedReply(undefined);
       const inDraft = !panel && !find && x >= 1 && x < layout.lane - 1 && y >= 0 && y < layout.inputRows;
       if (event.kind === 'context') {
         endDraftDrag();
@@ -3548,8 +3553,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
       if (event.kind === 'click') {
         drag.current = undefined;
         setHighlight(undefined);
-        if (!panel && !slashOpen && !mentionOpen && items.length && point.x >= 0 && point.x < layout.lane - 4
-          && event.y >= layout.chatY && event.y < layout.chatY + layout.chatRows) {
+        if (inChat) {
           drag.current = {origin: point, screenOrigin: {x: event.x, y: event.y}, moved: false};
           return;
         }
@@ -3561,8 +3565,11 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         if (event.kind === 'release') {
           const moved = drag.current.moved;
           drag.current = undefined;
-          if (!moved) pointer.press(event, 'main');
-          else {
+          if (!moved) {
+            // Only collapsed replies register a stats button. Dispatch can open a different reply.
+            if (expandedReply) setExpandedReply(undefined);
+            pointer.press(event, 'main');
+          } else {
             const text = selectedText(content, layout.lane - 4, span);
             if (text) {
               copyText(text, () => setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}));
@@ -3780,7 +3787,9 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
   }
 
   async function onRowAction(row: ChatRow, action: RowAction, x = 0) {
-    if (action === 'copy') {
+    if (action === 'stats') {
+      setExpandedReply(row.reply);
+    } else if (action === 'copy') {
       const id = row.code?.id ?? items[row.anchor ?? -1]?.id;
       copyText(row.code?.source ?? row.copy ?? '', () => {
         if (id) setCheck({id, action: 'copy'});
@@ -3902,7 +3911,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
         <Box width={w} height={height} marginLeft={layout.laneLeft} flexDirection="column">
           {layout.chatY > 0 && <Row width={w}/>}
           <ChatViewport width={w} chatY={layout.chatY} chatRows={layout.chatRows} laneLeft={layout.laneLeft}
-            content={content} top={top} items={items} check={check} selectionSpan={selectionSpan}
+            content={content} top={top} items={items} check={check} expandedReply={expandedReply} selectionSpan={selectionSpan}
             focusedTool={focusedTool} ready={ready} theme={palette}
             showWelcome={showWelcome} hasModal={Boolean(modal)} overlayRect={overlayRect}
             setupHint={ready && !hasSelectedModel(activeModel)} listenStatus={listenStatus}

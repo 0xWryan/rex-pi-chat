@@ -1212,10 +1212,11 @@ function chatRowsAt(
   return rows;
 }
 
-export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onInfo, onModel, done, focused}: {
+export const TranscriptRow = memo(function TranscriptRow({row, width, highlight, onPress, onCopy, onFork, onStats, statsOpen, onInfo, onModel, done, focused}: {
   highlight?: ReturnType<typeof lineSelection>;
   row: ChatRow; width: number;
   onPress?: (point: {x: number; y: number}) => void;
+  onStats?: () => void; statsOpen?: boolean;
   onCopy?: () => void; onFork?: () => void; onInfo?: () => void; onModel?: () => void;
   done?: IconName;
   focused?: boolean;
@@ -1334,7 +1335,11 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
         <Icon name="fork" done={done === 'fork'}/>
       </HitBox>}
       <Box flexGrow={1} flexShrink={1} minWidth={0} height={1} overflow="hidden">
-        <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
+        {row.text && (statsOpen
+          ? <Text color={color.faint} wrap="truncate-end">{row.text}</Text>
+          : <HitBox width={4} height={1} aria-role="button" aria-label={tr('查看回复统计', 'Show reply stats')} onPress={onStats}>
+            <Text color={color.muted}>···</Text>
+          </HitBox>)}
       </Box>
       <HitBox width={fullscreenButtonWidth} paddingLeft={1} height={1} flexShrink={0}
         aria-role="button" aria-label={tr('全屏查看回复', 'View reply fullscreen')} onPress={onInfo}>

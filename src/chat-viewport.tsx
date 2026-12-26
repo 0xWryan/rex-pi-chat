@@ -17,7 +17,7 @@ import type {Item} from './transcript.js';
 import {createDiffClassifier} from './turn-changes.js';
 import {Action, Between, type ChatRow, color, contextGauge, Cut, type Feedback, Row, Toast, TranscriptRow} from './views.js';
 
-export type RowAction = 'copy' | 'fork' | 'info' | 'press';
+export type RowAction = 'copy' | 'fork' | 'stats' | 'info' | 'press';
 type HighlightSlice = ReturnType<typeof lineSelection>;
 type OverlayRect = {x: number; y: number; width: number; height: number};
 
@@ -40,8 +40,8 @@ function rowHasLink(row: ChatRow): boolean {
   return linked;
 }
 
-const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highlight, onAction, onModel}: {
-  row: ChatRow; width: number; theme: typeof color; done?: IconName; focused?: boolean;
+const ChatLine = memo(function ChatLine({row, width, theme, done, statsOpen, focused, highlight, onAction, onModel}: {
+  row: ChatRow; width: number; theme: typeof color; done?: IconName; statsOpen: boolean; focused?: boolean;
   highlight: HighlightSlice;
   onAction: (row: ChatRow, action: RowAction, x?: number) => void;
   onModel?: () => void;
@@ -50,18 +50,20 @@ const ChatLine = memo(function ChatLine({row, width, theme, done, focused, highl
   const handlePress = useCallback(({x}: Point) => onAction(row, 'press', x), [onAction, row]);
   const handleCopy = useCallback(() => onAction(row, 'copy'), [onAction, row]);
   const handleFork = useCallback(() => onAction(row, 'fork'), [onAction, row]);
+  const handleStats = useCallback(() => onAction(row, 'stats'), [onAction, row]);
   const handleInfo = useCallback(() => onAction(row, 'info'), [onAction, row]);
   // TranscriptRow already bounds its text and interactive controls. Avoid
   // applying a second clipping region for every visible terminal line.
   return <Box width={width} height={1} flexShrink={0} paddingX={2}>
     <TranscriptRow width={width - 4} row={row} theme={theme} done={done} focused={focused} highlight={highlight}
       onPress={pressable ? handlePress : undefined}
-      onCopy={handleCopy} onFork={handleFork} onInfo={handleInfo} onModel={onModel}/>
+      onCopy={handleCopy} onFork={handleFork} statsOpen={statsOpen} onStats={handleStats} onInfo={handleInfo} onModel={onModel}/>
   </Box>;
 }, (prev, next) =>
   prev.row === next.row
   && prev.width === next.width
   && prev.theme === next.theme
+  && prev.statsOpen === next.statsOpen
   && prev.done === next.done
   && prev.focused === next.focused
   && prev.onAction === next.onAction
@@ -111,12 +113,13 @@ export function stickyPromptFor(
 }
 
 export const ChatViewport = memo(function ChatViewport({
-  width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, selectionSpan,
+  width, chatY, chatRows: visibleRows, laneLeft, content, top, items, check, expandedReply, selectionSpan,
   focusedTool, ready, theme, showWelcome, setupHint, listenStatus, hasModal, overlayRect,
   onAction, onJumpRow, onModel, onResume, project,
 }: {
   width: number; chatY: number; chatRows: number; laneLeft: number;
   content: ChatRow[]; top: number; items: Item[];
+  expandedReply?: ChatRow['reply'];
   check?: {id: string; action: IconName};
   selectionSpan?: Range;
   focusedTool?: string;
@@ -187,6 +190,7 @@ export const ChatViewport = memo(function ChatViewport({
     }
     rows.push(row
       ? <ChatLine key={'slot:' + slot} width={width} row={row} theme={theme}
+        statsOpen={Boolean(row.reply && row.reply === expandedReply)}
         done={check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined}
         focused={Boolean(focusedTool && row.tool === focusedTool)}
         highlight={lineSelection(row, index, width - 4, selectionSpan, content)}
@@ -201,6 +205,7 @@ export const ChatViewport = memo(function ChatViewport({
     || prev.chatRows !== next.chatRows
     || prev.laneLeft !== next.laneLeft
     || prev.top !== next.top
+    || prev.expandedReply !== next.expandedReply
     || prev.check !== next.check
     || prev.selectionSpan !== next.selectionSpan
     || prev.focusedTool !== next.focusedTool

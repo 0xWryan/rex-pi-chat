@@ -51,7 +51,7 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 - Click the arrow below a reply to fork from there. Use `/fork` to edit an earlier question. Editing or retrying creates a fork and preserves the original. Retry uses the current model and may repeat tool calls. Forking leaves files on disk unchanged.
 - **Ctrl+F** searches the current chat. Use Up, Down or Enter to jump and Esc to return. Ctrl+Up and Ctrl+Down navigate questions. Page Up, Page Down and the wheel scroll. Ctrl+End follows the latest message.
 - Drag to copy, then click the quote action to insert the selection. Ctrl+Y switches terminal selection. Use the copy icon below a reply or `/copy` for the latest reply. Code blocks over 14 lines fold. Open the viewer to scroll or copy a complete block.
-- **Ctrl+O** toggles reasoning and tool details. Tab focuses controls, then arrows and Enter navigate. Output token counts marked with ≈ and derived rates are estimates.
+- **Ctrl+O** toggles reasoning and tool details. Tab focuses controls, then arrows and Enter navigate. Click `···` below a reply to see its model, duration and average output rate (tok/s) when available. Click the text or elsewhere to collapse it. Only one reply expands at a time. Output token counts marked with ≈ and derived rates are estimates.
 - `/context` shows context, tokens, cache reads and cost. `/compact` compacts history. `/export` writes HTML. Choose a default, detailed or minimal footer in `/settings`. Detailed mode shows cost and tracked Git changes when space allows.
 
 ## Files and privacy

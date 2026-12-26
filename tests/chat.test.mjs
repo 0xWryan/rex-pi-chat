@@ -524,7 +524,7 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
     [0, 'deepseek · 2.1s · 100.0 tok/s'],
     [1, 'deepseek · 1.0s · 100.0 tok/s'],
   ]);
-  const footer = (row, done) => cleanText(renderToString(createElement(TranscriptRow, {width: 80, row, done}), {columns: 80})).trim();
+  const footer = (row, done) => cleanText(renderToString(createElement(TranscriptRow, {width: 80, row, done, statsOpen: true}), {columns: 80})).trim();
   for (const row of footers) {
     const tail = row.text.padEnd(70) + '⛶';
     assert.equal(footer(row), '⧉   ⤨   ' + tail);
@@ -535,7 +535,7 @@ test('attach copy and fork turn index to every assistant reply footer', () => {
     ...footers[0],
     text: 'deepseek-v4.1-flash (self hosted) · 11s · 45.1 tok/s · extra caption',
   };
-  const narrow = cleanText(renderToString(createElement(TranscriptRow, {width: 36, row: longFooter}), {columns: 36}));
+  const narrow = cleanText(renderToString(createElement(TranscriptRow, {width: 36, row: longFooter, statsOpen: true}), {columns: 36}));
   assert.ok(narrow.startsWith('⧉   ⤨   deepseek'), `copy/fork buttons must not shrink on narrow panes: ${JSON.stringify(narrow)}`);
 });
 
@@ -569,13 +569,14 @@ test('only the rightmost reply button opens fullscreen', () => {
   const view = render(createElement(PointerContext.Provider, {value: pointer},
     createElement(TranscriptRow, {
       width: 80, row: {copy: 'reply', text: 'model', forkTurn: 0},
+      onStats: () => hits.push('stats'),
       onCopy: () => hits.push('copy'), onFork: () => hits.push('fork'), onInfo: () => hits.push('fullscreen'),
     })), {stdout, debug: true, patchConsole: false, exitOnCtrlC: false});
   try {
     for (let x = 0; x < 80; x++) {
       hits.length = 0;
       pointer.press({x, y: 0}, 'main');
-      assert.deepEqual(hits, x < 4 ? ['copy'] : x < 8 ? ['fork'] : x >= 77 ? ['fullscreen'] : [], 'column ' + x);
+      assert.deepEqual(hits, x < 4 ? ['copy'] : x < 8 ? ['fork'] : x < 12 ? ['stats'] : x >= 77 ? ['fullscreen'] : [], 'column ' + x);
     }
   } finally {
     view.unmount();
@@ -588,7 +589,12 @@ test('reply actions and statistics share one line even with long model names', (
   const item = {kind:'assistant', id:'one', text:'你好', reply};
   for (const width of [20, 32, 42, 80]) {
     const row = chatRows([item], width, new Set()).find(r => r.copy);
-    const line = cleanText(renderToString(createElement(TranscriptRow, {row, width}), {columns:width}));
+    const footer = statsOpen => cleanText(renderToString(createElement(TranscriptRow, {row, width, statsOpen}), {columns:width}));
+    const collapsed = footer(false);
+    assert.match(collapsed, /^⧉   ⤨   ··· +⛶ *$/);
+    assert.equal(widthOf(collapsed.slice(0, collapsed.indexOf('⛶'))), width - 2);
+    const line = footer(true);
+    assert.doesNotMatch(line, /⋯/);
     assert.match(line, /⧉ +⤨ +Dee/);
     assert.equal(widthOf(line.slice(0, line.indexOf('⛶'))), width - 2);
     assert.doesNotMatch(line, /···|\n/);
@@ -699,12 +705,6 @@ test('session body matches stay visible in a single column while paging mixed re
   }
 });
 
-test('history rename appends metadata to the selected leaf and refuses concurrent changes', async t => {
-  const root = await mkdtemp(join(tmpdir(),'pi-chat-session-actions-'));
-  t.after(()=>rm(root,{recursive:true,force:true}));
-  const file = join(root,'session.jsonl');
-  const source = [
-    {type:'session',id:'stored'},
 test('fork and copy titles reserve independent numbers across windows, including archived sessions', async t => {
   const root = await mkdtemp(join(tmpdir(),'pi-chat-branch-names-'));
   t.after(()=>rm(root,{recursive:true,force:true}));
@@ -779,6 +779,12 @@ test('cancelled and failed fork naming cannot rename the parent or lose the new 
   assert.equal(parent.sessionName,'原始标题');
 });
 
+test('history rename appends metadata to the selected leaf and refuses concurrent changes', async t => {
+  const root = await mkdtemp(join(tmpdir(),'pi-chat-session-actions-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const file = join(root,'session.jsonl');
+  const source = [
+    {type:'session',id:'stored'},
     ...['请帮我检查这个项目','第二次','最后一次'].map((content,i)=>({
       type:'message',id:String(i+1),parentId:i ? String(i) : null,message:{role:'user',content},
     })),
