@@ -60,7 +60,8 @@ export function useTerminalInput(options: TerminalOptions) {
     view: ReturnType<typeof editorView>; anchor: number; text: string; origin: Point;
     top: number; moved: boolean; pointer: Point; timer?: ReturnType<typeof setInterval>;
   } | undefined>(undefined);
-  useResetOnChange([sessionId, columns, height, menu, extension, nativeSelect], () => {
+  useResetOnChange([sessionId, columns, height, menu, extension, nativeSelect, preview], () => {
+    endDraftDrag();
     drag.current = undefined;
     modalDragRef.current = undefined;
     setHighlight(undefined);
@@ -177,7 +178,7 @@ export function useTerminalInput(options: TerminalOptions) {
     }
   });
 
-  useResetOnChange([sessionId, draftWidth, layout.inputRows, panel, find, value.text], endDraftDrag);
+  useResetOnChange([draftWidth, layout.inputY, layout.inputRows, panel, find, value.text], endDraftDrag);
   useEffect(() => () => clearInterval(draftDrag.current?.timer), []);
 
   const updateDraftDrag = useEffectEvent((phase: 'drag' | 'release' | 'scroll') => {

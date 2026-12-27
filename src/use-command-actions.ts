@@ -76,9 +76,10 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       case '/new': newSession(); return;
       case '/model':
         if (arg) {
-          const reqSerial = serial.current;
+          const reqSerial = ++serial.current;
+          const current = () => serial.current === reqSerial && chat.snapshot().state?.sessionId === state.state?.sessionId;
           void chat.models().then(models => {
-            if (serial.current !== reqSerial || chat.snapshot().phase !== 'ready') return;
+            if (!current() || chat.snapshot().phase !== 'ready') return;
             const match = findModelMatch(models, arg);
             if (match) {
               switchModelWithRecent(match.provider, match.id, modelName(match));
@@ -87,7 +88,9 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
               openMenu('models');
               setQuery(draft(arg));
             }
-          }).catch(error => showFeedback(tr('获取模型列表失败 · ', 'Model list failed · ') + errorText(error), 'warning'));
+          }).catch(error => {
+            if (current()) showFeedback(tr('获取模型列表失败 · ', 'Model list failed · ') + errorText(error), 'warning');
+          });
         } else {
           openMenu('models');
         }

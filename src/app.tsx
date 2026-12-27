@@ -213,6 +213,10 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
 
   function onSessionSwitch(sessionId: string, old?: string) {
     if (old) {
+      // Invalidate outstanding loaders and back callbacks owned by the previous session.
+      serial.current++;
+      setMenu(undefined);
+      dialog.outlineRestoreRef.current = undefined;
       leaveSession(old);
       clearFeedback();
       if (offset === undefined) positions.current.delete(old);

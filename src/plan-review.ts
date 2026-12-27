@@ -16,7 +16,14 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
   const {setValue} = sessionEditor;
   const {setCodeOffset,setSelection,setMenu,serial,showOptions} = dialog;
   const {pendingPlanReviewRef,setPlanMode,copyText} = actions;
+  const sessionId = context.state.state?.sessionId;
+  function inReviewSession() {
+    if (sessionId && chat.snapshot().state?.sessionId === sessionId) return true;
+    showFeedback(tr('会话已变化，请重新审阅方案', 'Session changed. Review the plan again.'), 'warning');
+    return false;
+  }
   function openPlanReview(planText: string) {
+    if (!inReviewSession()) return;
     const clean = planText.trim();
     if (!clean) {
       showFeedback(tr('暂无可供审阅的方案内容', 'No plan to review'));
@@ -35,11 +42,10 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
         detail: 'a',
         preview,
         action: () => {
+          if (!guardReady(tr('执行计划', 'Execute plan'))) return;
           setPlanMode(false);
           pendingPlanReviewRef.current = false;
-          if (guardReady(tr('执行计划', 'Execute plan'))) {
-            void chat.prompt(tr('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。', 'Approved. Implement the plan and run the relevant tests.'));
-          }
+          void chat.prompt(tr('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。', 'Approved. Implement the plan and run the relevant tests.'));
         },
       },
       {
@@ -94,7 +100,10 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
         },
       },
     ];
-    showOptions('plan', options, tr('审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议', 'a Approve · v View · s Suggest changes'));
+    const scoped = options.map(option => ({...option, action: () => {
+      if (inReviewSession()) option.action?.();
+    }}));
+    showOptions('plan', scoped, tr('审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议', 'a Approve · v View · s Suggest changes'));
   }
 
   return openPlanReview;
