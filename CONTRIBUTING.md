@@ -23,17 +23,17 @@ npm run build
 PI_CHAT_LANG=zh-CN node --test tests/orchestrator.test.mjs
 ```
 
-Biome checks lint errors throughout `src` and `tests`. Formatting is incremental. Run `npm run format` on the files listed in `biome.json` and add new modules to that list. The existing `app.tsx` has a temporary exception for exhaustive hook dependencies. Review dependencies manually there. Other hook rules remain enabled.
+Run `npm run format` before submitting changes. Biome formats all files under `src/` and `tests/` plus `biome.json`, `package.json` and `tsconfig.json`. Hook dependency checks apply to the whole UI, including `app.tsx`.
 
-`npm run check` 包括静态检查、格式、类型、Shell 语法和测试。格式检查只覆盖 `biome.json` 列出的文件。新增模块时请更新列表。请人工检查 `app.tsx` 中 Hook 的依赖项，该文件暂时豁免依赖完整性规则。
+提交前运行 `npm run format`。Biome 覆盖 `src/`、`tests/` 和三个项目配置文件。包括 `app.tsx` 在内的所有界面模块均检查 Hook 依赖。`npm run check` 还会检查类型、Shell 语法并运行测试。
 
 ## Code map · 代码入口
 
 | Area | Start here | Related tests |
 | --- | --- | --- |
 | CLI and terminal / 启动与终端 | [main](src/main.tsx), [terminal](src/terminal.ts) | [layout](tests/terminal-layout.test.mjs), [PTY](tests/terminal-e2e.test.mjs), [platform](tests/platform.test.mjs) |
-| Commands and shortcuts / 命令与快捷键 | [registry](src/commands.ts), [palette](src/command-palette.ts), [dispatch](src/command-executor.ts), [keyboard](src/keyboard.ts) | [onboarding](tests/onboarding.test.mjs), [PTY](tests/terminal-e2e.test.mjs) |
-| Input and menus / 输入与菜单 | [app](src/app.tsx), [settings](src/settings-menu.ts), [viewport](src/chat-viewport.tsx), [locale](src/locale.ts) | [UI](tests/ui-app.test.mjs), [input](tests/text-input.test.mjs) |
+| Commands and shortcuts / 命令与快捷键 | [registry](src/commands.ts), [palette](src/command-palette.ts), [actions](src/use-command-actions.ts), [dispatch](src/command-executor.ts), [keyboard](src/keyboard.ts) | [onboarding](tests/onboarding.test.mjs), [PTY](tests/terminal-e2e.test.mjs) |
+| Input and menus / 输入与菜单 | [app](src/app.tsx), [input](src/use-terminal-input.ts), [menus](src/menu-actions.ts), [layout](src/use-chat-layout.ts), [screen](src/chat-screen.tsx) | [UI](tests/ui-app.test.mjs), [input](tests/text-input.test.mjs) |
 | Sessions and Pi RPC / 会话与通信 | [chat](src/chat.ts), [rpc](src/rpc.ts) | [chat](tests/chat.test.mjs), [RPC](tests/core-rpc.test.mjs) |
 | Agent collaboration / 多窗口协作 | [orchestrator](src/orchestrator.ts), [peers](src/peer-bus.ts), [menu](src/peer-menu.ts) | [orchestration](tests/orchestrator.test.mjs), [agents](tests/subagents.test.mjs) |
 
