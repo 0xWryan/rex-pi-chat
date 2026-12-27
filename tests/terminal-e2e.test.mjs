@@ -444,6 +444,11 @@ for line in sys.stdin:
             assert 'What’s new'.encode() not in screen
             assert not list(profile.glob('seen-*'))
             if b'Session details' not in screen: expect('Session details')
+            # Open the footer menu at the right edge of the 100x30 workbench.
+            send(b'\x1b[<0;95;29M\x1b[<0;95;29m')
+            expect('More actions')
+            send(b'\x1b')
+            expect('pi-chat pi')
             send(b'/inspect')
             expect('/inspect')
             send(b'\r')

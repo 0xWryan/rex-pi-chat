@@ -1,17 +1,18 @@
-import {Jobs, type Job} from './jobs.js';
-import {sessionRows, sessionTabs, diffLabels, collaborationRows, agentRows, toolRows, toolTabs} from './workbench.js';
-import {controlLetters, defaultControls, defaultKeys, shortcutNames, type Shortcut} from './shortcuts.js';
+import {useSessionActions} from './session-actions.js';
+import {useWorkbenchMenus} from './use-workbench-menus.js';
+import {sessionRows, sessionTabs, diffLabels, toolTabs} from './workbench.js';
+import {controlLetters, defaultControls, type Shortcut} from './shortcuts.js';
 import {type PeerListener, type PeerPolicy, type PeerScope} from './peer-listener.js';
-import {languageChoices, settingsMenu, policyLabels, showPeerMenu} from './settings-menu.js';
+import {policyLabels, showPeerMenu} from './settings-menu.js';
 import {tr} from './locale.js';
 import {useApp, useInput, useWindowSize, type Key} from 'ink';
 import {basename} from 'node:path';
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
-import {chatActivity, clamp, MAX_CACHED_SESSIONS, MENU_NAMES, normalizeOffset, pushBoundedHistory, setBounded} from './app-helpers.js';
+import {chatActivity, clamp, MAX_CACHED_SESSIONS, normalizeOffset, pushBoundedHistory, setBounded} from './app-helpers.js';
 import {previewImage, tools as attachmentTools, type Picture} from './attachments.js';
 import {type Chat} from './chat.js';
 import {usePendingQueue} from './use-pending-queue.js';
-import {draft, edit, insert, recordDraftChange, prependDraft, selectAll, type Draft} from './editor.js';
+import {draft, edit, insert, recordDraftChange, selectAll, type Draft} from './editor.js';
 import {inlineImages} from './image-layer.js';
 import {type IconName} from './icons.js';
 import {latestTurnAssistantText} from './inspector.js';
@@ -20,7 +21,7 @@ import {dispatchCompletion, dispatchControl, routeKey} from './keyboard.js';
 import {peerChoices} from './peer-menu.js';
 import {createPeerReader, type PeerInfo} from './peer-bus.js';
 import {Pointer, type Point} from './pointer.js';
-import {searchHistory, type Session} from './sessions.js';
+import {searchHistory} from './sessions.js';
 import {useDialogState, useDialogController} from './use-dialog.js';
 import {modelKey, readUiSettings, recordRecentModel, writeUiSettingsAsync, type UiSettings} from './settings.js';
 import {useSubagentPanel} from './use-subagent-panel.js';
@@ -32,7 +33,6 @@ import {titleOf, type Item} from './transcript.js';
 import {useSessionEditor} from './use-session-editor.js';
 import {type ChatRow, contextGauge, type Feedback} from './views.js';
 import {openWorkspace, rexContext, splitWorkspace} from './workspace.js';
-import {footerMetrics, footerWidth} from './chat-viewport.js';
 import {useChatLayout} from './use-chat-layout.js';
 import {useCompletions} from './use-completions.js';
 import {useResetOnChange} from './use-reset-on-change.js';
@@ -378,130 +378,31 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     if (missingSession && sessionId) void chat.refreshSessions();
   }, [chat, missingSession, sessionId]);
 
-  function actionChoices() {
-    const options: Choice[] = [
-      {label: tr('新建会话', 'New session'), detail: 'Ctrl+N', action: newSession},
-      {label: tr('搜索会话', 'Search sessions'), detail: 'Ctrl+R', action: () => openMenu('sessions')},
-      {label: MENU_NAMES.inspect, detail: '/inspect', action: () => openMenu('inspect')},
-      {label: tr('重命名', 'Rename'), action: () => openMenu('rename')},
-      {label: tr('分叉会话', 'Fork session'), action: () => openMenu('fork')},
-    ];
-    if (activeSession && state.sessions.some(s => s.id === activeSession.id)) {
-      if (!activeSession.archived) options.push({label: activeSession.pinned ? tr('取消置顶', 'Unpin') : tr('置顶当前会话', 'Pin session'),
-        action: () => void Promise.resolve(chat.setPinned(activeSession, !activeSession.pinned))
-          .catch(error => showFeedback(errorText(error), 'warning'))});
-      const related = sessions.filter(s => s.path && (s.path === activeSession.parent || s.parent === activeSession.path));
-      if (related.length) options.push({label: tr('关联会话', 'Related sessions'), detail: String(related.length),
-        action: () => showOptions('related', related.map(s => ({
-          label: s.title, detail: s.path === activeSession.parent ? tr('原会话', 'Parent session') : tr('分叉', 'Fork'),
-          action: () => { if (guardReady(tr('切换会话', 'Switch session'))) void chat.switchSession(s.path); },
-        })))});
-      options.push({label: activeSession.archived ? tr('取消归档', 'Restore') : tr('归档当前会话', 'Archive session'),
-        action: () => void changeArchive(activeSession.id, !activeSession.archived)});
-    }
-    options.push({label: tr('已归档', 'Archived'), action: () => openMenu('archive')});
-    for (const option of options) option.group = tr('会话', 'Session');
-    if (workspace) options.push({group: tr('工作区', 'Workspace'), label: tr('切换 Rex 工作区', 'Switch Rex workspace'), detail: '⌘K', action: pickWorkspace});
-    if (state.branch && footerMetrics(footerWidth(layout.lane), ctxGauge, uiSettings.statusLine, state.git, state.stats?.cost, undefined, listenStatus === 'auto').workspaceWidth < 14) options.push({group: tr('工作区', 'Workspace'), label: tr('切换分支', 'Switch branch'), action: () => openMenu('branches')});
-    const fileAction = attachmentTools.disk || attachmentTools.clipboard ? tr('添加文件', 'Add file') : tr('引用项目路径', 'Reference path');
-    options.push({group: tr('工作区', 'Workspace'), label: files.length ? tr('管理文件', 'Manage files') : fileAction, detail: 'Ctrl+G', action: manageAttachments});
-    if (attachmentTools.clipboard) options.push({group: tr('工作区', 'Workspace'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')});
-    options.push(
-      {group: tr('协作', 'Collaboration'), label: tr('协作中心', 'Collaboration'), detail: '/collab', action: () => openMenu('collab')},
-      {group: tr('协作', 'Collaboration'), label: tr('管理窗口', 'Manage windows'), detail: '/window', action: () => openMenu('peers')},
-      {group: tr('工具', 'Tools'), label: tr('工具记录', 'Tool log'), detail: '/tools', action: () => openMenu('tools')},
-      {group: tr('工具', 'Tools'), label: tr('输入历史', 'Prompt history'), detail: '/history', action: () => openMenu('history')},
-      {group: tr('工具', 'Tools'), label: tr('命令面板', 'Commands'), detail: 'Ctrl+K', action: () => openMenu('commands')},
-      {group: tr('工具', 'Tools'), label: tr('快捷键', 'Shortcuts'), detail: 'F1', action: () => openMenu('help')});
-    return options;
-  }
-
-  const [toolClock, setToolClock] = useState(Date.now);
-  const workbenchRows = useMemo(() => {
-    if (menu?.kind === 'collab') {
-      if (menu.collabRunId) return collabRun ? agentRows(collabRun) : [];
-      return collaborationRows(collabRuns);
-    }
-    if (menu?.kind === 'tools') return toolRows(items, tab, toolClock);
-    return undefined;
-  }, [menu, items, tab, collabRun, collabRuns, toolClock]);
-  const liveRows = sessionActions ? actionChoices() : workbenchRows;
-
-  const peerLabel = listenStatus === 'failed' ? tr('监听失败', 'Listener failed') : policyLabels[policy];
-  const settingsChoices = menu?.kind === 'settings'
-    ? settingsMenu(chat, uiSettings, {
-        openKeys: () => openKeys(),
-        openLanguage: () => showOptions('language', languageChoices(showFeedback), tr('重启后生效', 'Applies on restart')),
-        peerLabel,
-        openPeerSettings: () => openPeerSettings(false),
-        guardReady,
-        updateUiSettings,
-        selectThemePreset,
-        showFeedback,
-      })
-    : [];
-
-  const viewingJobs = useRef(false);
-  viewingJobs.current = menu?.kind === 'tasks' || menu?.kind === 'taskLog';
-  const [, refreshJobs] = useState(0);
-  const [jobs] = useState(() => new Jobs(chat.options.cwd, done => {
-    if (viewingJobs.current) refreshJobs(n => n+1);
-    if (done) {
-      showFeedback('#' + done.id + ' · ' + done.status + ' · /tasks');
-      if (uiSettingsRef.current.notifications && Date.now()-done.start >= 10000)
-        notifyTerminal('Pi Chat · /tasks','#' + done.id + ' · ' + done.status);
-    }
-  }));
-  useEffect(() => () => jobs.close(), [jobs]);
-  const tickClock = menu?.kind === 'tasks' ? jobs.list.some(job => job.status === 'running')
-    : menu?.kind === 'tools' && hasActiveTool;
-  useEffect(() => {
-    if (!tickClock) return;
-    setToolClock(Date.now());
-    const timer = setInterval(() => setToolClock(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [tickClock]);
-  function jobActions(j: Job) {
-    const log = j.log.trimEnd() || '…';
-    const url = log.match(/https?:\/\/(?:localhost|127\.0\.0\.1):\d+/)?.[0];
-    const options: Choice[] = [
-      {label: tr('查看日志','View log'), action: () => {
-        setQuery(draft());
-        setSelection(0);
-        setMenu({id:++serial.current,kind:'taskLog',job:j.id,description:oneLine(j.command),back:()=>jobActions(j)});
-      }},
-      {label: tr('引用末尾日志','Quote recent logs'), action: () => insertQuote(log.slice(-4000))},
-      ...(url ? [{label: url, action: () => copyText(url, () => showFeedback('✓ ' + url))}] : []),
-      ...(workspace ? [{label: tr('在 Rex 分屏打开工作目录','Split workspace'), action: () => splitWorkspace(workspace,chat.options.cwd).catch(err=>showFeedback(errorText(err),'warning'))}] : []),
-      j.end ? {label: tr('重新运行','Restart'), action: () => runJob(j.command)}
-        : {label: tr('停止进程组','Stop process group'), action: () => jobs.stop(j.id)},
-    ];
-    showOptions('actions', options, '#' + j.id + ' ' + j.command);
-  }
-  function runJob(command: string) {
-    if (chat.planning) return planWarning();
-    if (!command.trim()) return setValue(old=>prependDraft(old,'/bg '));
-    const job = jobs.start(command);
-    showFeedback(job ? '#' + job.id + ' · /tasks' : tr('最多 8 个并发任务','Limit of 8 running jobs'));
-  }
-
-  const choices = historySearch ? sessionChoices
-    : menu?.kind === 'settings' ? settingsChoices
-    : menu?.kind === 'taskLog' ? jobs.list.find(j=>j.id===menu.job)?.log.trimEnd().split('\n').map((label):Choice=>({
-      label,action:()=>{setMenu(undefined);insertQuote(label);},
-    })) ?? [] : menu?.kind === 'tasks' ? jobs.list.map((j): Choice => ({
-      label: '#' + j.id + ' ' + oneLine(j.command),
-      detail: j.status + ' · ' + Math.floor(((j.end ?? Date.now()) - j.start)/1000) + 's',
-      preview: [j.truncated ? '…' : j.status, ...j.log.trimEnd().split('\n').slice(-16)],
-      search: j.log, action: () => jobActions(j),
-    })) : liveRows ?? menu?.options;
-  const {panel,modal,safeSelection,panelFieldView,panelSearchView,longestCodeWidth,setPaths} = useDialogLayout({
+  const actionContext = {chat,state,items,sessionEditor,dialog,queue,viewport,completions,workspace,uiSettings,
+    peerName,guardReady,showFeedback,setFocus,setOffset,switchModelWithRecent};
+  const {pickAttachment,manageAttachments,pickReference} = createAttachmentActions(actionContext, {
+    showImages,project,picking,clearFeedback,viewPicture,
+  });
+  const {onRowAction,insertQuote,toggleTool} = createRowActions(actionContext, {
+    sessions,setExpandedReply,setCheck,showImages,showPicture,viewPicture,expanded,setExpanded,setToolFocus,subagentRuns,
+    inspectSubagent,openSupervisorDecision,copyText,clearFeedback,runBuiltin: (cmd,arg) => runBuiltin(cmd,arg),
+  });
+  const {choices,runJob,jobs} = useWorkbenchMenus(actionContext, {
+    activeSession,sessions,sessionChoices,historySearch,changeArchive,pickWorkspace,ctxGauge,listenStatus,policy,
+    hasActiveTool,tab,collabRun,collabRuns,manageAttachments,pickAttachment,newSession,openPeerSettings,
+    uiSettingsRef,updateUiSettings,selectThemePreset,insertQuote,copyText,
+    openMenu: kind => openMenu(kind), planWarning: () => planWarning(),
+  });
+  const {panel,modal,safeSelection,panelFieldView,panelSearchView,longestCodeWidth} = useDialogLayout({
     chat,state,items,dialog,viewport,completions,choices,historySearch,historyHits,filter,tab,
     tabLabels,collabRuns,collabRun,ctxGauge,preview,focus,setOffset,
   });
 
   const {choose, closeMenu, restoreList, handleDialogKey} = useDialogController(dialog, {
     chat, extension, panel, safeSelection, tab, filter, subagentPanelOpen, setFocus, setOffset, inspectSubagent,
+  });
+  const {newFromHub,sessionMore,storedSession,confirmArchive} = useSessionActions(actionContext, {
+    historySearch,safeSelection,changeArchive,closeMenu,newSession,restoreList,openMenu: kind => openMenu(kind),
   });
 
   useEffect(() => {
@@ -534,65 +435,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     });
   }
 
-  function newFromHub() {
-    if (!historySearch || extension) return;
-    closeMenu();
-    newSession();
-  }
 
-  function confirmArchive(session: Session, back: () => void) {
-    if (session.archived) {
-      void changeArchive(session.id, false);
-      return;
-    }
-    setMenu({id: ++serial.current, kind: 'message', description: session.title, back, options: [
-      {label: tr('取消', 'Cancel'), action: () => {}},
-      {label: tr('确认归档', 'Archive session'), action: () => void changeArchive(session.id, true)},
-    ]});
-    setSelection(0);
-    setQuery(draft());
-  }
-
-  function storedSession(session: Session) {
-    return Boolean(session.path && state.sessions.some(s => s.id === session.id && s.path === session.path));
-  }
-
-  function sessionMore(session: Session) {
-    if (!menu || !historySearch || extension) return;
-    const back = () => restoreList(menu, query, safeSelection);
-    const current = session.id === sessionId;
-    const stored = storedSession(session);
-    const branch = async (copy: boolean) => {
-      if (!guardReady(tr('切换会话', 'Switch session'))) return;
-      setMenu(undefined);
-      setFocus('draft');
-      if (!current && !(await chat.switchSession(session.path))) return;
-      if (chat.snapshot().state?.sessionId !== session.id) return;
-      if (copy) await chat.cloneSession();
-      else openMenu('fork');
-    };
-    const options: Choice[] = [];
-    if (current || stored) options.push({label: tr('重命名', 'Rename'), keepOpen: true, action: () => {
-      if (!guardReady(tr('重命名', 'Rename'))) return;
-      setMenu({id: ++serial.current, kind: 'rename', renameTarget: session, back});
-      setField(draft(session.title));
-    }});
-    if (stored && !session.archived) options.push({
-      label: session.pinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin'), detail: 'Ctrl+P',
-      action: () => void chat.setPinned(session, !session.pinned),
-    });
-    if (current || stored) options.push(
-      {label: current ? tr('分叉会话', 'Fork session') : tr('打开并选择分叉点', 'Open and choose a fork point'), keepOpen: true, action: () => void branch(false)},
-      {label: current ? tr('复制会话', 'Clone session') : tr('打开并复制会话', 'Open and clone session'), keepOpen: true, action: () => void branch(true)},
-    );
-    if (stored) options.push({
-      label: session.archived ? tr('恢复归档', 'Restore session') : tr('归档', 'Archive'), detail: 'Ctrl+D',
-      keepOpen: !session.archived, action: () => confirmArchive(session, back),
-    });
-    setMenu({id: ++serial.current, kind: 'actions', description: session.title, options, back});
-    setSelection(0);
-    setQuery(draft());
-  }
 
   function openPeerSettings(intro: boolean) {
     const save = (next: PeerPolicy, scope: PeerScope) => {
@@ -641,15 +484,7 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     showFeedback(tr(`已将本窗口名称设为 @${updated}`, `Renamed to @${updated}`), 'success');
   }
 
-  const actionContext = {chat,state,items,sessionEditor,dialog,queue,viewport,completions,workspace,uiSettings,
-    peerName,guardReady,showFeedback,setFocus,setOffset,switchModelWithRecent};
-  const {pickAttachment,manageAttachments,pickReference} = createAttachmentActions(actionContext, {
-    showImages,project,picking,clearFeedback,viewPicture,setPaths,
-  });
-  const {onRowAction,insertQuote,toggleTool} = createRowActions(actionContext, {
-    sessions,setExpandedReply,setCheck,showImages,showPicture,viewPicture,expanded,setExpanded,setToolFocus,subagentRuns,
-    inspectSubagent,openSupervisorDecision,copyText,clearFeedback,runBuiltin: (cmd,arg) => runBuiltin(cmd,arg),
-  });
+
   function peerActions(peers: PeerInfo[]) {
     const selfName = peerName();
     return peerChoices(peers, {
@@ -687,54 +522,6 @@ export function App({chat, terminal, listener, onBindPeerNotice, onRedraw}: {
     return openMenu(action);
   }
 
-  function openKeys() {
-    const keys = [...(uiSettingsRef.current.keys ?? defaultKeys), ...(uiSettingsRef.current.controls ?? defaultControls)];
-    const keyLabel = (i:number) => i < defaultKeys.length ? 'F' + (i+3) : 'Ctrl+' + controlLetters[i-defaultKeys.length]!.toUpperCase();
-    showOptions(
-      'keys',
-      [
-        ...keys.map((key, i) => ({
-          label: keyLabel(i),
-          detail: shortcutNames[key],
-          action: () => {
-            setMenu({
-              id: ++serial.current,
-              kind: 'keys',
-              description: keyLabel(i),
-              back: () => {
-                openKeys();
-                setSelection(i);
-              },
-              options: Object.entries(shortcutNames).map(([id, label]) => ({
-                label,
-                detail: id !== 'none' && keys.some((other, j) => j !== i && other === id)
-                  ? tr('重复绑定 ', 'Also bound to ') + keys.flatMap((k,j) => k === id && j !== i ? [keyLabel(j)] : []).join(', ') : undefined,
-                active: key === id,
-                keepOpen: true,
-                action: () => {
-                  const next = keys.slice();
-                  next[i] = id as Shortcut;
-                  updateUiSettings({keys: next.slice(0,8),controls: next.slice(8)});
-                  openKeys();
-                  setSelection(i);
-                },
-              })),
-            });
-            setSelection(0);
-            setQuery(draft());
-          },
-        })),
-        {
-          label: tr('恢复默认快捷键', 'Restore defaults'),
-          action: () => {
-            updateUiSettings({keys: defaultKeys,controls: defaultControls});
-            openKeys();
-          },
-        },
-      ],
-      tr('选择功能键或 Ctrl 组合键修改', 'Choose a function key or Ctrl shortcut.'),
-    );
-  }
 
   const openMenu = createMenuActions(actionContext, {
     peerTargetRef,readPeers,peerActions,sessions,sessionTitle,offset,copyText,insertQuote,restoreList,

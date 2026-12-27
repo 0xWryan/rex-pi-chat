@@ -12,12 +12,12 @@ import {type ActionContext} from './action-context.js';
 type AttachmentActions = {
   showImages: boolean; project: string; picking: RefObject<boolean>;
   clearFeedback:()=>void;
-  viewPicture:(picture:Picture)=>void; setPaths:(paths:string[])=>void;
+  viewPicture:(picture:Picture)=>void;
 };
 
 export function createAttachmentActions(context:ActionContext, actions:AttachmentActions) {
   const {chat,sessionEditor,dialog,viewport,completions,showFeedback,setFocus} = context;
-  const {showImages,project,picking,clearFeedback,viewPicture,setPaths} = actions;
+  const {showImages,project,picking,clearFeedback,viewPicture} = actions;
   const {liveFileKey,attachmentsRef,setAttachments,setStartupSend,files,fileKey} = sessionEditor;
   const {pictures} = viewport;
   const {menuError,showOptions,setMenu,serial,setQuery,setSelection} = dialog;
@@ -123,7 +123,6 @@ export function createAttachmentActions(context:ActionContext, actions:Attachmen
     setMenu({id, kind: 'files', folder: relative});
     setSelection(0);
     setQuery(draft());
-    setPaths([]);
     void projectEntries(chat.options.cwd, relative).then(entries => {
       if (serial.current !== id) return;
       const options: Choice[] = entries.map(entry => ({

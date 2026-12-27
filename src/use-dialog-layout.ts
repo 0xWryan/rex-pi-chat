@@ -20,6 +20,8 @@ import {type useCompletions, usePathMatches} from './use-completions.js';
 
 export type HistoryHits = {filter: string; kind: MenuKind; archived: boolean; ids: Set<string>; snippets: Map<string,{id?: string; snippet:string}>};
 
+const emptyPaths: string[] = [];
+
 type PanelOptions = {
   chat: Chat; state: Snapshot; items: Item[]; dialog:ReturnType<typeof useDialogState>;
   viewport:ReturnType<typeof useChatLayout>; completions:ReturnType<typeof useCompletions>;
@@ -38,7 +40,8 @@ export function useDialogLayout(options: PanelOptions) {
   const extension = state.dialog;
   const archivedTab = tab === 3;
   const {setCursorPosition} = useCursor();
-  const [paths, setPaths] = useState<string[]>([]);
+  const [pathIndex, setPathIndex] = useState<{id:number; paths:string[]}>();
+  const paths = pathIndex && pathIndex.id === menu?.id ? pathIndex.paths : emptyPaths;
   const searchLabel = historySearch ? SEARCH_LABELS.sessions : menu && !menu.turnReview && !menu.collabRunId ? SEARCH_LABELS[menu.kind] : undefined;
   const fileSearch = menu?.kind === 'files' && !!filter;
   useEffect(() => {
@@ -46,11 +49,11 @@ export function useDialogLayout(options: PanelOptions) {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void projectFiles(chat.options.cwd, menu.folder ?? '', controller.signal).then(results => {
-        if (!controller.signal.aborted) setPaths(results);
+        if (!controller.signal.aborted) setPathIndex({id:menu.id, paths:results});
       });
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [fileSearch, menu?.folder, chat.options.cwd]);
+  }, [fileSearch, menu?.id, menu?.folder, chat.options.cwd]);
   const rankedFiles = usePathMatches(paths, fileSearch ? filter : undefined,preferredFiles);
   const scoped = useMemo(
     () => (menu?.kind === 'diff' && !menu.turnReview && tab ? choices?.filter((o) => o.group === diffLabels[tab]) : choices),
@@ -254,5 +257,5 @@ export function useDialogLayout(options: PanelOptions) {
     cursor = {x: layout.laneLeft + 4 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
   setCursorPosition(preview ? undefined : cursor);
-  return {panel,modal,safeSelection,panelFieldView,panelSearchView,longestCodeWidth,setPaths};
+  return {panel,modal,safeSelection,panelFieldView,panelSearchView,longestCodeWidth};
 }
