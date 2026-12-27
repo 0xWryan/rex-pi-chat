@@ -1,6 +1,6 @@
 # 更新记录 · Changelog
 
-## 未发布 · Unreleased
+## v0.3.0
 
 ### 协作与权限
 
