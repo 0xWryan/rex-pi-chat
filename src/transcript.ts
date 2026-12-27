@@ -597,9 +597,10 @@ export class Transcript {
       const run = raw as {runId?: unknown; status?: unknown; durationMs?: unknown; output?: unknown; sessionValue?: unknown; sessionFile?: unknown; childRuns?: unknown};
       const runId = typeof run.runId === 'string' ? run.runId : '';
       if (!runId) continue;
-      const status = typeof run.status === 'string' ? run.status : 'completed';
+      const status = typeof run.status === 'string' ? run.status : 'unreported';
       const durationMs = typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) ? run.durationMs : undefined;
-      const output = typeof run.output === 'string' ? run.output : cleanedNotify;
+      // A batch body has no per-run ownership. Only a single run can inherit it.
+      const output = typeof run.output === 'string' ? run.output : details.runs.length === 1 ? cleanedNotify : undefined;
       const childRuns: AsyncChildResult[] = Array.isArray(run.childRuns) ? run.childRuns.flatMap(child =>
         child && typeof child.runId === 'string' && typeof child.status === 'string'
           ? [{runId: child.runId, status: child.status,

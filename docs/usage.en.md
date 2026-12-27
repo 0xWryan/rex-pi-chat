@@ -72,6 +72,8 @@ PNG, JPEG, GIF and WebP previews are static and limited to 24 megapixels per pic
 
 Attach PNG, JPEG, GIF, WebP or UTF-8 text. Each text file can be up to 128 KiB and attachments together up to 16 MiB per message. Sending shares content with Pi and the model and stores it in session history. Use an image-capable model for images. Unsent attachments and scroll positions last for this run by default. `PI_CHAT_SAVE_ATTACHMENTS=1` stores draft attachments unencrypted with file mode `0600`. Text drafts persist in plain text under `pi-chat/local` with mode `0600`. Concurrent windows have separate blank draft slots. Clearing the composer removes the saved draft.
 
+Press Ctrl+S to stash the current text draft. Press it again to restore the draft or swap it with the text in the composer. Sending a regular message restores the current session’s stash. Undo, redo and stashes are separate for each session. The window keeps editing state for up to 30 inactive sessions in memory. Restore and save any stashed text you need to keep before closing the window.
+
 ## Review changes
 
 Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and on-demand previews of untracked files. Use brackets to jump between hunks, `<` and `>` to page, O to open the file and R to quote nearby lines. Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.

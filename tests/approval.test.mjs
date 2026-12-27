@@ -57,6 +57,51 @@ test('incoming tasks, handoffs, steering and status require independent approval
   assert.equal((await status).ok, true);
 });
 
+test('approval distinguishes sharing a reply from steering or submitting without a reply', async t => {
+  const {chat, send, waitFor} = await fixture(t);
+  for (const phase of ['working', 'ready']) {
+    const busy = phase === 'working';
+    const start = async () => {
+      chat.set({phase: 'working'});
+      chat.set({phase: 'ready', items: [{id: 'answer', kind: 'assistant', text: 'local result'}]});
+      return true;
+    };
+    chat.steer = chat.prompt = start;
+    for (const request of [
+      ...(busy ? [{type: 'steer'}] : []),
+      {type: 'prompt', wait: false}, {type: 'prompt'}, {type: 'prompt', wait: true},
+    ]) {
+      chat.set({phase, items: []});
+      const pending = send({...request, steerIfBusy: busy, message: 'check', from: 'test'});
+      await waitFor(Boolean);
+      const title = chat.snapshot().dialog.title;
+      const shares = request.type === 'prompt' && request.wait !== false;
+      assert.equal(/^(回传回复|Share reply)/i.test(title), shares, title);
+      assert.match(title, busy ? /引导|steer/i : /执行任务|run task/i);
+      chat.reply({confirmed: true});
+      const response = await pending;
+      assert.equal(response.ok, true);
+      assert.equal(response.reply, shares ? 'local result' : undefined);
+    }
+  }
+});
+
+test('an approved reply cannot follow a session change', async t => {
+  const {chat, send, waitFor} = await fixture(t);
+  chat.set({phase: 'ready', state: {sessionId: 'first'}});
+  chat.prompt = async () => {
+    chat.set({phase: 'working'});
+    chat.set({phase: 'ready', state: {sessionId: 'second'}, items: [{kind: 'assistant', id: 'a', text: 'unrelated'}]});
+    return true;
+  };
+  const pending = send({type: 'prompt', message: 'review'});
+  await waitFor(Boolean);
+  chat.reply({confirmed: true});
+  const response = await pending;
+  assert.equal(response.ok, false);
+  assert.equal(response.reply, undefined);
+});
+
 test('a disconnected sender loses its approval and a stale dialog cannot run a task', async t => {
   const {chat, send, waitFor} = await fixture(t);
   const ac = new AbortController();

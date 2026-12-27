@@ -25,6 +25,8 @@ For long paths Pi Chat uses a private `pi-chat-<UID>` directory under the system
 
 ## Review a request
 
+When the dialog title starts with “Share reply”, approval also sends the final reply to the requesting window. If you are already working on a task, this can share the result of that task. To accept steering alone, decline and ask the sender to use a steering request without reply sharing.
+
 Listening windows can expose metadata such as names and working directories across projects. In confirmation mode, each task, steering request, handoff (including prefills) and request to read the last reply requires approval. Rejection is selected initially. Requests expire after 25 seconds or when the sender disconnects. The sender supplies its name and previews may be shortened. Decline if the source or task is unclear.
 
 1. Start `pi-chat --name author` and `pi-chat --name reviewer` in separate terminals. Enable confirmation on the receiving side. Use `/window` and select this window to rename it.
@@ -44,6 +46,16 @@ The summary can include the source directory, branch, model, edited paths, tasks
 Check completion in the receiving window. An acknowledgment only confirms receipt. If a window is missing, check the OS user, Pi directory and `PI_CHAT_PEERS_DIR`. Use an ID from `/window` for duplicate names. Wait for a busy receiver and handle any drafts or attachments before prefilling.
 
 ## Delegate with @
+
+When a workflow returns an overall result, the chat card shows a preview. Click **Workflow result**, press **R** in the focused agent panel, or open the result from task details in **F4**. The result adds no worker or usage to the totals. **Unreported** means the worker has no confirmed final status.
+
+### External CLI permissions
+
+If the model omits a permission mode, the CLI uses its local settings, which may already allow writes. Claude’s `plan` and Codex’s `read-only` can start directly. Other supported overrides, including Claude’s explicit `default`, require individual approval. Check the mode and task preview carefully, especially for `bypassPermissions` and `danger-full-access`, which relax execution restrictions.
+
+All tasks in a batch wait for every approval. A refusal, a 25-second timeout or an unavailable confirmation UI cancels the entire batch before launch. Direct `/claude` and `/codex` commands still use the arguments you supply.
+
+### Delegated context
 
 The main model supplies each worker’s goal, relevant facts, constraints and references. This summary can omit context. Pi Chat also sends the current message text to each named built-in worker that receives a task, without automatically copying conversation history, images or document attachments. Separate requests if workers should see different text. Window handoffs use a separate summary. Inspect the completed task in F4 to check what was sent.
 

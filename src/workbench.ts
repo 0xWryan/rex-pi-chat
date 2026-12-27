@@ -1,6 +1,7 @@
 import type {Choice} from './panels.js';
 import {sessionGroup, type Session} from './sessions.js';
 import {runCounts, type SubagentRun, type SubagentAgent} from './subagents.js';
+import {agentStatusLabels, workflowPreview, workflowResult} from './subagent-presentation.js';
 import {toolArguments, type Item, type ToolItem} from './transcript.js';
 import {cleanText, clip, formatDuration, oneLine, redactError} from './text.js';
 import {tr} from './locale.js';
@@ -69,15 +70,8 @@ export function sessionRows(
 
 const statusLabels = {
   waiting: tr('等待', 'Waiting'),
-  pending: tr('排队', 'Queued'),
-  running: tr('运行中', 'Running'),
-  done: tr('完成', 'Done'),
-  failed: tr('失败', 'Failed'),
-  stopped: tr('停止', 'Stopped'),
+  ...agentStatusLabels,
   incomplete: tr('未完成', 'Incomplete'),
-  unreported: tr('未报告', 'Unreported'),
-  paused: tr('已暂停', 'Paused'),
-  delivered: tr('已投递', 'Delivered'),
 };
 function elapsed(ms?: number) {
   return ms === undefined ? '' : ' · ' + formatDuration(ms);
@@ -163,7 +157,11 @@ function progressLabel(run: SubagentRun) {
     ]
       .filter(Boolean)
       .join(' · ');
-  return statusLabels[run.status] + elapsed(run.durationMs);
+  const missing =
+    counts.unreported && run.status !== 'unreported'
+      ? ' · ' + counts.unreported + ' ' + statusLabels.unreported
+      : '';
+  return statusLabels[run.status] + missing + elapsed(run.durationMs);
 }
 
 export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
@@ -204,7 +202,7 @@ export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
       preview: [
         label,
         '',
-        ...(run.output ? [redactError(oneLine(run.output)).slice(0, 600), ''] : []),
+        ...(run.output ? [workflowPreview(run).slice(0, 600), ''] : []),
         ...run.agents.flatMap((a) => [a.name + ' · ' + statusLabels[a.status], latestActivity(a), '']),
       ],
     };
@@ -218,21 +216,8 @@ export function collaborationDetail(run: SubagentRun): string {
 }
 
 export function agentRows(run: SubagentRun): Choice[] {
-  const rows = run.output
-    ? [
-        ...run.agents,
-        {
-          id: run.id + ':result',
-          toolId: run.toolIds[0] ?? run.id,
-          name: tr('工作流结果', 'Workflow result'),
-          task: '',
-          status: run.status,
-          durationMs: run.durationMs,
-          activities: [],
-          output: run.output,
-        },
-      ]
-    : run.agents;
+  const result = workflowResult(run);
+  const rows = result ? [...run.agents, result] : run.agents;
   return rows.map((agent: SubagentAgent) => {
     const state = statusLabels[agent.status] + elapsed(agent.durationMs);
     const task = redactError(oneLine(agent.task));

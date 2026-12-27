@@ -3,6 +3,7 @@ import {Box, Text} from 'ink';
 import {memo} from 'react';
 
 import {HitBox} from './pointer.js';
+import {agentStatusLabels, workflowPreview, workflowResult} from './subagent-presentation.js';
 import {Spinner, useElapsedDuration} from './spinner.js';
 import {
   formatAgentUsage, runCounts, type SubagentAgent, type SubagentPhase, type SubagentRun, type SubagentStatus,
@@ -153,6 +154,7 @@ export const SubagentPanel = memo(function SubagentPanel({
   const {multiPhase, twoCol, innerWidth, leftWidth, rightWidth, hasSubtitle, bodyRows} = metrics;
   const borderColor = focused ? color.borderActive : color.border;
   const counts = runCounts(run);
+  const result = workflowResult(run);
   const finished = counts.done + counts.failed + counts.stopped;
   const isRunning = run.status === 'running' || run.status === 'pending';
 
@@ -180,11 +182,13 @@ export const SubagentPanel = memo(function SubagentPanel({
   const tokenSummary = (totalIn > 0 || totalOut > 0) && width >= 66
     ? `↑${shortTokens(totalIn)} ↓${shortTokens(totalOut)}`
     : '';
-  const progressText = [
-    `${finished}/${counts.total} agents`,
+  const progressText = clip([
+    run.status === 'paused' || run.status === 'unreported' || !counts.total ? agentStatusLabels[run.status] : '',
+    counts.total ? `${finished}/${counts.total} agents` : '',
+    counts.unreported && run.status !== 'unreported' ? counts.unreported + ' ' + agentStatusLabels.unreported : '',
     counts.delivered ? tr(`${counts.delivered} 已投递`, `${counts.delivered} delivered`) : '',
     tokenSummary,
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean).join(' · '), Math.max(8, innerWidth - 12));
 
   // Body list capacity (1 line reserved for column title)
   const listCapacity = Math.max(1, bodyRows - 1);
@@ -223,7 +227,8 @@ export const SubagentPanel = memo(function SubagentPanel({
     const durReserve = needsDecision ? 8 : showDur ? 7 : 0;
     const nameBudget = Math.max(4, rowWidth - 4 - durReserve);
     const taskInline = !twoCol && rowWidth >= 42 && agent.task ? '  ' + oneLine(agent.task) : '';
-    const label = redactError(agent.name + taskInline);
+    const state = agent.status === 'unreported' || agent.status === 'paused' ? agentStatusLabels[agent.status] + ' · ' : '';
+    const label = state + redactError(agent.name + taskInline);
     return <HitBox key={agent.id} width={rowWidth} height={1} flexShrink={0} overflow="hidden"
       backgroundColor={selected && colFocused ? color.selected : undefined}
       onPress={() => {
@@ -268,7 +273,7 @@ export const SubagentPanel = memo(function SubagentPanel({
       }
     }
   } else {
-    leftHeader = `Agents · ${finished}/${counts.total}`;
+    leftHeader = counts.total ? `Agents · ${finished}/${counts.total}` : tr('暂无子代理报告', 'No worker reports');
     const agentWin = visibleWindow(visibleAgents, safeAgentIdx, listCapacity);
     leftNodes = agentWin.slice.map((agent, idx) => renderAgentRow(agent, agentWin.start + idx, leftWidth, focused));
     if (twoCol) {
@@ -352,10 +357,14 @@ export const SubagentPanel = memo(function SubagentPanel({
       <Text color={borderColor}> │</Text>
     </Row>}
 
-    {/* Spacer */}
+    {/* Keep the same dock height when the workflow result arrives. */}
     <Row width={width}>
       <Text color={borderColor}>│</Text>
-      <Box width={width - 2} height={1}/>
+      {result ? <HitBox width={width - 2} height={1} onPress={() => { onFocus(); onInspectAgent(result); }}
+        aria-role="button" aria-label={result.name}>
+        <Cut text={' [R] ' + result.name + ' · ' + workflowPreview(run)} width={width - 2}
+          tone={result.status === 'failed' ? color.error : color.secondary}/>
+      </HitBox> : <Box width={width - 2} height={1}/>}
       <Text color={borderColor}>│</Text>
     </Row>
 

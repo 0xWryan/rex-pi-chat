@@ -610,6 +610,10 @@ export function formatHandoff(summary: string, from?: string, goal?: string): st
   return parts.join('\n\n');
 }
 
+function sharesReply(req: PeerRequest): boolean {
+  return req.type === 'prompt' && req.wait !== false;
+}
+
 function waitForTurnCompletion(
   chat: Chat,
   timeoutMs: number,
@@ -649,6 +653,10 @@ function waitForTurnCompletion(
 
     const check = () => {
       const snap = chat.snapshot();
+      if (snap.phase === 'switching' || snap.state?.sessionId !== initial.state?.sessionId) {
+        finish({ok: false, error: tr('伙伴会话已切换', 'Peer session changed')});
+        return;
+      }
       if (snap.phase === 'working') {
         sawWorking = true;
         return;
@@ -722,7 +730,11 @@ export function createChatPeerServer(
       if (typeof text !== 'string' || !text.trim()) return Promise.resolve(false);
       const preview = oneLine(text);
       if (!preview) return Promise.resolve(false);
-      return chat.confirmIncoming(`${action} · @${from}${tr('？', '?')}`, `${tr('预览', 'Preview')} · ${preview.slice(0, 240)}${preview.length > 240 ? '…' : ''} · ${oneLine(options.cwd)}`, signal);
+      // Keep the sharing permission visible even when a narrow terminal clips the title.
+      const share = sharesReply(req);
+      const title = share ? tr('回传回复 · ', 'Share reply · ') + action : action;
+      const label = share ? `${action} · @${from}` : tr('预览', 'Preview');
+      return chat.confirmIncoming(`${title} · @${from}${tr('？', '?')}`, `${label} · ${preview.slice(0, 240)}${preview.length > 240 ? '…' : ''} · ${oneLine(options.cwd)}`, signal);
     } : undefined,
     getInfo: () => server.getInfo(),
     getLastReply: () => latestTurnAssistantText(chat.snapshot().items),
@@ -743,7 +755,7 @@ export function createChatPeerServer(
       options.onIncoming?.(steering
         ? tr(`收到来自 @${sender} 的实时引导`, `Steering from @${sender}`)
         : tr(`收到来自 @${sender} 的编排任务`, `Task from @${sender}`));
-      const waiter = req.wait !== false
+      const waiter = sharesReply(req)
         ? waitForTurnCompletion(chat, req.timeoutMs ?? 15 * 60_000, signal)
         : undefined;
       let started = false;

@@ -2,10 +2,57 @@ import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+const reader = String.raw`
+def make_expect(master):
+    pending = bytearray()
+    def expect(text, timeout=10):
+        deadline = time.monotonic()+timeout
+        token = text.encode()
+        # Ink frames end at synchronized-output reset. OSC and startup logs
+        # can arrive outside a frame or together with the next redraw.
+        marker = b'' if text.startswith(('\x1b','[pi-chat startup]')) else b'\x1b[?2026l'
+        while True:
+            start = pending.find(token)
+            if start >= 0:
+                end = pending.find(marker, start+len(token))
+                if end >= 0:
+                    end += len(marker)
+                    matched = bytes(pending[:end])
+                    del pending[:end]
+                    return matched
+            remaining = deadline-time.monotonic()
+            if remaining <= 0 or not select.select([master],[],[],remaining)[0]: break
+            chunk = os.read(master,65536)
+            if not chunk: break
+            pending.extend(chunk)
+        raise AssertionError((text,pending[-1000:].decode(errors="replace")))
+    return expect
+`;
+
+test('PTY reader retains coalesced clipboard feedback and subsequent frames', () => {
+  const probe = String.raw`
+import os, select, time
+${reader}
+master, writer = os.pipe()
+osc = '\x1b]52;c;c2F2ZWQt\x1b\\'
+frame = b'\x1b[?2026l'
+os.write(writer, osc.encode()+b'Selection copied'+frame+b'Next frame'+frame)
+os.close(writer)
+expect = make_expect(master)
+assert expect(osc) == osc.encode()
+assert expect('Selection copied') == b'Selection copied'+frame
+assert expect('Next frame') == b'Next frame'+frame
+os.close(master)
+`;
+  const result = spawnSync('python3', ['-c', probe], {encoding: 'utf8', timeout: 5000});
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});
+
 // Drive the real launcher and bundled Pi. Keep the model offline, with a fresh
 // HOME and no provider variables. The only accepted request prefills a draft.
 const exercise = String.raw`
 import os, sys, tempfile, subprocess, fcntl, termios, struct, time, select, socket, json, pathlib, signal, hashlib
+${reader}
 root = os.getcwd()
 with tempfile.TemporaryDirectory(dir='/tmp') as home:
     master, slave = os.openpty()
@@ -27,7 +74,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     os.mkdir(project)
     if sys.argv[1]=='workbench':
         pathlib.Path(project,'AGENTS.md').write_text('Inspection test rules')
-    if sys.argv[1] in ('rename','collab'):
+    if sys.argv[1] in ('rename','collab','session-drafts','workflow'):
         session = pathlib.Path(project,'rename.jsonl')
         stamp = '2026-01-01T00:00:00.000Z'
         entries = [
@@ -42,6 +89,13 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             entries[2]['message']['content']=[dict(type='toolCall',id='tool1',name='orchestrate_agents',arguments=dict(tasks=tasks))]
             entries[2]['message']['stopReason']='toolUse'
             entries.append(dict(type='message',id='m3',parentId='m2',timestamp=stamp,message=dict(role='toolResult',toolCallId='tool1',toolName='orchestrate_agents',isError=False,content=[dict(type='text',text='Clean result')],details=dict(mode='parallel',results=results),timestamp=3)))
+        if sys.argv[1]=='workflow':
+            tasks=[dict(agent='worker',task=goal) for goal in ['Inspect','Verify']]
+            entries[2]['message']['content']=[dict(type='toolCall',id='wf',name='subagent',arguments=dict(tasks=tasks))]
+            entries[2]['message']['stopReason']='toolUse'
+            entries.append(dict(type='message',id='m3',parentId='m2',timestamp=stamp,message=dict(role='toolResult',
+                toolCallId='wf',toolName='subagent',isError=False,timestamp=3,details=dict(mode='parallel',results=[]),
+                content=[dict(type='text',text='Final notice\n'+'x'*124+'\nFull workflow tail')])))
         session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
         other = pathlib.Path(project,'other.jsonl')
         other.write_text(session.read_text().replace('test-rename','test-other').replace('Original prompt','Other prompt'))
@@ -81,6 +135,8 @@ for line in sys.stdin:
         data = dict(disposition='started')
     else: continue  # Leave all metadata pending to verify that it never blocks sending.
     print(json.dumps(dict(type='response',command=cmd,id=req['id'],success=True,data=data)),flush=True)
+    if cmd=='prompt' and req.get('message') not in ('queue-error-test','first-prompt'):
+        print(json.dumps(dict(type='extension_ui_request',id='ack',method='notify',message='RPC-RECEIVED',notifyType='info')),flush=True)
     if cmd=='prompt' and req.get('message')=='queue-error-test':
         while not pathlib.Path('finish-turn').exists():
             if os.getppid()==1: sys.exit(0)
@@ -92,16 +148,7 @@ for line in sys.stdin:
         args.extend(['--pi',str(fake),'--no-listen','--profile-startup'])
     proc = subprocess.Popen(args, cwd=project, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
     os.close(slave)
-    def expect(text, timeout=10):
-        end = time.monotonic()+timeout
-        buf = b''
-        while time.monotonic()<end:
-            if not select.select([master],[],[],0.1)[0]: continue
-            chunk = os.read(master,65536)
-            if not chunk: break
-            buf += chunk
-            if text.encode() in buf and (text.startswith(('\x1b','[pi-chat startup]')) or b'\x1b[?2026l' in buf.split(text.encode(),1)[1]): return buf
-        raise AssertionError((text,buf[-1000:].decode(errors="replace")))
+    expect = make_expect(master)
     def send(b):
         os.write(master,b)
     def request(payload):
@@ -159,9 +206,7 @@ for line in sys.stdin:
                 time.sleep(.25)
                 assert not sent.exists()
                 send(b'a')
-                for _ in range(50):
-                    if sent.exists(): break
-                    time.sleep(.04)
+                expect('RPC-RECEIVED')
                 assert 'Approved' in sent.read_text()
                 send(b'\x11')
                 expect('Ctrl+Q')
@@ -237,17 +282,33 @@ for line in sys.stdin:
             else:
                 send(b'\r')
                 gate.touch()
-            end = time.monotonic()+4
-            while not sent.exists() and time.monotonic()<end: time.sleep(.02)
-            time.sleep(.1)
-            requests = [json.loads(line) for line in sent.read_text().splitlines()]
-            assert len(requests)==1, requests
-            assert requests[0]['message']==('early-message-edited' if sys.argv[1]=='startup-edit' else 'early-message')
-            if sys.argv[1]=='startup-send': assert len(requests[0]['images'])==1
+            # Drain redraws while Pi starts. Waiting for the file with an unread
+            # PTY can block Ink's synchronous writes before it sends the RPC.
+            expect('RPC-RECEIVED')
             send(b'\x11')
             expect('Ctrl+Q')
             send(b'\x11')
             expect('[pi-chat startup] rpc_start=')
+            assert proc.wait(timeout=6)==0
+            requests = [json.loads(line) for line in sent.read_text().splitlines()]
+            assert len(requests)==1, requests
+            assert requests[0]['message']==('early-message-edited' if sys.argv[1]=='startup-edit' else 'early-message')
+            if sys.argv[1]=='startup-send': assert len(requests[0]['images'])==1
+            sys.exit(0)
+        if sys.argv[1]=='workflow':
+            expect('Final notice',20)
+            send(b'\x01')
+            expect('[R] Workflow result')
+            send(b'R')
+            expect('Full workflow tail')
+            send(b'\x1b')
+            expect('[R] Workflow result')
+            send(b'\x1b[63;2u')  # Kitty shifted question mark
+            expect('Shortcuts and usage')
+            send(b'\x1b')
+            expect('[R] Workflow result')
+            send(b'\x11')
+            expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
             sys.exit(0)
         if sys.argv[1]=='collab':
@@ -271,6 +332,54 @@ for line in sys.stdin:
             expect('Collaboration')
             send(b'\x1b')
             expect('Review changes')
+            send(b'\x01')
+            expect('s steer')
+            send(b's')
+            expect('Steer agent pi')
+            send(b'keep-this-draft')
+            expect('keep-this-draft')
+            send(b'\t')
+            expect('Enter View')
+            send(b'\x01')
+            expect('Esc close')
+            send(b's')
+            expect('Draft kept')
+            send(b'\t')
+            assert b'keep-this-draft' in expect('Enter View')
+            send(b'\x11')
+            expect('Ctrl+Q')
+            send(b'\x11')
+            expect('\x1b[?1049l')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
+        if sys.argv[1]=='session-drafts':
+            def switch_to(query):
+                send(b'\x02')
+                expect('Session hub')
+                send(query.encode())
+                expect('↳')
+                send(b'\r')
+                expect('⌕ '+query.lower())
+                send(b'\x1b')
+                expect(query+' prompt')
+            expect('Sample answer',20)
+            send(b'private-A')
+            expect('private-A')
+            send(b'\x13')
+            expect('Draft stashed')
+            switch_to('Other')
+            send(b'public-B')
+            expect('public-B')
+            send(b'\x13')
+            expect('Draft stashed')
+            switch_to('Original')
+            send(b'\x1a')
+            expect('private-A')
+            switch_to('Other')
+            send(b'\x13')
+            expect('public-B')
+            send(b'\x11')
+            expect('Ctrl+Q')
             send(b'\x11')
             expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
@@ -533,7 +642,8 @@ for line in sys.stdin:
             send(b'/window')
             expect('/window')
             send(b'\r')
-            expect('Manage windows')
+            # The title also appears on the loading frame, before Enter has a target.
+            expect('This window')
             send(b'\r')
             expect('Rename this window only')
             send(b'-new')
@@ -573,7 +683,7 @@ for line in sys.stdin:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'collab', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
+for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'collab', 'workflow', 'session-drafts', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

@@ -1065,6 +1065,13 @@ export async function runPeerTask(options: {
 
 const MAX_TRACKED_RUNS = 12;
 
+const initialProgress: Record<OrchestratedTaskSpec['target'], string> = {
+  claude: tr('正在启动 Claude Code…', 'Starting Claude Code…'),
+  codex: tr('正在启动 Codex…', 'Starting Codex…'),
+  pi: tr('正在启动独立 Pi…', 'Starting independent Pi…'),
+  peer: tr('正在连接 Pi Chat 伙伴…', 'Connecting to peer…'),
+};
+
 // Tracks live multi-runtime orchestration runs and emits PI_SUBAGENT_ASYNC_JSON snapshots for pi-chat's SubagentPanel.
 export class OrchestratorWidgetTracker {
   private readonly runs = new Map<string, AsyncStatusNode>();
@@ -1077,7 +1084,7 @@ export class OrchestratorWidgetTracker {
     return this.runs.size;
   }
 
-  startRun(runId: string, label: string, children: Array<{id: string; agent: string; kind: 'claude' | 'codex' | 'pi' | 'peer'; model?: string}>): void {
+  startRun(runId: string, label: string, children: Array<{id: string; agent: string; kind: OrchestratedTaskSpec['target']; model?: string}>): void {
     if (!this.runs.has(runId)) {
       while (this.runs.size >= MAX_TRACKED_RUNS) {
         const oldest = this.runs.keys().next().value;
@@ -1102,11 +1109,7 @@ export class OrchestratorWidgetTracker {
         state: 'running',
         startedAt: now,
         updatedAt: now,
-        progressText: child.kind === 'claude'
-          ? tr('正在启动 Claude Code…', 'Starting Claude Code…')
-          : child.kind === 'codex'
-            ? tr('正在启动 Codex…', 'Starting Codex…')
-            : tr('正在连接 Pi Chat 伙伴…', 'Connecting to peer…'),
+        progressText: initialProgress[child.kind],
         activity: {state: 'running', turnCount: 0, toolCount: 0},
       })),
     });

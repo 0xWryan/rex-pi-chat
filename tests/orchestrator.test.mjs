@@ -31,6 +31,64 @@ import {Transcript} from '../dist/transcript.js';
 
 const noop = () => {};
 
+test('initial widget distinguishes independent Pi from a peer before the first update', () => {
+  const tracker = new OrchestratorWidgetTracker();
+  tracker.startRun('initial', 'batch', ['pi', 'peer'].map(kind => ({id: kind, agent: kind, kind})));
+  const [pi, peer] = tracker.snapshot().runs[0].children;
+  assert.match(pi.progressText, /独立 Pi|independent Pi/);
+  assert.match(peer.progressText, /伙伴|peer/);
+});
+
+test('delegation checks every permission override before launching the batch', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'delegation-permissions-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const bin = join(cwd, 'fixture');
+  await writeFile(bin, [
+    '#!' + process.execPath,
+    'require("node:fs").appendFileSync("calls", JSON.stringify(process.argv.slice(2))+"\\n");',
+    'console.log(JSON.stringify(process.argv.includes("-p") ? {type:"result", result:"ok"} : {type:"turn.completed"}));',
+  ].join('\n'), {mode: 0o700});
+  for (const [key, value] of Object.entries({PI_CHAT_CLAUDE_BIN: bin, PI_CHAT_CODEX_BIN: bin, PI_CODING_AGENT_DIR: cwd})) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const tools = new Map();
+  orchestratorExtension({registerTool: tool => tools.set(tool.name, tool)});
+  const execute = (args, confirm, signal) => tools.get('orchestrate_agents').execute('permissions', args, signal, undefined,
+    {cwd, hasUI: Boolean(confirm), ui: {confirm, setWidget: noop}});
+  const tasks = [
+    {target: 'claude', permissionMode: 'bypassPermissions', task: 'task one token=hidden'},
+    {target: 'codex', sandbox: 'danger-full-access', task: 'task two'},
+  ];
+  const denied = /未获批准|Permission denied/;
+  await assert.rejects(execute(tasks[0]), denied);
+  const titles = [];
+  await assert.rejects(execute({tasks}, async (title, message, opts) => {
+    titles.push(title);
+    assert.equal(opts.timeout, 25000);
+    assert.doesNotMatch(message, /hidden/);
+    return titles.length === 1;
+  }), denied);
+  assert.deepEqual(titles, ['bypassPermissions · claude', 'danger-full-access · codex']);
+  const unexpectedApproval = () => assert.fail('invalid batches must not prompt');
+  await assert.rejects(execute({tasks: [tasks[0], {...tasks[1], sandbox: 'unknown'}]}, unexpectedApproval), /权限模式|permission mode/);
+  await assert.rejects(execute({tasks: [tasks[0], {...tasks[1], resumeId: '--option'}]}, unexpectedApproval), /标识|identifier/);
+  await assert.rejects(execute({...tasks[1], sandbox: 'unknown'}, () => true), /权限模式|permission mode/);
+  await assert.rejects(execute({...tasks[1], resumeId: '--option'}, () => true), /标识|identifier/);
+  const ac = new AbortController();
+  await assert.rejects(execute(tasks[1], () => { ac.abort(); return true; }, ac.signal), {name: 'AbortError'});
+  await assert.rejects(readFile(join(cwd, 'calls')), {code: 'ENOENT'});
+  const approved = await execute({tasks}, () => true);
+  assert.ok(approved.details.results.every(r => r.status === 'done'));
+  await execute({tasks: [{...tasks[0], permissionMode: 'plan'}, {...tasks[1], sandbox: 'read-only'}]});
+  const calls = (await readFile(join(cwd, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(calls.length, 4);
+  for (const flag of ['bypassPermissions', 'danger-full-access', 'plan', 'read-only']) {
+    assert.equal(calls.filter(args => args.includes(flag)).length, 1);
+  }
+});
+
 test('Codex refreshes active summaries and counts completion-only tools across all kinds', () => {
   const state = createCodexStreamState();
   const send = (type, item) => applyCodexStreamEvent(state, JSON.stringify({type, item}));

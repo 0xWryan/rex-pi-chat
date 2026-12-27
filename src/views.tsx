@@ -11,6 +11,7 @@ import {Icon, type IconName} from './icons.js';
 import {HitBox} from './pointer.js';
 import type {lineSelection} from './selection.js';
 import {Spinner} from './spinner.js';
+import {workflowPreview, workflowResult} from './subagent-presentation.js';
 import {clip, formatDuration, modelName, oneLine, parseError, redactError, shortTokens, thinkingName, tokenizePromptLine, widthOf, wrap, wrapRows} from './text.js';
 import {ansi, color, SPINNER_FRAMES} from './theme.js';
 import {
@@ -145,6 +146,7 @@ export type ChatRow = RenderedRow & {
   divider?: boolean;
   subagentRunId?: string;
   subagentAgentId?: string;
+  workflowResult?: boolean;
   supervisor?: {requestId: string; runId?: string; agent: string; resolved?: boolean};
   turnFiles?: TurnFileChange[];
 };
@@ -547,7 +549,7 @@ export function subagentRunRows(run: SubagentRun, width: number, open: boolean, 
   const counts = runCounts(run);
   const failed = run.status === 'failed' || counts.failed > 0;
   const headerTone = failed ? color.error : running ? color.secondary : color.muted;
-  const status = !running && counts.failed > 0
+  const status = run.status === 'failed' && counts.failed > 0
     ? {text: tr(`✗ ${counts.failed} 失败`, `✗ ${counts.failed} failed`), tone: color.error}
     : subagentStatusBadge(run.status, run.durationMs, spinner);
 
@@ -567,6 +569,16 @@ export function subagentRunRows(run: SubagentRun, width: number, open: boolean, 
     anchor,
   }];
 
+  const result = workflowResult(run);
+  if (result) {
+    rows.push({
+      text: clip(result.name + ' · ' + workflowPreview(run), Math.max(8, width - 4)),
+      tone: run.status === 'failed' ? color.error : color.secondary,
+      surface: color.tool, marker: '│', markerTone: color.border,
+      tool: 'workflow-result:' + run.id, subagentRunId: run.id, workflowResult: true,
+      continued: false, anchor,
+    });
+  }
   if (open) {
     const showPhases = run.phases.length > 1;
     for (const phase of run.phases) {
@@ -985,6 +997,7 @@ export function createChatLayout() {
     forkOrigin?: ForkOrigin,
     modelNames?: ModelNames,
     asyncSubagents?: AsyncStatusSnapshot,
+    palette = color,
   ) => {
     const tail = items.at(-1);
     const liveAnswer = tail?.kind === 'assistant' && tail.id.startsWith('stream') && !tail.reply;
@@ -1030,14 +1043,14 @@ export function createChatLayout() {
     const prefixFork = forkIndex !== undefined && forkIndex <= anchor ? forkOrigin : undefined;
     const liveFork = forkIndex !== undefined && forkIndex > anchor ? forkOrigin : undefined;
     const prefixAsync = prefixMatchesAsync(items, anchor, asyncSubagents) ? asyncSubagents : undefined;
-    if (!cache || cache.width !== width || cache.palette !== color || cache.model !== model
+    if (!cache || cache.width !== width || cache.palette !== palette || cache.model !== model
       || cache.forkOrigin !== prefixFork || cache.modelNames !== modelNames
       || cache.asyncSubagents !== prefixAsync
       || cache.expanded !== expanded || cache.focused !== focused
       || cache.items.length !== anchor || !cache.items.every((item, i) => item === items[i])) {
       const prefix = items.slice(0, anchor);
       cache = {items: prefix, rows: chatRowsAt(prefix, width, expanded, focused, model, 0, 0, prefixFork, modelNames, prefixAsync),
-        width, expanded, focused, model, forkOrigin: prefixFork, modelNames, asyncSubagents: prefixAsync, palette: color};
+        width, expanded, focused, model, forkOrigin: prefixFork, modelNames, asyncSubagents: prefixAsync, palette};
     }
     const live = chatRowsAt(items.slice(anchor), width, expanded, focused, model, 0, anchor, liveFork, modelNames, asyncSubagents);
     return cache.rows.concat(live);
@@ -1079,7 +1092,7 @@ function chatRowsAt(
   const subagents = indexSubagents(items, asyncSubagents);
   const multiToolIds = new Set<string>();
   for (const run of subagents.runs) {
-    if (isMultiAgentRun(run)) {
+    if (isMultiAgentRun(run) || run.output) {
       for (const id of run.toolIds) multiToolIds.add(id);
     }
   }
@@ -1362,11 +1375,11 @@ export const TranscriptRow = memo(function TranscriptRow({row, width, highlight,
 
 export type ContextGauge = {icon: string; label: string; tone: string; tokens?: string};
 
-export function contextGauge(state: Snapshot): ContextGauge | undefined {
+export function contextGauge(state: Pick<Snapshot, 'stats'>, palette = color): ContextGauge | undefined {
   const percent = state.stats?.contextUsage?.percent;
   if (percent == null || !Number.isFinite(percent)) return undefined;
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-  const tone = clamped >= 85 ? color.error : clamped >= 70 ? color.warning : color.muted;
+  const tone = clamped >= 85 ? palette.error : clamped >= 70 ? palette.warning : palette.muted;
   const icon = ['○', '◔', '◑', '◕', '●'][Math.round(clamped / 25)]!;
   const usage = state.stats?.contextUsage;
   const tokens = usage?.tokens != null && usage.contextWindow > 0

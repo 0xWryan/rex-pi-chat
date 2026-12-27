@@ -7,8 +7,41 @@ import test from 'node:test';
 import {resolveLanguage, readLanguage, saveLanguage} from '../dist/locale.js';
 import {commandChoices, slashItems} from '../dist/command-palette.js';
 import {canExecute, executeBuiltin} from '../dist/command-executor.js';
-import {dispatchControl} from '../dist/keyboard.js';
+import {dispatchCompletion, dispatchControl, routeKey} from '../dist/keyboard.js';
 import {buildHandoffPacket, formatHandoff} from '../dist/peer-bus.js';
+
+test('preview, startup, dialogs and search take precedence over draft shortcuts', () => {
+  const state = {drafting: true, selected: true, armed: true, searching: true, dialog: true, offline: true};
+  assert.equal(routeKey('q', {ctrl: true}, {...state, preview: true}), 'closePreview');
+  assert.equal(routeKey('q', {ctrl: true}, {...state, small: true}), 'quit');
+  assert.equal(routeKey('', {escape: true}, state), 'cancelStartup');
+  assert.equal(routeKey('r', {ctrl: true}, state), 'dialog');
+  assert.equal(routeKey('r', {ctrl: true}, {...state, dialog: false}), 'retry');
+  assert.equal(routeKey('z', {super: true}, state), 'ignore');
+  assert.equal(routeKey('', {escape: true}, {...state, armed: false, dialog: false}), 'find');
+  assert.equal(routeKey('', {escape: true}, {drafting: true, selected: true}), 'clearSelection');
+});
+
+test('completion wraps after results shrink and leaves modified Enter to the composer', () => {
+  let index = 5;
+  const calls = [];
+  const actions = {
+    select: (update) => {
+      index = update(index);
+    },
+    dismiss: () => calls.push('dismiss'),
+    choose: (only) => calls.push(only),
+  };
+  assert.equal(dispatchCompletion({downArrow: true}, 3, actions), true);
+  assert.equal(index, 0);
+  dispatchCompletion({upArrow: true}, 3, actions);
+  assert.equal(index, 2);
+  assert.equal(dispatchCompletion({return: true, shift: true}, 3, actions), false);
+  assert.equal(dispatchCompletion({return: true, meta: true}, 3, actions), false);
+  assert.equal(dispatchCompletion({tab: true}, 0, actions), false);
+  for (const key of [{tab: true}, {return: true}, {escape: true}]) dispatchCompletion(key, 3, actions);
+  assert.deepEqual(calls, [true, false, 'dismiss']);
+});
 
 test('language uses CLI, environment, saved preference, then POSIX locale in order', () => {
   const env = {PI_CHAT_LANG: 'zh-CN', LC_ALL: 'en_US', LC_MESSAGES: 'zh_TW', LANG: 'en_US.UTF-8'};

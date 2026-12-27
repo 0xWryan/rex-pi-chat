@@ -1,7 +1,42 @@
 import type {ExtensionContext} from '@earendil-works/pi-coding-agent';
 import {tr} from './locale.js';
 import type {OrchestratedTaskSpec} from './orchestrator.js';
-import {attachmentMarker} from './text.js';
+import {attachmentMarker, oneLine, redactError} from './text.js';
+
+export const claudeModes = ['default', 'plan', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk'];
+export const codexSandboxes = ['read-only', 'workspace-write', 'danger-full-access'];
+
+// Only model-initiated delegation passes through this gate. Confirm all overrides
+// before starting any worker, including worktree creation or peer delivery.
+export async function approveDelegationModes(
+  specs: readonly OrchestratedTaskSpec[], ctx: ExtensionContext, signal?: AbortSignal,
+): Promise<void> {
+  const approvals: {spec: OrchestratedTaskSpec; mode: string}[] = [];
+  for (const spec of specs) {
+    if (spec.target !== 'codex' && spec.target !== 'claude') continue;
+    if ([spec.model, spec.resumeId].some(value => value?.trim().startsWith('-'))) {
+      throw new Error(tr('模型或会话标识无效', 'Invalid model or session identifier'));
+    }
+    const codex = spec.target === 'codex';
+    const mode = codex ? spec.sandbox : spec.permissionMode;
+    if (mode === undefined || mode === (codex ? 'read-only' : 'plan')) continue;
+    const known = codex ? codexSandboxes : claudeModes;
+    if (!known.includes(mode)) throw new Error(tr('委派权限模式无效', 'Invalid delegation permission mode'));
+    approvals.push({spec, mode});
+  }
+  for (const {spec, mode} of approvals) {
+    signal?.throwIfAborted();
+    const title = mode + ' · ' + spec.target;
+    const warning = mode === 'bypassPermissions' || mode === 'danger-full-access'
+      ? tr('允许关闭权限保护？', 'Allow disabling permission safeguards?')
+      : tr('允许覆盖本地权限设置？', 'Override local permissions?');
+    const message = warning + ' ' + redactError(oneLine(spec.task)).slice(0, 240);
+    if (!ctx.hasUI || await ctx.ui.confirm(title, message, {signal, timeout: 25_000}) !== true) {
+      throw new Error(tr('权限未获批准，整批任务均未启动', 'Permission denied. No tasks in this batch started.'));
+    }
+    signal?.throwIfAborted();
+  }
+}
 
 // Read the active branch once per batch. Never borrow a queued draft or a sibling session.
 export function currentRequest(manager?: ExtensionContext['sessionManager']): string {

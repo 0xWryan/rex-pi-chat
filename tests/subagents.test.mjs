@@ -19,9 +19,151 @@ import {notificationSequence} from '../dist/terminal.js';
 import {cleanText, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {Transcript, toolArguments} from '../dist/transcript.js';
+import {agentRows, collaborationRows} from '../dist/workbench.js';
 import {chatRows, createChatLayout, layoutFor, turnFileChanges} from '../dist/views.js';
 
 const noop = () => {};
+
+test('paused, stopped and unreported workers do not count as successful completions', () => {
+  const results = ['done', 'failed', 'paused', 'stopped', 'unreported'].map(status => ({status}));
+  assert.equal(activeDetailsActivity('subagent', {mode: 'parallel', results}),
+    'Running subagents · 1/5 done · 1 failed · 1 stopped · 1 paused · 1 unreported');
+});
+
+test('workflow result is accessible in F4, the inline card and Ctrl+A without counting it as a worker', () => {
+  for (const status of ['failed', 'stopped', 'paused', 'unreported']) {
+    const output = 'Final notice token=private\nsecond line';
+    const tool = {kind: 'tool', name: 'subagent', id: 'workflow', status: 'done', output: 'launch',
+      args: {tasks: [{agent: 'a', task: 'A'}, {agent: 'b', task: 'B'}]},
+      details: {mode: 'parallel', asyncId: 'async', results: []}, asyncResult: {status, output}};
+    const [run] = indexSubagents([tool]).runs;
+    const [row] = collaborationRows([run]);
+    const detail = agentRows(run).at(-1).collabAgent;
+    assert.equal(detail.output, output);
+    assert.equal(detail.status, status);
+    assert.equal(runCounts(run).total, 2);
+    assert.equal(runCounts(run).unreported, 2);
+    for (const expanded of [new Set(), new Set([run.id])]) {
+      const result = chatRows([tool], 100, expanded).filter(r => r.workflowResult);
+      assert.equal(result.length, 1);
+      assert.equal(result[0].subagentRunId, run.id);
+      assert.match(result[0].text, /Final notice token=\*\*\*/);
+      assert.doesNotMatch(result[0].text, /private|launch/);
+    }
+    for (const width of [32, 80, 120]) {
+      const props = {run, runIndex: 0, runCount: 1, width, maxHeight: 12, focused: true,
+        column: 'left', selectedPhase: 0, selectedAgent: 0, busy: false,
+        onFocus: noop, onClose: noop, onSelectPhase: noop, onSelectAgent: noop, onInspectAgent: noop};
+      const panel = cleanText(renderToString(createElement(SubagentPanel, props), {columns: width}));
+      assert.match(panel, /\[R\] 工作流结果/);
+      assert.match(panel, /未报告/);
+      assert.doesNotMatch(panel, /未报告.*· 2 未报告/);
+      if (width >= 80) assert.match(panel, /Final notice token=\*\*\*/);
+      assert.doesNotMatch(panel + row.preview.join(' '), /private|launch/);
+      assert.ok(panel.split('\n').every(line => widthOf(line) <= width));
+    }
+  }
+});
+
+test('named synchronous workflows retain live widget workers without declared tasks', () => {
+  const tool = {kind: 'tool', name: 'subagent', id: 'sync', status: 'running', args: {workflow: 'review'}, output: ''};
+  const children = [{id: 'a', agent: 'alpha', state: 'running'}, {id: 'b', agent: 'beta', state: 'done'}];
+  const widget = {runs: [{id: 'sync', state: 'running', children}]};
+  for (const view of ['panel', 'delegation']) {
+    const {runs, byFirstToolId} = indexSubagents([tool], widget, 0, view);
+    assert.equal(runs.length, 1);
+    const [run] = runs;
+    assert.equal(byFirstToolId.get(tool.id), run);
+    assert.deepEqual(run.agents.map(a => [a.runId, a.status]), [['a', 'running'], ['b', 'done']]);
+  }
+});
+
+test('sync positional keys follow their declared slots without a widget and respect explicit keys', () => {
+  for (const mode of ['chain', 'parallel']) {
+    const tasks = ['A', 'B', 'C'].map(task => ({agent: 'worker', task}));
+    tasks[2].key = 'custom';
+    const args = mode === 'chain' ? {chain: tasks} : {tasks};
+    const keys = [mode === 'chain' ? 'step-2' : 'task-2', 'step:0', 'step:2'];
+    const results = keys.map(workflowKey => ({workflowKey, agent: 'worker', exitCode: 0, finalOutput: workflowKey}));
+    const tool = {kind: 'tool', name: 'subagent', id: 'sync', status: 'done', args, output: '',
+      details: {mode: 'workflow', workflow: mode, results}};
+    for (const view of ['panel', 'delegation']) {
+      const [run] = indexSubagents([tool], undefined, 0, view).runs;
+      assert.deepEqual(run.agents.map(a => [a.task, a.output]), [['A', keys[1]], ['B', keys[0]], ['C', ''], ['', keys[2]]]);
+    }
+  }
+});
+
+test('sync workflow results follow explicit indices and keys in both views', () => {
+  const tasks = ['A', 'B'].map(task => ({agent: 'worker', task, key: task}));
+  for (const mode of ['parallel', 'chain']) {
+    for (const identity of [[{index: 1}, {index: 0}], [{workflowKey: 'B'}, {workflowKey: 'A'}]]) {
+      const results = identity.map((id, i) => ({...id, agent: 'worker', exitCode: 0, finalOutput: i ? 'answer A' : 'answer B'}));
+      const args = mode === 'chain' ? {chain: tasks} : {tasks};
+      const tool = {kind: 'tool', name: 'subagent', id: 'sync', status: 'done', args, output: '',
+        details: {mode: 'workflow', workflow: mode, results}};
+      for (const view of ['panel', 'delegation']) {
+        const [run] = indexSubagents([tool], undefined, 0, view).runs;
+        assert.deepEqual(run.agents.map(a => [a.task, a.output]), [['A', 'answer A'], ['B', 'answer B']]);
+      }
+    }
+  }
+});
+
+test('partial sync results and summary-only workflows never invent worker verdicts', () => {
+  const tasks = [{agent: 'a', task: 'A'}, {agent: 'b', task: 'B'}];
+  for (const mode of ['parallel', 'chain']) {
+    const args = mode === 'chain' ? {chain: tasks} : {tasks};
+    const tool = {kind: 'tool', name: 'subagent', id: 'sync', status: 'done', args, output: 'Summary'};
+    for (const view of ['panel', 'delegation']) {
+      const run = (results, status = 'done') => indexSubagents([{...tool, status, details: {mode, results}}], undefined, 0, view).runs[0];
+      const partial = run([{agent: 'b', status: 'failed', error: 'failed B'}]);
+      assert.deepEqual(partial.agents.map(a => [a.task, a.status]), [['A', 'unreported'], ['B', 'failed']]);
+      assert.equal(partial.status, 'failed');
+      for (const status of ['done', 'failed', 'stopped']) {
+        const summary = run([], status);
+        assert.equal(summary.output, 'Summary');
+        assert.equal(summary.status, status);
+        assert.ok(summary.agents.every(a => a.status === 'unreported' && !a.output));
+      }
+    }
+  }
+});
+
+test('duplicate and invalid result indices cannot claim another task', () => {
+  const tasks = ['A', 'B'].map(task => ({agent: 'worker', task}));
+  const results = [1, 1, -1, 3].map((index, i) => ({index, agent: 'worker', exitCode: 0, output: String(i)}));
+  const tool = {kind: 'tool', name: 'subagent', id: 'sync', status: 'done', args: {tasks}, output: '',
+    details: {mode: 'parallel', results}};
+  const [run] = indexSubagents([tool]).runs;
+  assert.deepEqual(run.agents.map(a => [a.task, a.output]), [['A', ''], ['B', '0'], ['', '1'], ['', '2'], ['', '3']]);
+});
+
+test('a stopped synchronous tool cannot keep running through a stale widget', () => {
+  const tasks = [{target: 'pi', task: 'A'}, {target: 'codex', task: 'B'}];
+  const tool = {kind: 'tool', name: 'orchestrate_agents', id: 'sync', status: 'stopped', args: {tasks}, output: ''};
+  const widget = {runs: [{id: 'sync', state: 'running', children: [
+    {id: 'sync-0', state: 'failed'}, {id: 'sync-1', state: 'running', progressText: 'old'},
+  ]}]};
+  const [run] = indexSubagents([tool], widget).runs;
+  assert.equal(run.status, 'stopped');
+  assert.deepEqual(run.agents.map(a => a.status), ['failed', 'unreported']);
+  assert.equal(run.agents[1].output, '');
+});
+
+test('batched notifications never assign the shared body to an individual run', () => {
+  for (const early of [false, true]) {
+    const tr = new Transcript();
+    const notify = () => tr.message({role: 'custom', customType: 'subagent-notify', content: 'Summary A and B',
+      details: {runs: [{runId: 'a', status: 'completed'}, {runId: 'b', status: 'failed', output: 'only B'}, {runId: 'c'}]}});
+    if (early) notify();
+    for (const id of ['a', 'b', 'c']) tr.tool(id, {name: 'subagent', status: 'done', output: 'launch',
+      details: {mode: 'single', asyncId: id, results: []}});
+    if (!early) notify();
+    const runs = indexSubagents(tr.snapshot(), undefined, 2, 'delegation').runs;
+    assert.deepEqual(runs.map(r => [r.status, r.agents[0].output]), [['done', ''], ['failed', 'only B'], ['unreported', '']]);
+  }
+});
 
 test('Worker errors are masked in the expanded transcript and Pi panel', () => {
   const error = 'api_key=sk-FAKEDEMO12345678';

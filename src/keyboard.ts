@@ -1,4 +1,62 @@
+import type {Key} from 'ink';
 import type {MenuKind} from './app-helpers.js';
+
+type KeyboardState = {
+  preview: boolean;
+  small: boolean;
+  dialog: boolean;
+  searching: boolean;
+  drafting: boolean;
+  selected: boolean;
+  armed: boolean;
+  offline: boolean;
+};
+
+// Resolve exclusive layers before command shortcuts or text editing.
+export function routeKey(input: string, key: Key, state: KeyboardState) {
+  const name = input.toLowerCase();
+  const cancel = key.escape || (key.ctrl && input === 'c');
+  const composer = state.drafting && !state.small && !state.dialog && !state.searching;
+  if (key.super) {
+    if (key.ctrl || key.meta || state.preview || !composer) return 'ignore';
+    if (name === 'z') return 'undo';
+    if (key.shift) return 'ignore';
+    if (name === 'x') return 'cut';
+    if (name === 'a') return 'selectAll';
+    if (name === 'c') return 'copy';
+    return 'ignore';
+  }
+  if (state.preview) {
+    if (cancel || (key.ctrl && input === 'q')) return 'closePreview';
+    return !key.ctrl && name === 'o' ? 'openPreview' : 'ignore';
+  }
+  if (state.armed && cancel) return 'cancelStartup';
+  if (!state.dialog && state.offline && key.ctrl && name === 'r') return 'retry';
+  if (composer && key.escape && state.selected) return 'clearSelection';
+  if (key.ctrl && name === 'q') return 'quit';
+  if (state.small) return 'ignore';
+  if (key.ctrl && name === 'y') return 'toggleMouse';
+  if (state.dialog) return 'dialog';
+  return state.searching ? 'find' : 'workspace';
+}
+
+export function dispatchCompletion(
+  key: Key,
+  count: number,
+  actions: {
+    dismiss: () => void;
+    select: (update: (previous: number) => number) => void;
+    choose: (completeOnly: boolean) => void;
+  },
+) {
+  if (!count) return false;
+  if (key.escape) actions.dismiss();
+  else if (key.upArrow || key.downArrow) {
+    actions.select((old) => (Math.max(0, Math.min(old, count - 1)) + (key.upArrow ? -1 : 1) + count) % count);
+  } else if (key.tab || (key.return && !key.shift && !key.meta)) actions.choose(Boolean(key.tab));
+  else return false;
+  return true;
+}
 
 type ShortcutActions = {
   openMenu: (kind: MenuKind) => void;

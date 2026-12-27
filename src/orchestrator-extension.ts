@@ -8,7 +8,7 @@ import {
   buildOrchestrationDetails, OrchestratorWidgetTracker, runClaudeCli, runCodexCli, runPeerTask,
   type OrchestratedTaskResult, type OrchestratedTaskSpec,
 } from './orchestrator.js';
-import {currentRequest, delegationPrompt} from './delegation.js';
+import {approveDelegationModes, claudeModes, codexSandboxes, currentRequest, delegationPrompt} from './delegation.js';
 import {runPiWorker} from './pi-worker.js';
 import {callPeer, findPeer, listPeers, peersDir} from './peer-bus.js';
 import {errorText, oneLine} from './text.js';
@@ -68,8 +68,10 @@ const TASK_SPEC_SCHEMA = {
     peer: {type: 'string', description: 'Target pi-chat peer name or id (required when target is "peer").'},
     model: {type: 'string', description: 'Optional model alias/id (for target "claude" or "codex").'},
     resumeId: {type: 'string', description: 'Optional session/thread id to resume a previous Claude or Codex worker.'},
-    permissionMode: {type: 'string', description: 'Optional Claude permission mode (e.g. default, plan, acceptEdits, bypassPermissions).'},
-    sandbox: {type: 'string', description: 'Optional Codex sandbox mode (read-only, workspace-write, danger-full-access) when target is "codex".'},
+    permissionMode: {type: 'string', enum: claudeModes,
+      description: 'Claude only. Omit to inherit local settings. Explicit overrides other than plan require user confirmation.'},
+    sandbox: {type: 'string', enum: codexSandboxes,
+      description: 'Codex only. Omit to inherit local settings. Write access requires user confirmation.'},
     worktree: {type: 'string', description: 'Optional Git worktree branch slug to isolate Claude or Codex edits.'},
     wait: {type: 'boolean', description: 'For target "peer": wait for reply (default true) or fire-and-forget (false).'},
     steerIfBusy: {type: 'boolean', description: 'For target "peer": steer if the peer is currently working.'},
@@ -87,8 +89,8 @@ const ORCHESTRATE_PARAMS = {
     peer: {type: 'string', description: 'Single-task target peer name/id.'},
     model: {type: 'string', description: 'Single-task Claude or Codex model.'},
     resumeId: {type: 'string', description: 'Single-task Claude session_id or Codex thread_id to resume.'},
-    permissionMode: {type: 'string', description: 'Single-task Claude permission mode.'},
-    sandbox: {type: 'string', description: 'Single-task Codex sandbox mode (read-only, workspace-write, danger-full-access).'},
+    permissionMode: TASK_SPEC_SCHEMA.properties.permissionMode,
+    sandbox: TASK_SPEC_SCHEMA.properties.sandbox,
     worktree: {type: 'string', description: 'Single-task Git worktree branch slug.'},
     wait: {type: 'boolean', description: 'Wait for peer completion (default true).'},
     steerIfBusy: {type: 'boolean', description: 'Steer peer if currently busy.'},
@@ -251,6 +253,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         };
       }
 
+      await approveDelegationModes(specs, ctx, signal);
       const batchId = _toolCallId || `orch-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
       const childMeta = specs.map((spec, idx) => ({
         id: `${batchId}-${idx}`,
