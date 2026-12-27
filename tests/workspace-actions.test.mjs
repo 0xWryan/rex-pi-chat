@@ -1,7 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createPlanReview} from '../dist/plan-review.js';
+import {createPlanReview, sendPlanPrompt} from '../dist/plan-review.js';
 import {createMenuActions} from '../dist/menu-actions.js';
+
+test('a rejected plan send leaves no review for the next turn', async () => {
+  const pending = {};
+  assert.equal(await sendPlanPrompt({prompt: async () => false}, pending, 'inspect'), false);
+  assert.equal(pending.current, undefined);
+});
+
+test('a late plan rejection cannot cancel a newer attachment-only review', async () => {
+  const pending = {};
+  const first = Promise.withResolvers();
+  const old = sendPlanPrompt({prompt: () => first.promise}, pending, 'inspect');
+  const files = [{name: 'notes.txt'}];
+  const chat = {
+    async prompt(text, attachments, source, recovery) {
+      assert.match(text, /附件|attachments/);
+      assert.equal(attachments, files);
+      assert.equal(source, 'local');
+      assert.equal(recovery, '');
+      return true;
+    },
+  };
+  assert.equal(await sendPlanPrompt(chat, pending, '', files), true);
+  const active = pending.current;
+  assert.ok(active);
+  first.resolve(false);
+  assert.equal(await old, false);
+  assert.equal(pending.current, active);
+});
 
 function reviewFixture() {
   const state = {state: {sessionId: 'source'}, phase: 'ready'};
@@ -24,7 +52,7 @@ function reviewFixture() {
     },
     {
       setPlanMode: (on) => changes.push(on ? 'plan' : 'execute'),
-      pendingPlanReviewRef: {current: true},
+      pendingPlanReviewRef: {current: Symbol()},
       copyText: () => changes.push('copy'),
     },
   );

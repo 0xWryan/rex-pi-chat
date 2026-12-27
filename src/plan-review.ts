@@ -4,9 +4,33 @@ import {type Choice} from './panels.js';
 import {cleanText} from './text.js';
 import {type RefObject} from 'react';
 import {type ActionContext} from './action-context.js';
+import {type Attachment} from './attachments.js';
+import {buildPlanPrompt} from './inspector.js';
+
+export type PendingPlanReview = RefObject<symbol | undefined>;
+
+export async function sendPlanPrompt(
+  chat: ActionContext['chat'],
+  pending: PendingPlanReview,
+  text: string,
+  files: Attachment[] = [],
+) {
+  // A rejected send can settle after another request has taken over.
+  const request = Symbol();
+  pending.current = request;
+  let accepted = false;
+  try {
+    const goal =
+      text || tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments');
+    accepted = await chat.prompt(buildPlanPrompt(goal), files, 'local', text);
+    return accepted;
+  } finally {
+    if (!accepted && pending.current === request) pending.current = undefined;
+  }
+}
 
 type PlanActions = {
-  pendingPlanReviewRef: RefObject<boolean>;
+  pendingPlanReviewRef: PendingPlanReview;
   setPlanMode: (enabled: boolean) => void;
   copyText: (text: string, success: () => void) => void;
 };
@@ -47,7 +71,7 @@ export function createPlanReview(context: ActionContext, actions: PlanActions) {
         action: () => {
           if (!guardReady(tr('执行计划', 'Execute plan'))) return;
           setPlanMode(false);
-          pendingPlanReviewRef.current = false;
+          pendingPlanReviewRef.current = undefined;
           void chat.prompt(
             tr(
               '方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。',

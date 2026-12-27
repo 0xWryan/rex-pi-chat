@@ -44,6 +44,7 @@ type ScreenActions = {
   onModel: () => void;
   onThinking: () => void;
   onManage: () => void;
+  onSelectPicture: (picture: Picture) => void;
   onContext: () => void;
   onStop: () => void;
   onSubagents: () => void;
@@ -100,7 +101,6 @@ type ScreenProps = {
   feedback?: Feedback;
   preview?: Picture;
   previewError?: string;
-  showPicture: (picture: Picture) => void;
   expandedReply?: ChatRow['reply'];
   check?: {id: string; action: IconName};
   planMode: boolean;
@@ -134,7 +134,6 @@ export function ChatScreen(props: ScreenProps) {
     feedback,
     preview,
     previewError,
-    showPicture,
     expandedReply,
     check,
     planMode,
@@ -203,6 +202,7 @@ export function ChatScreen(props: ScreenProps) {
       onModel: () => callbacksRef.current.onModel(),
       onThinking: () => callbacksRef.current.onThinking(),
       onManage: () => callbacksRef.current.onManage(),
+      onSelectPicture: (picture: Picture) => callbacksRef.current.onSelectPicture(picture),
       onContext: () => callbacksRef.current.onContext(),
       onStop: () => callbacksRef.current.onStop(),
       onSubagents: () => callbacksRef.current.onSubagents(),
@@ -408,7 +408,7 @@ export function ChatScreen(props: ScreenProps) {
                     (overlayRect ? (
                       <Box height={previewRows} />
                     ) : (
-                      <PictureStrip pictures={pictures} width={w} onSelect={showPicture} />
+                      <PictureStrip pictures={pictures} width={w} onSelect={ui.onSelectPicture} />
                     ))}
                   {showWidgetDock && <ExtensionWidgets widgets={aboveWidgets} width={w} theme={palette} />}
                 </Box>

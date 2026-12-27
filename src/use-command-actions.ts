@@ -12,7 +12,7 @@ import {
 import {maxBytes} from './attachments.js';
 import {draft, replaceSlash, prependDraft, type Draft} from './editor.js';
 import {gitDiffIndex} from './git.js';
-import {buildPlanPrompt} from './inspector.js';
+import {sendPlanPrompt, type PendingPlanReview} from './plan-review.js';
 import {type Choice, type SlashItem} from './panels.js';
 import {canExecute, executeBuiltin} from './command-executor.js';
 import {handoffCommand} from './peer-menu.js';
@@ -29,7 +29,7 @@ import {type PeerServer} from './peer-bus.js';
 type CommandActions = {
   planMode: boolean;
   setPlanMode: (on: boolean) => void;
-  pendingPlanReviewRef: RefObject<boolean>;
+  pendingPlanReviewRef: PendingPlanReview;
   picking: RefObject<boolean>;
   resolvingPastes: RefObject<number>;
   peerServer?: PeerServer;
@@ -201,14 +201,13 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         if (arg) {
           if (!guardReady(tr('启动 Plan 规划', 'Start planning'))) return;
           setPlanMode(true);
-          pendingPlanReviewRef.current = true;
-          void chat.prompt(buildPlanPrompt(arg), [], 'local', arg);
+          void sendPlanPrompt(chat, pendingPlanReviewRef, arg);
           return;
         }
         {
           const next = !planMode;
           setPlanMode(next);
-          if (!next) pendingPlanReviewRef.current = false;
+          if (!next) pendingPlanReviewRef.current = undefined;
           showFeedback(
             next
               ? tr(
@@ -427,13 +426,9 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       return;
     }
     agentPanel.closeFinished();
-    const outgoing = planMode ? buildPlanPrompt(rawText) : rawText;
-    if (planMode) pendingPlanReviewRef.current = true;
-    void chat.prompt(outgoing, [], 'local', rawText).then((ok) => {
-      if (ok === false) {
-        if (planMode) pendingPlanReviewRef.current = false;
-        restoreRejected(saved, [], targetSession, prevDraftSeq);
-      }
+    const request = planMode ? sendPlanPrompt(chat, pendingPlanReviewRef, rawText) : chat.prompt(rawText);
+    void request.then((ok) => {
+      if (!ok) restoreRejected(saved, [], targetSession, prevDraftSeq);
     });
   }
 
@@ -524,18 +519,11 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
 
     if (live.phase === 'ready') {
       agentPanel.closeFinished();
-      const outgoing = planMode
-        ? buildPlanPrompt(
-            prevDraft.text ||
-              tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments'),
-          )
-        : prevDraft.text;
-      if (planMode) pendingPlanReviewRef.current = true;
-      void chat.prompt(outgoing, prevFiles, 'local', prevDraft.text).then((ok) => {
-        if (ok === false) {
-          if (planMode) pendingPlanReviewRef.current = false;
-          restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
-        }
+      const request = planMode
+        ? sendPlanPrompt(chat, pendingPlanReviewRef, prevDraft.text, prevFiles)
+        : chat.prompt(prevDraft.text, prevFiles);
+      void request.then((ok) => {
+        if (!ok) restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     } else if (mode === 'followUp') {
       void chat.followUp(prevDraft.text, prevFiles).then((ok) => {

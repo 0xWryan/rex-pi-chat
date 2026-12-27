@@ -20,15 +20,16 @@ export function useSessionActions(context: ActionContext, options: SessionOption
   const {historySearch, safeSelection, changeArchive, closeMenu, newSession, restoreList, openMenu} = options;
   const {menu, query, setMenu, setField, setSelection, setQuery, serial} = dialog;
   const sessionId = state.state?.sessionId;
+  const {editorSessionId} = context.sessionEditor;
   const extension = state.dialog;
   // Load checkpoints only after the previous session's dialogs have been cleared.
   const [forkTarget, setForkTarget] = useState<string>();
   const openFork = useEffectEvent(() => openMenu('fork'));
   useEffect(() => {
-    if (!forkTarget) return;
+    if (!forkTarget || editorSessionId !== sessionId) return;
     setForkTarget(undefined);
     if (forkTarget === sessionId && !extension && !menu && state.phase === 'ready') openFork();
-  }, [forkTarget, sessionId, extension, menu, state.phase]);
+  }, [forkTarget, sessionId, editorSessionId, extension, menu, state.phase]);
   function newFromHub() {
     if (!historySearch || extension) return;
     closeMenu();

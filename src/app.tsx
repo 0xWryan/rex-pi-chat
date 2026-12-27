@@ -131,7 +131,7 @@ export function App({
     updatePlan(on);
   }
   const [todoExpanded, setTodoExpanded] = useState(false);
-  const pendingPlanReviewRef = useRef(false);
+  const pendingPlanReviewRef = useRef<symbol>(undefined);
   const [feedback, setFeedback] = useState<Feedback>();
   const showFeedback = useCallback((text: string, kind: Feedback['kind'] = 'info') => {
     setFeedback({text, kind});
@@ -358,7 +358,7 @@ export function App({
     setToolFocus(undefined);
     agentPanel.reset();
     setPlanMode(false);
-    pendingPlanReviewRef.current = false;
+    pendingPlanReviewRef.current = undefined;
     setTodoExpanded(false);
     setFocus('draft');
   }
@@ -399,7 +399,7 @@ export function App({
     prevPhaseRef.current = state.phase;
     if (state.turnStartedAt !== undefined) prevTurnStartedRef.current = state.turnStartedAt;
     if (prev === 'stopping' && state.phase !== 'stopping') {
-      pendingPlanReviewRef.current = false;
+      pendingPlanReviewRef.current = undefined;
       prevTurnStartedRef.current = undefined;
       return;
     }
@@ -415,7 +415,7 @@ export function App({
       }
       prevTurnStartedRef.current = undefined;
       if (pendingPlanReviewRef.current) {
-        pendingPlanReviewRef.current = false;
+        pendingPlanReviewRef.current = undefined;
         const latestPlan = latestTurnAssistantText(chat.snapshot().items);
         if (latestPlan && !chat.snapshot().notice?.error) reviewPlan(latestPlan);
       }
@@ -1051,7 +1051,7 @@ export function App({
   function stop() {
     if (localQueue.length) setPaused(true);
     clearFeedback();
-    pendingPlanReviewRef.current = false;
+    pendingPlanReviewRef.current = undefined;
     void chat.stop();
   }
 
@@ -1132,6 +1132,41 @@ export function App({
     sessionEditor.saveBeforeQuit(saved);
     exit();
   }
+
+  const terminalInput = useTerminalInput({
+    terminal,
+    chat,
+    state,
+    pointer,
+    viewport,
+    sessionEditor,
+    completions,
+    dialog,
+    panel,
+    modal,
+    safeSelection,
+    uiSettings,
+    nativeSelect,
+    find,
+    setFind,
+    setMatchIndex,
+    focus,
+    setFocus,
+    preview,
+    setPreview,
+    expandedReply,
+    setExpandedReply,
+    setPalette,
+    setFeedback,
+    showFeedback,
+    resolvingPastes,
+    shortcut,
+    openMenu,
+    closeMenu,
+    scroll,
+    copyText,
+  });
+  const {highlight, endDraftDrag, clearSelection, cutDraftSelection, copyDraftSelection} = terminalInput;
 
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
@@ -1380,40 +1415,6 @@ export function App({
   }
 
   useInput(keyInput);
-  const terminalInput = useTerminalInput({
-    terminal,
-    chat,
-    state,
-    pointer,
-    viewport,
-    sessionEditor,
-    completions,
-    dialog,
-    panel,
-    modal,
-    safeSelection,
-    uiSettings,
-    nativeSelect,
-    find,
-    setFind,
-    setMatchIndex,
-    focus,
-    setFocus,
-    preview,
-    setPreview,
-    expandedReply,
-    setExpandedReply,
-    setPalette,
-    setFeedback,
-    showFeedback,
-    resolvingPastes,
-    shortcut,
-    openMenu,
-    closeMenu,
-    scroll,
-    copyText,
-  });
-  const {highlight, endDraftDrag, clearSelection, cutDraftSelection, copyDraftSelection} = terminalInput;
 
   const callbacks = {
     onRowAction,
@@ -1427,6 +1428,7 @@ export function App({
     onModel: () => openMenu('models'),
     onThinking: () => openMenu('levels'),
     onManage: manageAttachments,
+    onSelectPicture: showPicture,
     onContext: () => openMenu('context'),
     onStop: stop,
     onSubagents: () => openSubagentPanel(undefined, true),
@@ -1478,7 +1480,6 @@ export function App({
       feedback={feedback}
       preview={preview}
       previewError={previewError}
-      showPicture={showPicture}
       expandedReply={expandedReply}
       check={check}
       planMode={planMode}

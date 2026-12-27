@@ -46,6 +46,7 @@ export function useSessionEditor(
   const appliedDraft = useRef(0);
   const inactiveEditors = useRef(new Map<string, SessionEditor>());
   const previousSession = useRef<string>(undefined);
+  const [editorSessionId, setEditorSessionId] = useState<string>();
   const currentValue = useRef(value);
   currentValue.current = value;
   const historyRef = useRef<string[]>([]);
@@ -156,6 +157,7 @@ export function useSessionEditor(
     previousSession.current = sessionId;
     historyIndex.current = -1;
     onSwitch(sessionId, old);
+    setEditorSessionId(sessionId);
   });
   useEffect(() => {
     if (sessionId) switchEditor(sessionId);
@@ -342,6 +344,7 @@ export function useSessionEditor(
   }
 
   return {
+    editorSessionId,
     value,
     setValue,
     currentValue,
