@@ -19,9 +19,15 @@ const exec = promisify(execFile);
 // Skip hidden entries, symlinks, node_modules, and control characters in names.
 export async function projectEntries(cwd: string, rel: string) {
   const entries = await readdir(join(cwd, rel), {withFileTypes: true});
-  return entries.filter(e => (e.isFile() || e.isDirectory()) && !e.name.startsWith('.')
-    && e.name !== 'node_modules' && !CONTROL_CHARS.test(e.name))
-    .map(e => ({name: e.name, directory: e.isDirectory(), path: join(rel, e.name)}))
+  return entries
+    .filter(
+      (e) =>
+        (e.isFile() || e.isDirectory()) &&
+        !e.name.startsWith('.') &&
+        e.name !== 'node_modules' &&
+        !CONTROL_CHARS.test(e.name),
+    )
+    .map((e) => ({name: e.name, directory: e.isDirectory(), path: join(rel, e.name)}))
     .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
 }
 
@@ -36,20 +42,23 @@ function isVisibleProjectPath(path: string): boolean {
 async function gitProjectFiles(cwd: string, rel: string, signal: AbortSignal): Promise<string[] | undefined> {
   if (signal.aborted) return [];
   try {
-    const child = spawn('git',['--no-optional-locks','ls-files','--cached','--others','--exclude-standard','-z'],
-      {cwd:join(cwd,rel),signal,stdio:['ignore','pipe','ignore']});
-    const ok = new Promise<boolean>(resolve => {
-      child.on('error',()=>resolve(false));
-      child.on('close',code=>resolve(code===0));
+    const child = spawn(
+      'git',
+      ['--no-optional-locks', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+      {cwd: join(cwd, rel), signal, stdio: ['ignore', 'pipe', 'ignore']},
+    );
+    const ok = new Promise<boolean>((resolve) => {
+      child.on('error', () => resolve(false));
+      child.on('close', (code) => resolve(code === 0));
     });
     const paths: string[] = [];
     let partial = '';
     for await (const chunk of child.stdout.setEncoding('utf8')) {
-      const names = (partial+chunk).split('\0');
+      const names = (partial + chunk).split('\0');
       partial = names.pop()!;
-      for (const raw of names) if (isVisibleProjectPath(raw)) paths.push(rel ? join(rel,raw) : raw);
+      for (const raw of names) if (isVisibleProjectPath(raw)) paths.push(rel ? join(rel, raw) : raw);
     }
-    return signal.aborted ? [] : await ok ? paths : undefined;
+    return signal.aborted ? [] : (await ok) ? paths : undefined;
   } catch {
     return undefined;
   }
@@ -65,18 +74,22 @@ export async function projectFiles(cwd: string, rel: string, signal: AbortSignal
   const paths: string[] = [];
   while (dirs.length && !signal.aborted) {
     const batch = dirs.splice(-BFS_CONCURRENCY);
-    await Promise.all(batch.map(async dir => {
-      try {
-        const entries = await opendir(join(cwd,dir));
-        for await (const entry of entries) {
-          if (signal.aborted) return;
-          const name = entry.name;
-          if (name.startsWith('.') || name === 'node_modules' || CONTROL_CHARS.test(name)) continue;
-          if (entry.isDirectory() && !SKIP_WALK_DIRS.has(name)) dirs.push(join(dir,name));
-          else if (entry.isFile()) paths.push(join(dir,name));
+    await Promise.all(
+      batch.map(async (dir) => {
+        try {
+          const entries = await opendir(join(cwd, dir));
+          for await (const entry of entries) {
+            if (signal.aborted) return;
+            const name = entry.name;
+            if (name.startsWith('.') || name === 'node_modules' || CONTROL_CHARS.test(name)) continue;
+            if (entry.isDirectory() && !SKIP_WALK_DIRS.has(name)) dirs.push(join(dir, name));
+            else if (entry.isFile()) paths.push(join(dir, name));
+          }
+        } catch {
+          /* directory removed or unreadable */
         }
-      } catch { /* directory removed or unreadable */ }
-    }));
+      }),
+    );
   }
   return signal.aborted ? [] : paths;
 }
@@ -90,21 +103,24 @@ function* rankedPaths(paths: readonly string[], input: string, priority: readonl
   if (!needle) {
     const found = new Set<string>();
     if (preferred.size) {
-      for (let i=0; i<paths.length; i++) {
-        if (i && i%2048 === 0) yield;
+      for (let i = 0; i < paths.length; i++) {
+        if (i && i % 2048 === 0) yield;
         if (preferred.has(paths[i]!)) found.add(paths[i]!);
         if (found.size === preferred.size) break;
       }
     }
-    const slice = [...new Set([...priority.filter(p=>found.has(p)),...paths.slice(0,100)])].slice(0,100);
-    return prefix ? slice.map(path => path + prefix) : slice;
+    const slice = [...new Set([...priority.filter((p) => found.has(p)), ...paths.slice(0, 100)])].slice(
+      0,
+      100,
+    );
+    return prefix ? slice.map((path) => path + prefix) : slice;
   }
   const needleChars = Array.from(needle);
   const needleLen = needleChars.length;
   const firstChar = needleChars[0]!;
   const matches: {path: string; rank: number}[] = [];
   for (let p = 0; p < paths.length; p++) {
-    if (p && p%2048 === 0) yield;
+    if (p && p % 2048 === 0) yield;
     const key = paths[p]!.toLowerCase();
     let index = key.indexOf(firstChar);
     if (index < 0) continue;
@@ -123,34 +139,40 @@ function* rankedPaths(paths: readonly string[], input: string, priority: readonl
     const path = paths[p]!;
     const last = matches[99];
     if (last && (rank > last.rank || (rank === last.rank && path.length >= last.path.length))) continue;
-    let lo = 0, hi = matches.length;
+    let lo = 0,
+      hi = matches.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
       const other = matches[mid]!;
       if (rank < other.rank || (rank === other.rank && path.length < other.path.length)) hi = mid;
       else lo = mid + 1;
     }
-    matches.splice(lo,0,{path,rank});
+    matches.splice(lo, 0, {path, rank});
     if (matches.length > 100) matches.pop();
   }
-  return matches.map(m => m.path + prefix);
+  return matches.map((m) => m.path + prefix);
 }
 
 export function matchPaths(paths: readonly string[], input: string, priority: readonly string[] = []) {
-  const scan = rankedPaths(paths,input,priority);
+  const scan = rankedPaths(paths, input, priority);
   let step = scan.next();
   while (!step.done) step = scan.next();
   return step.value;
 }
 
-export async function searchPaths(paths: readonly string[], input: string, priority: readonly string[], signal: AbortSignal) {
-  const scan = rankedPaths(paths,input,priority);
+export async function searchPaths(
+  paths: readonly string[],
+  input: string,
+  priority: readonly string[],
+  signal: AbortSignal,
+) {
+  const scan = rankedPaths(paths, input, priority);
   let deadline = performance.now() + 4;
   while (!signal.aborted) {
     const step = scan.next();
     if (step.done) return step.value;
     if (performance.now() >= deadline) {
-      await new Promise<void>(resolve => setImmediate(resolve));
+      await new Promise<void>((resolve) => setImmediate(resolve));
       deadline = performance.now() + 4;
     }
   }
@@ -168,7 +190,8 @@ function trimUrl(raw: string): string {
     }
     const open = pairs[last];
     if (open) {
-      let opens = 0, closes = 0;
+      let opens = 0,
+        closes = 0;
       for (const ch of s) {
         if (ch === open) opens++;
         else if (ch === last) closes++;
@@ -183,7 +206,8 @@ function trimUrl(raw: string): string {
   return s;
 }
 
-const TARGET_PATTERN = /https?:\/\/[^\s<>"'）），。；！？]+|(?:\.{0,2}\/)?(?:(?:[\p{L}\p{N}_@.\[\]-]+|\([\p{L}\p{N}_@.-]+\))\/)*[\p{L}\p{N}_@\[\]-][\p{L}\p{N}_@.\[\]-]*\.[a-zA-Z0-9]+(?::\d+(?:-\d+|:\d+)?)?/gu;
+const TARGET_PATTERN =
+  /https?:\/\/[^\s<>"'）），。；！？]+|(?:\.{0,2}\/)?(?:(?:[\p{L}\p{N}_@.\[\]-]+|\([\p{L}\p{N}_@.-]+\))\/)*[\p{L}\p{N}_@\[\]-][\p{L}\p{N}_@.\[\]-]*\.[a-zA-Z0-9]+(?::\d+(?:-\d+|:\d+)?)?/gu;
 const HAS_TARGET_QUICK = /[./]/;
 const HAS_TARGET_PATTERN = new RegExp(TARGET_PATTERN.source, 'u');
 
@@ -203,7 +227,10 @@ export function targetAt(text: string, column: number): string | undefined {
 }
 
 async function isExecutable(bin: string): Promise<boolean> {
-  return access(bin, constants.X_OK).then(() => true, () => false);
+  return access(bin, constants.X_OK).then(
+    () => true,
+    () => false,
+  );
 }
 
 async function findInPath(name: string): Promise<string | undefined> {
@@ -218,7 +245,13 @@ async function findInPath(name: string): Promise<string | undefined> {
 export async function projectFilePath(cwd: string, target: string): Promise<string> {
   const file = await realpath(resolve(cwd, target));
   const path = relative(await realpath(cwd), file);
-  if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path) || !(await stat(file)).isFile()) {
+  if (
+    !path ||
+    path === '..' ||
+    path.startsWith('..' + sep) ||
+    isAbsolute(path) ||
+    !(await stat(file)).isFile()
+  ) {
     throw new Error(tr('仅可打开项目内的文件', 'Only project files can be opened'));
   }
   return file;
@@ -284,12 +317,12 @@ export function parseDraggedPaths(raw: string): string[] | undefined {
   if (!trimmed || trimmed.length > 4096) return undefined;
   const tokens: string[] = [];
   let current = '';
-  let quote: '"' | '\'' | undefined;
+  let quote: '"' | "'" | undefined;
   let hasToken = false;
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]!;
-    if (quote === '\'') {
-      if (ch === '\'') quote = undefined;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
       else current += ch;
       continue;
     }
@@ -309,7 +342,7 @@ export function parseDraggedPaths(raw: string): string[] | undefined {
       }
       continue;
     }
-    if (ch === '\'' || ch === '"') {
+    if (ch === "'" || ch === '"') {
       quote = ch;
       hasToken = true;
       continue;
@@ -354,7 +387,10 @@ export type PastedPathResolution = {
   passthrough: string[];
 };
 
-export async function resolvePastedPaths(raw: string, cwd: string): Promise<PastedPathResolution | undefined> {
+export async function resolvePastedPaths(
+  raw: string,
+  cwd: string,
+): Promise<PastedPathResolution | undefined> {
   const candidates = parseDraggedPaths(raw);
   if (!candidates) return undefined;
   const realCwd = await realpath(cwd).catch(() => resolve(cwd));
@@ -396,17 +432,23 @@ export async function resolvePastedPaths(raw: string, cwd: string): Promise<Past
 }
 
 export async function referencePreview(cwd: string, target: string) {
-  const [,path,from,to,symbol] = /^(.*?)(?::(\d+)(?:-(\d+))?|#([\p{L}\d_$.-]+))?$/u.exec(target) ?? [];
+  const [, path, from, to, symbol] = /^(.*?)(?::(\d+)(?:-(\d+))?|#([\p{L}\d_$.-]+))?$/u.exec(target) ?? [];
   if (!path) return [];
-  const file = await open(await projectFilePath(cwd,path),'r');
+  const file = await open(await projectFilePath(cwd, path), 'r');
   try {
     const buf = Buffer.alloc(256 * 1024);
-    const {bytesRead} = await file.read(buf,0,buf.length,0);
-    const slice = buf.subarray(0,bytesRead);
+    const {bytesRead} = await file.read(buf, 0, buf.length, 0);
+    const slice = buf.subarray(0, bytesRead);
     if (slice.includes(0)) return ['(binary)'];
     const lines = slice.toString().split(/\r?\n/);
-    const index = symbol ? lines.findIndex(line=>line.includes(symbol)) : Math.max(0,Number(from ?? 1)-1);
-    if (index < 0 || index >= lines.length) return [tr('预览范围内无匹配','No match in preview')];
-    return lines.slice(index,Math.min(index+14,Number(to ?? Infinity))).map((line,i)=> (index+i+1)+'  '+cleanText(line.slice(0,200)));
-  } finally { await file.close(); }
+    const index = symbol
+      ? lines.findIndex((line) => line.includes(symbol))
+      : Math.max(0, Number(from ?? 1) - 1);
+    if (index < 0 || index >= lines.length) return [tr('预览范围内无匹配', 'No match in preview')];
+    return lines
+      .slice(index, Math.min(index + 14, Number(to ?? Infinity)))
+      .map((line, i) => index + i + 1 + '  ' + cleanText(line.slice(0, 200)));
+  } finally {
+    await file.close();
+  }
 }

@@ -12,7 +12,9 @@ export class Pointer {
 
   add(node: DOMElement, target: Target): () => void {
     this.targets.set(node, target);
-    return () => { this.targets.delete(node); };
+    return () => {
+      this.targets.delete(node);
+    };
   }
 
   press(point: Point, scope: Scope, minLayer = -Infinity): boolean {
@@ -37,7 +39,12 @@ export class Pointer {
 
 export const PointerContext = createContext<Pointer | undefined>(undefined);
 
-export function HitBox({onPress, scope = 'main', layer = 0, ...props}: ComponentPropsWithoutRef<typeof Box> & {
+export function HitBox({
+  onPress,
+  scope = 'main',
+  layer = 0,
+  ...props
+}: ComponentPropsWithoutRef<typeof Box> & {
   onPress?: Press;
   scope?: Scope;
   layer?: number;
@@ -46,10 +53,13 @@ export function HitBox({onPress, scope = 'main', layer = 0, ...props}: Component
   const handler = useRef(onPress);
   handler.current = onPress;
   const enabled = Boolean(onPress);
-  const register = useCallback((node: DOMElement | null) => {
-    if (node && pointer && enabled) {
-      return pointer.add(node, {scope, layer, press: point => handler.current?.(point)});
-    }
-  }, [pointer, scope, layer, enabled]);
-  return <Box {...props} ref={register}/>;
+  const register = useCallback(
+    (node: DOMElement | null) => {
+      if (node && pointer && enabled) {
+        return pointer.add(node, {scope, layer, press: (point) => handler.current?.(point)});
+      }
+    },
+    [pointer, scope, layer, enabled],
+  );
+  return <Box {...props} ref={register} />;
 }

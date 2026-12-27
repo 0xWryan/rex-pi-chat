@@ -28,18 +28,26 @@ export function useDraftPersistence({
   errorHandler.current = onSaveError;
 
   // Declared first so on unmount mounted.current flips to false before debounce cleanup runs.
-  useEffect(() => () => {
-    mounted.current = false;
-  }, []);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!sessionId && !value.text && !lastDraft.current) return;
-    if (lastDraft.current && lastDraft.current.sessionId === sessionId && lastDraft.current.key === scratchKey && draftKey !== scratchKey) {
+    if (
+      lastDraft.current &&
+      lastDraft.current.sessionId === sessionId &&
+      lastDraft.current.key === scratchKey &&
+      draftKey !== scratchKey
+    ) {
       void writeLocalAsync(scratchKey, '');
     }
     lastDraft.current = {sessionId, key: draftKey};
     const timer = setTimeout(() => {
-      void writeLocalAsync(draftKey, value.text).then(ok => {
+      void writeLocalAsync(draftKey, value.text).then((ok) => {
         if (!ok && mounted.current) errorHandler.current();
       });
     }, 450);
@@ -49,7 +57,7 @@ export function useDraftPersistence({
         if (!mounted.current || currentSession.current !== sessionId) {
           if (!writeLocal(draftKey, value.text) && mounted.current) errorHandler.current();
         } else {
-          void writeLocalAsync(draftKey, value.text).then(ok => {
+          void writeLocalAsync(draftKey, value.text).then((ok) => {
             if (!ok && mounted.current) errorHandler.current();
           });
         }

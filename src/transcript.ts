@@ -4,11 +4,40 @@ import type {PiEvent} from './rpc.js';
 import type {activeEntries, PiMessage} from './sessions.js';
 import {cleanText, contentText, oneLine, promptTitle, userText} from './text.js';
 
-export type ReplyDetails = {model?: string; provider?: string; durationMs?: number; input?: number; output?: number; cost?: number; turnIndex?: number};
+export type ReplyDetails = {
+  model?: string;
+  provider?: string;
+  durationMs?: number;
+  input?: number;
+  output?: number;
+  cost?: number;
+  turnIndex?: number;
+};
 export type ModelState = {provider?: string; id: string; name?: string; level?: string};
-export type ModelChangeItem = {kind: 'model'; id: string; from: ModelState; to: ModelState; timestamp?: number};
-type MessageItem = {pictures?: Picture[]; kind: 'user' | 'assistant' | 'notice' | 'error'; id: string; text: string; timestamp?: number; failed?: boolean; localOnly?: boolean; reply?: ReplyDetails};
-export type ThinkingItem = {kind: 'thinking'; id: string; text: string; streaming?: boolean; durationMs?: number};
+export type ModelChangeItem = {
+  kind: 'model';
+  id: string;
+  from: ModelState;
+  to: ModelState;
+  timestamp?: number;
+};
+type MessageItem = {
+  pictures?: Picture[];
+  kind: 'user' | 'assistant' | 'notice' | 'error';
+  id: string;
+  text: string;
+  timestamp?: number;
+  failed?: boolean;
+  localOnly?: boolean;
+  reply?: ReplyDetails;
+};
+export type ThinkingItem = {
+  kind: 'thinking';
+  id: string;
+  text: string;
+  streaming?: boolean;
+  durationMs?: number;
+};
 export type SupervisorRequestItem = {
   kind: 'supervisor';
   id: string;
@@ -23,13 +52,23 @@ export type SupervisorRequestItem = {
 export type AsyncChildResult = {runId: string; workflowKey?: string; agent?: string; status: string};
 export type ToolItem = {
   pictures?: Picture[];
-  kind: 'tool'; id: string; name: string; args?: unknown;
+  kind: 'tool';
+  id: string;
+  name: string;
+  args?: unknown;
   status: 'waiting' | 'running' | 'done' | 'failed' | 'stopped' | 'incomplete';
-  output: string; duration?: number;
+  output: string;
+  duration?: number;
   startedAt?: number;
   parentId?: string;
   details?: unknown;
-  asyncResult?: {status: string; durationMs?: number; output?: string; sessionFile?: string; childRuns?: AsyncChildResult[]};
+  asyncResult?: {
+    status: string;
+    durationMs?: number;
+    output?: string;
+    sessionFile?: string;
+    childRuns?: AsyncChildResult[];
+  };
 };
 // IDs are aliases on execution receipts, never on management/status queries.
 function notificationIds(details: unknown): string[] {
@@ -46,7 +85,9 @@ function normLevel(level?: string): string | undefined {
 }
 
 export function sameModelState(a: ModelState, b: ModelState): boolean {
-  return (a.provider ?? '') === (b.provider ?? '') && a.id === b.id && normLevel(a.level) === normLevel(b.level);
+  return (
+    (a.provider ?? '') === (b.provider ?? '') && a.id === b.id && normLevel(a.level) === normLevel(b.level)
+  );
 }
 
 const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
@@ -54,7 +95,10 @@ const MAX_TOOL_OUTPUT_CHARS = 128 * 1024;
 function capToolOutput(output: string): string {
   if (output.length <= MAX_TOOL_OUTPUT_CHARS) return output;
   const omitted = output.length - MAX_TOOL_OUTPUT_CHARS;
-  return output.slice(0, MAX_TOOL_OUTPUT_CHARS) + tr(`\n… (输出已截断，省略 ${omitted} 字符)`, `\n… (${omitted} characters omitted)`);
+  return (
+    output.slice(0, MAX_TOOL_OUTPUT_CHARS) +
+    tr(`\n… (输出已截断，省略 ${omitted} 字符)`, `\n… (${omitted} characters omitted)`)
+  );
 }
 
 type StreamBuffer = {
@@ -89,7 +133,9 @@ function setFinalSegment(buf: StreamBuffer, index: number, content: string): voi
   buf.parts.set(index, cleanText(content));
 }
 
-export function hasReplyText(part: Extract<PiEvent, {type: 'message_update'}>['assistantMessageEvent']): boolean {
+export function hasReplyText(
+  part: Extract<PiEvent, {type: 'message_update'}>['assistantMessageEvent'],
+): boolean {
   return (part.type === 'text_delta' && !!part.delta) || (part.type === 'text_end' && !!part.content);
 }
 
@@ -141,7 +187,12 @@ export class Transcript {
         if (current) current = {...current, level};
       } else if (entry.type === 'message') {
         this.message(entry.message);
-        if (!current && entry.message.role === 'assistant' && entry.message.model && entry.message.model !== 'unknown') {
+        if (
+          !current &&
+          entry.message.role === 'assistant' &&
+          entry.message.model &&
+          entry.message.model !== 'unknown'
+        ) {
           current = {
             provider: entry.message.provider,
             id: entry.message.model,
@@ -151,8 +202,11 @@ export class Transcript {
         }
       } else if (entry.type === 'custom_message') {
         this.message({
-          role: 'custom', customType: entry.customType, content: entry.content,
-          display: entry.display, timestamp: Date.parse(entry.timestamp),
+          role: 'custom',
+          customType: entry.customType,
+          content: entry.content,
+          display: entry.display,
+          timestamp: Date.parse(entry.timestamp),
           ...('details' in entry && entry.details !== undefined ? {details: entry.details} : {}),
         });
       }
@@ -191,7 +245,7 @@ export class Transcript {
     if (sameModelState(from, to)) return false;
     this.entries.push({
       kind: 'model',
-      id: 'model-' + (++this.sequence),
+      id: 'model-' + ++this.sequence,
       from,
       to,
       ...(timestamp !== undefined ? {timestamp} : {}),
@@ -208,8 +262,16 @@ export class Transcript {
     for (const [index, time] of this.thinkingTimes) {
       const text = this.partialThinking.parts.get(index) ?? '';
       const end = time.end ?? now;
-      blocks.push([index, {kind: 'thinking', id: time.id, text, streaming: end === undefined,
-        durationMs: end === undefined ? undefined : Math.max(0, end - time.start)}]);
+      blocks.push([
+        index,
+        {
+          kind: 'thinking',
+          id: time.id,
+          text,
+          streaming: end === undefined,
+          durationMs: end === undefined ? undefined : Math.max(0, end - time.start),
+        },
+      ]);
     }
     for (const {index, item} of this.partialTools.values()) blocks.push([index, item]);
 
@@ -235,7 +297,7 @@ export class Transcript {
   add(kind: MessageItem['kind'], value: string): MessageItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
-    const item: MessageItem = {kind, text, id: 'message-' + (++this.sequence)};
+    const item: MessageItem = {kind, text, id: 'message-' + ++this.sequence};
     this.entries.push(item);
     return item;
   }
@@ -258,7 +320,12 @@ export class Transcript {
   addThinking(value: string, durationMs?: number, id?: string): ThinkingItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
-    const item: ThinkingItem = {kind: 'thinking', text, ...(durationMs ? {durationMs} : {}), id: id ?? 'thinking-' + (++this.sequence)};
+    const item: ThinkingItem = {
+      kind: 'thinking',
+      text,
+      ...(durationMs ? {durationMs} : {}),
+      id: id ?? 'thinking-' + ++this.sequence,
+    };
     this.entries.push(item);
     return item;
   }
@@ -269,7 +336,7 @@ export class Transcript {
       // Reserve the final ID now so focus and expansion survive message_end.
       let time = this.thinkingTimes.get(part.contentIndex);
       if (!time) {
-        time = {id: 'thinking-' + (++this.sequence), start: Date.now()};
+        time = {id: 'thinking-' + ++this.sequence, start: Date.now()};
         this.thinkingTimes.set(part.contentIndex, time);
       }
       if (part.type === 'thinking_end') time.end ??= Date.now();
@@ -286,42 +353,70 @@ export class Transcript {
     } else if (part.type === 'thinking_end') {
       setFinalSegment(this.partialThinking, part.contentIndex, part.content);
     } else if (part.type === 'toolcall_start') {
-      const partialObj = 'partial' in part && part.partial && typeof part.partial === 'object'
-        ? part.partial as {content?: unknown}
-        : undefined;
+      const partialObj =
+        'partial' in part && part.partial && typeof part.partial === 'object'
+          ? (part.partial as {content?: unknown})
+          : undefined;
       const partialBlock = Array.isArray(partialObj?.content)
-        ? partialObj.content[part.contentIndex] as {type?: unknown; id?: unknown; name?: unknown; arguments?: unknown} | undefined
+        ? (partialObj.content[part.contentIndex] as
+            | {type?: unknown; id?: unknown; name?: unknown; arguments?: unknown}
+            | undefined)
         : undefined;
       let id: string | undefined;
       let name = tr('工具', 'Tool');
       let args: unknown;
       if (partialBlock && partialBlock.type === 'toolCall' && typeof partialBlock.id === 'string') {
         id = partialBlock.id;
-        name = typeof partialBlock.name === 'string' && partialBlock.name ? partialBlock.name : tr('工具', 'Tool');
+        name =
+          typeof partialBlock.name === 'string' && partialBlock.name ? partialBlock.name : tr('工具', 'Tool');
         args = partialBlock.arguments;
       } else if ('id' in part && typeof part.id === 'string') {
         id = part.id;
-        name = 'toolName' in part && typeof part.toolName === 'string' && part.toolName ? part.toolName : tr('工具', 'Tool');
+        name =
+          'toolName' in part && typeof part.toolName === 'string' && part.toolName
+            ? part.toolName
+            : tr('工具', 'Tool');
       }
       if (id) {
         if (this.tools.has(id)) {
           this.tool(id, {name, ...(args !== undefined ? {args} : {}), status: 'waiting'});
         } else {
           const prev = this.partialTools.get(id)?.item;
-          this.partialTools.set(id, {index: part.contentIndex, item: {
-            kind: 'tool', id, name, args: args ?? prev?.args, status: 'waiting', output: prev?.output ?? '',
-          }});
+          this.partialTools.set(id, {
+            index: part.contentIndex,
+            item: {
+              kind: 'tool',
+              id,
+              name,
+              args: args ?? prev?.args,
+              status: 'waiting',
+              output: prev?.output ?? '',
+            },
+          });
         }
       }
-    } else if (part.type === 'toolcall_end' && 'toolCall' in part && part.toolCall && typeof part.toolCall.id === 'string') {
+    } else if (
+      part.type === 'toolcall_end' &&
+      'toolCall' in part &&
+      part.toolCall &&
+      typeof part.toolCall.id === 'string'
+    ) {
       const {id, name, arguments: args} = part.toolCall;
       if (this.tools.has(id)) {
         this.tool(id, {name: name || tr('工具', 'Tool'), args});
       } else {
         const prev = this.partialTools.get(id)?.item;
-        this.partialTools.set(id, {index: part.contentIndex, item: {
-          kind: 'tool', id, name: name || prev?.name || tr('工具', 'Tool'), args, status: prev?.status ?? 'waiting', output: prev?.output ?? '',
-        }});
+        this.partialTools.set(id, {
+          index: part.contentIndex,
+          item: {
+            kind: 'tool',
+            id,
+            name: name || prev?.name || tr('工具', 'Tool'),
+            args,
+            status: prev?.status ?? 'waiting',
+            output: prev?.output ?? '',
+          },
+        });
       }
     }
   }
@@ -352,9 +447,13 @@ export class Transcript {
           last = this.add('assistant', contentText(message.content));
         } else {
           let blocks: typeof message.content = [];
-          const indices = message.content.flatMap((block, index) => block.type === 'thinking' ? [index] : []);
+          const indices = message.content.flatMap((block, index) =>
+            block.type === 'thinking' ? [index] : [],
+          );
           // Equal counts allow renumbering. Otherwise reserve exact matches before fallback.
-          const reserved = new Set(indices.length === ordered.length ? [] : indices.filter(i => timings.has(i)));
+          const reserved = new Set(
+            indices.length === ordered.length ? [] : indices.filter((i) => timings.has(i)),
+          );
           const remaining = ordered.filter(([i]) => !reserved.has(i)).values();
           for (const [index, block] of message.content.entries()) {
             if (block.type === 'thinking') {
@@ -362,7 +461,11 @@ export class Transcript {
               blocks = [];
               const timing = reserved.has(index) ? timings.get(index) : remaining.next().value?.[1];
               if ('thinking' in block && typeof block.thinking === 'string') {
-                this.addThinking(block.thinking, timing && Math.max(0, (timing.end ?? completedAt) - timing.start), timing?.id);
+                this.addThinking(
+                  block.thinking,
+                  timing && Math.max(0, (timing.end ?? completedAt) - timing.start),
+                  timing?.id,
+                );
               }
               continue;
             }
@@ -378,7 +481,12 @@ export class Transcript {
         }
         const pictures = messagePictures(message.content);
         if (last && pictures) last.pictures = pictures;
-        if (last && message.stopReason !== 'toolUse' && message.stopReason !== 'pending' && message.stopReason !== 'deferred') {
+        if (
+          last &&
+          message.stopReason !== 'toolUse' &&
+          message.stopReason !== 'pending' &&
+          message.stopReason !== 'deferred'
+        ) {
           last.reply = {
             model: message.model,
             provider: message.provider,
@@ -423,8 +531,10 @@ export class Transcript {
         break;
       }
       case 'bashExecution':
-        this.tool('shell-' + (++this.sequence), {
-          name: 'bash', args: {command: message.command}, output: cleanText(message.output),
+        this.tool('shell-' + ++this.sequence, {
+          name: 'bash',
+          args: {command: message.command},
+          output: cleanText(message.output),
           status: message.cancelled ? 'stopped' : message.exitCode ? 'failed' : 'done',
         });
         break;
@@ -453,7 +563,7 @@ export class Transcript {
       : {kind: 'tool', id, name: tr('工具', 'Tool'), status: 'waiting', output: '', ...cleanUpdate};
     if (update.details && this.earlyAsyncResults.size) {
       const ids = notificationIds(update.details);
-      if (ids.some(key => this.earlyAsyncResults.has(key))) {
+      if (ids.some((key) => this.earlyAsyncResults.has(key))) {
         // Replay and consume both aliases in arrival order, just as for a late notice.
         for (const [key, notice] of this.earlyAsyncResults) {
           if (!ids.includes(key)) continue;
@@ -483,13 +593,22 @@ export class Transcript {
   }
 
   private addSupervisorRequest(message: Extract<PiMessage, {role: 'custom'}>): boolean {
-    const details = 'details' in message && message.details && typeof message.details === 'object'
-      ? message.details as {requestId?: unknown; id?: unknown; runId?: unknown; agent?: unknown; reason?: unknown; message?: unknown}
-      : undefined;
+    const details =
+      'details' in message && message.details && typeof message.details === 'object'
+        ? (message.details as {
+            requestId?: unknown;
+            id?: unknown;
+            runId?: unknown;
+            agent?: unknown;
+            reason?: unknown;
+            message?: unknown;
+          })
+        : undefined;
     const rawText = cleanText(contentText(message.content)).trim();
-    const requestId = (typeof details?.requestId === 'string' && details.requestId)
-      || (typeof details?.id === 'string' && details.id)
-      || ('sup-' + (++this.sequence));
+    const requestId =
+      (typeof details?.requestId === 'string' && details.requestId) ||
+      (typeof details?.id === 'string' && details.id) ||
+      'sup-' + ++this.sequence;
     const runId = typeof details?.runId === 'string' ? details.runId : undefined;
     const agent = (typeof details?.agent === 'string' && details.agent.trim()) || 'subagent';
     const reason = typeof details?.reason === 'string' ? details.reason : undefined;
@@ -497,17 +616,23 @@ export class Transcript {
     const bodyLines: string[] = [];
     for (const line of rawText.split('\n')) {
       const trimmed = line.trim();
-      if (/^(Subagent needs a supervisor decision\.|Run:|Agent:|Child index:|Reply with:|Live guidance:)/i.test(trimmed)) continue;
+      if (
+        /^(Subagent needs a supervisor decision\.|Run:|Agent:|Child index:|Reply with:|Live guidance:)/i.test(
+          trimmed,
+        )
+      )
+        continue;
       if (/^subagent_supervisor\(|^subagent\(\{/.test(trimmed)) continue;
       bodyLines.push(line);
     }
-    const cleanBody = (typeof details?.message === 'string' && details.message.trim())
-      || bodyLines.join('\n').trim()
-      || rawText;
+    const cleanBody =
+      (typeof details?.message === 'string' && details.message.trim()) ||
+      bodyLines.join('\n').trim() ||
+      rawText;
     if (!cleanBody) return false;
     this.entries.push({
       kind: 'supervisor',
-      id: 'supervisor-' + (++this.sequence),
+      id: 'supervisor-' + ++this.sequence,
       requestId,
       ...(runId ? {runId} : {}),
       agent,
@@ -518,31 +643,35 @@ export class Transcript {
   }
 
   private applyDirectWorkerRecord(message: Extract<PiMessage, {role: 'custom'}>): void {
-    const details = 'details' in message && message.details && typeof message.details === 'object'
-      ? message.details as {
-        toolId?: unknown;
-        userEntryId?: unknown;
-        command?: unknown;
-        target?: unknown;
-        task?: unknown;
-        agent?: unknown;
-        status?: unknown;
-        output?: unknown;
-        error?: unknown;
-        durationMs?: unknown;
-        model?: unknown;
-        orchestration?: unknown;
-      }
-      : undefined;
+    const details =
+      'details' in message && message.details && typeof message.details === 'object'
+        ? (message.details as {
+            toolId?: unknown;
+            userEntryId?: unknown;
+            command?: unknown;
+            target?: unknown;
+            task?: unknown;
+            agent?: unknown;
+            status?: unknown;
+            output?: unknown;
+            error?: unknown;
+            durationMs?: unknown;
+            model?: unknown;
+            orchestration?: unknown;
+          })
+        : undefined;
     if (!details) return;
     const toolId = typeof details.toolId === 'string' && details.toolId ? details.toolId : '';
     if (toolId && this.tools.has(toolId)) {
       if (details.userEntryId) this.confirmDirectUser(toolId);
       return;
     }
-    const cmdText = typeof details.command === 'string' && details.command.trim()
-      ? details.command.trim()
-      : (typeof details.target === 'string' && typeof details.task === 'string' ? `/${details.target} ${details.task}` : '');
+    const cmdText =
+      typeof details.command === 'string' && details.command.trim()
+        ? details.command.trim()
+        : typeof details.target === 'string' && typeof details.task === 'string'
+          ? `/${details.target} ${details.task}`
+          : '';
     // Older custom-only records have no Pi user entry to fork from.
     if (cmdText && !details.userEntryId) {
       const user = this.add('user', cmdText);
@@ -551,15 +680,16 @@ export class Transcript {
         user.localOnly = true;
       }
     }
-    const status = details.status === 'done' || details.status === 'failed' || details.status === 'stopped'
-      ? details.status
-      : 'done';
+    const status =
+      details.status === 'done' || details.status === 'failed' || details.status === 'stopped'
+        ? details.status
+        : 'done';
     const preview = typeof details.output === 'string' ? details.output : '';
     const orchestration = details.orchestration as {results?: Array<{output?: unknown}>} | undefined;
     const full = orchestration?.results?.[0]?.output;
     const output = typeof full === 'string' && full.startsWith(preview) ? full : preview;
     const errText = typeof details.error === 'string' ? details.error : '';
-    this.tool(toolId || ('direct-worker-' + (++this.sequence)), {
+    this.tool(toolId || 'direct-worker-' + ++this.sequence, {
       name: 'orchestrate_agents',
       args: {target: details.target, task: details.task, name: details.agent},
       status,
@@ -572,45 +702,77 @@ export class Transcript {
       if (item) {
         item.timestamp = message.timestamp;
         item.reply = {
-          model: typeof details.model === 'string' && details.model ? details.model : (typeof details.agent === 'string' ? details.agent : undefined),
+          model:
+            typeof details.model === 'string' && details.model
+              ? details.model
+              : typeof details.agent === 'string'
+                ? details.agent
+                : undefined,
           durationMs: typeof details.durationMs === 'number' ? details.durationMs : undefined,
         };
       }
     } else if (status !== 'done') {
-      this.add('error', errText || (status === 'stopped' ? tr('任务已停止', 'Stopped') : tr('任务执行失败', 'Failed')));
+      this.add(
+        'error',
+        errText || (status === 'stopped' ? tr('任务已停止', 'Stopped') : tr('任务执行失败', 'Failed')),
+      );
     }
   }
 
   private applySubagentNotify(message: Extract<PiMessage, {role: 'custom'}>): void {
-    const details = 'details' in message && message.details && typeof message.details === 'object'
-      ? message.details as {runs?: unknown}
-      : undefined;
+    const details =
+      'details' in message && message.details && typeof message.details === 'object'
+        ? (message.details as {runs?: unknown})
+        : undefined;
     if (!Array.isArray(details?.runs)) return;
     const rawNotify = cleanText(contentText(message.content)).trim();
     const cleanedNotify = rawNotify
       .split('\n')
-      .filter(line => !/^(Background task (?:completed|failed|stopped|paused):|Retention-managed async directory:|Session file:|Parent action:)/i.test(line.trim()))
+      .filter(
+        (line) =>
+          !/^(Background task (?:completed|failed|stopped|paused):|Retention-managed async directory:|Session file:|Parent action:)/i.test(
+            line.trim(),
+          ),
+      )
       .join('\n')
       .trim();
     for (const raw of details.runs) {
       if (!raw || typeof raw !== 'object') continue;
-      const run = raw as {runId?: unknown; status?: unknown; durationMs?: unknown; output?: unknown; sessionValue?: unknown; sessionFile?: unknown; childRuns?: unknown};
+      const run = raw as {
+        runId?: unknown;
+        status?: unknown;
+        durationMs?: unknown;
+        output?: unknown;
+        sessionValue?: unknown;
+        sessionFile?: unknown;
+        childRuns?: unknown;
+      };
       const runId = typeof run.runId === 'string' ? run.runId : '';
       if (!runId) continue;
       const status = typeof run.status === 'string' ? run.status : 'unreported';
-      const durationMs = typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) ? run.durationMs : undefined;
+      const durationMs =
+        typeof run.durationMs === 'number' && Number.isFinite(run.durationMs) ? run.durationMs : undefined;
       // A batch body has no per-run ownership. Only a single run can inherit it.
-      const output = typeof run.output === 'string' ? run.output : details.runs.length === 1 ? cleanedNotify : undefined;
-      const childRuns: AsyncChildResult[] = Array.isArray(run.childRuns) ? run.childRuns.flatMap(child =>
-        child && typeof child.runId === 'string' && typeof child.status === 'string'
-          ? [{runId: child.runId, status: child.status,
-            ...(typeof child.workflowKey === 'string' ? {workflowKey: child.workflowKey} : {}),
-            ...(typeof child.agent === 'string' ? {agent: child.agent} : {})}]
-          : []
-      ) : [];
-      const sessionFile = (typeof run.sessionFile === 'string' && run.sessionFile)
-        || (typeof run.sessionValue === 'string' && run.sessionValue)
-        || undefined;
+      const output =
+        typeof run.output === 'string' ? run.output : details.runs.length === 1 ? cleanedNotify : undefined;
+      const childRuns: AsyncChildResult[] = Array.isArray(run.childRuns)
+        ? run.childRuns.flatMap((child) =>
+            child && typeof child.runId === 'string' && typeof child.status === 'string'
+              ? [
+                  {
+                    runId: child.runId,
+                    status: child.status,
+                    ...(typeof child.workflowKey === 'string' ? {workflowKey: child.workflowKey} : {}),
+                    ...(typeof child.agent === 'string' ? {agent: child.agent} : {}),
+                  },
+                ]
+              : [],
+          )
+        : [];
+      const sessionFile =
+        (typeof run.sessionFile === 'string' && run.sessionFile) ||
+        (typeof run.sessionValue === 'string' && run.sessionValue) ||
+        undefined;
       const result = {
         status,
         ...(durationMs !== undefined ? {durationMs} : {}),
@@ -656,7 +818,7 @@ export class Transcript {
 }
 
 export function titleOf(items: Item[]): string {
-  const first = items.find(item => item.kind === 'user');
+  const first = items.find((item) => item.kind === 'user');
   return first?.kind === 'user' ? promptTitle(first.text) : tr('新会话', 'New session');
 }
 
@@ -666,13 +828,15 @@ export function toolArguments(args: unknown): {summary: string; detail: string; 
   if (!entries.length) return {summary: '', detail: ''};
   const fields = new Map(entries);
   const prominent = ['command', 'path', 'file_path', 'pattern', 'query']
-    .map(key => fields.get(key)).find(value => typeof value === 'string' && value);
+    .map((key) => fields.get(key))
+    .find((value) => typeof value === 'string' && value);
   let summary = typeof prominent === 'string' ? oneLine(prominent) : '';
   if (!summary) {
     const nested = fields.get('args');
-    const nestedFields = nested && typeof nested === 'object' && !Array.isArray(nested)
-      ? new Map(Object.entries(nested as Record<string, unknown>))
-      : undefined;
+    const nestedFields =
+      nested && typeof nested === 'object' && !Array.isArray(nested)
+        ? new Map(Object.entries(nested as Record<string, unknown>))
+        : undefined;
     const action = fields.get('action');
     const workflow = fields.get('workflow');
     const tasks = fields.get('tasks') ?? nestedFields?.get('tasks');
@@ -682,8 +846,10 @@ export function toolArguments(args: unknown): {summary: string; detail: string; 
     const task = fields.get('task') ?? fields.get('description') ?? fields.get('prompt');
     if (typeof action === 'string' && action.trim()) {
       const options = fields.get('options');
-      const topic = options && typeof options === 'object' && 'topic' in options && typeof options.topic === 'string'
-        ? options.topic : '';
+      const topic =
+        options && typeof options === 'object' && 'topic' in options && typeof options.topic === 'string'
+          ? options.topic
+          : '';
       summary = topic ? `${oneLine(action)} · ${oneLine(topic)}` : oneLine(action);
     } else if (Array.isArray(tasks) && tasks.length > 0) {
       const prefix = typeof workflow === 'string' && workflow.trim() ? oneLine(workflow) : 'parallel';
@@ -693,9 +859,8 @@ export function toolArguments(args: unknown): {summary: string; detail: string; 
     } else if (typeof label === 'string' && label.trim()) {
       summary = oneLine(label);
     } else if (typeof agent === 'string' && agent.trim()) {
-      summary = typeof task === 'string' && task.trim()
-        ? `${oneLine(agent)} · ${oneLine(task)}`
-        : oneLine(agent);
+      summary =
+        typeof task === 'string' && task.trim() ? `${oneLine(agent)} · ${oneLine(task)}` : oneLine(agent);
     } else if (typeof task === 'string' && task.trim()) {
       summary = oneLine(task);
     }
@@ -706,16 +871,21 @@ export function toolArguments(args: unknown): {summary: string; detail: string; 
   const newStr = fields.get('newText') ?? fields.get('new_string');
   let diff: string | undefined;
   if (typeof oldStr === 'string' && typeof newStr === 'string') {
-    const removed = cleanText(oldStr).split('\n').map(line => '- ' + line);
-    const added = cleanText(newStr).split('\n').map(line => '+ ' + line);
+    const removed = cleanText(oldStr)
+      .split('\n')
+      .map((line) => '- ' + line);
+    const added = cleanText(newStr)
+      .split('\n')
+      .map((line) => '+ ' + line);
     diff = [...removed, ...added].join('\n');
   }
 
   return {
     summary,
-    detail: typeof prominent === 'string' && entries.length === 1
-      ? cleanText(prominent)
-      : cleanText(JSON.stringify(args, null, 2)),
+    detail:
+      typeof prominent === 'string' && entries.length === 1
+        ? cleanText(prominent)
+        : cleanText(JSON.stringify(args, null, 2)),
     diff,
   };
 }

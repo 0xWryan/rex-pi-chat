@@ -24,26 +24,50 @@ function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
 }
 
 type LayoutOptions = {
-  columns: number; height: number; state: Snapshot; items: Item[];
+  columns: number;
+  height: number;
+  state: Snapshot;
+  items: Item[];
   activity: ReturnType<typeof chatActivity>;
   agentPanel: ReturnType<typeof useSubagentPanel>;
   sessionEditor: ReturnType<typeof useSessionEditor>;
-  palette: typeof color; showImages: boolean; todoExpanded: boolean;
-  find?: Draft; matchIndex: number; expanded: Set<string>;
-  offset?: number; setOffset: (offset?: number) => void;
+  palette: typeof color;
+  showImages: boolean;
+  todoExpanded: boolean;
+  find?: Draft;
+  matchIndex: number;
+  expanded: Set<string>;
+  offset?: number;
+  setOffset: (offset?: number) => void;
 };
 
 export function useChatLayout(options: LayoutOptions) {
-  const {columns,height,state,items,activity,agentPanel,sessionEditor,palette,showImages,todoExpanded,find,matchIndex,expanded,offset,setOffset} = options;
-  const {value,files} = sessionEditor;
-  const {activeSubagentRun,subagentPanelOpen} = agentPanel;
+  const {
+    columns,
+    height,
+    state,
+    items,
+    activity,
+    agentPanel,
+    sessionEditor,
+    palette,
+    showImages,
+    todoExpanded,
+    find,
+    matchIndex,
+    expanded,
+    offset,
+    setOffset,
+  } = options;
+  const {value, files} = sessionEditor;
+  const {activeSubagentRun, subagentPanelOpen} = agentPanel;
   const activeModel = state.state?.model;
   const busy = state.phase === 'working' || state.phase === 'stopping';
   const draftWidth = Math.max(4, laneWidth(columns) - 6);
   const [layoutEditor] = useState(createEditorLayout);
   const fullEditor = useMemo(() => layoutEditor(value, draftWidth, 5), [layoutEditor, value, draftWidth]);
   const sessionId = state.state?.sessionId;
-  const filenames = useMemo(() => files.map(file => file.name), [files]);
+  const filenames = useMemo(() => files.map((file) => file.name), [files]);
   const pictures = useMemo(() => files.filter((file): file is Picture => 'image' in file), [files]);
   const aboveWidgets = state.widgets;
   const widgetDockRows = extensionWidgetsHeight(aboveWidgets);
@@ -58,61 +82,131 @@ export function useChatLayout(options: LayoutOptions) {
     prevTodosRef.current = next;
     return next;
   }, [items]);
-  const liveStreamChars = useMemo(() => busy ? streamOutputChars(items) : 0, [busy, items]);
+  const liveStreamChars = useMemo(() => (busy ? streamOutputChars(items) : 0), [busy, items]);
   const hasRunningTool = busy && activity.hasRunningTool;
   const rawTodoRows = todoDockHeight(turnTodos, todoExpanded);
   const dockBudget = Math.max(0, baseLayout.chatRows - 4);
   const effectiveWidgetRows = widgetDockRows > 0 && widgetDockRows <= dockBudget ? widgetDockRows : 0;
-  const effectiveTodoRows = rawTodoRows > 0 && rawTodoRows <= Math.max(0, dockBudget - effectiveWidgetRows) ? rawTodoRows : 0;
-  const previewRows = showImages && pictures.length && dockBudget >= effectiveWidgetRows + effectiveTodoRows + 4 ? 4 : 0;
-  const maxSubagentDock = Math.min(14, Math.max(0, dockBudget - effectiveWidgetRows - effectiveTodoRows - previewRows));
-  const subagentDockRequested = subagentPanelOpen && activeSubagentRun && maxSubagentDock >= 8
-    ? subagentPanelLayout(activeSubagentRun, baseLayout.lane, maxSubagentDock).totalHeight
-    : 0;
+  const effectiveTodoRows =
+    rawTodoRows > 0 && rawTodoRows <= Math.max(0, dockBudget - effectiveWidgetRows) ? rawTodoRows : 0;
+  const previewRows =
+    showImages && pictures.length && dockBudget >= effectiveWidgetRows + effectiveTodoRows + 4 ? 4 : 0;
+  const maxSubagentDock = Math.min(
+    14,
+    Math.max(0, dockBudget - effectiveWidgetRows - effectiveTodoRows - previewRows),
+  );
+  const subagentDockRequested =
+    subagentPanelOpen && activeSubagentRun && maxSubagentDock >= 8
+      ? subagentPanelLayout(activeSubagentRun, baseLayout.lane, maxSubagentDock).totalHeight
+      : 0;
   const requestedDock = subagentDockRequested + effectiveTodoRows + effectiveWidgetRows + previewRows;
   const layout = useMemo(
-    () => requestedDock > 0
-      ? layoutFor(columns, height, fullEditor.lineCount, files.length > 0, requestedDock)
-      : baseLayout,
+    () =>
+      requestedDock > 0
+        ? layoutFor(columns, height, fullEditor.lineCount, files.length > 0, requestedDock)
+        : baseLayout,
     [columns, height, fullEditor.lineCount, files.length, requestedDock, baseLayout],
   );
   const showWidgetDock = layout.dockHeight > 0 && effectiveWidgetRows > 0;
   const showTodoDock = layout.dockHeight > 0 && effectiveTodoRows > 0 && Boolean(turnTodos);
-  const subagentDockHeight = layout.dockHeight > 0
-    ? Math.max(0, layout.dockHeight - previewRows - (showWidgetDock ? effectiveWidgetRows : 0) - (showTodoDock ? effectiveTodoRows : 0))
-    : 0;
+  const subagentDockHeight =
+    layout.dockHeight > 0
+      ? Math.max(
+          0,
+          layout.dockHeight -
+            previewRows -
+            (showWidgetDock ? effectiveWidgetRows : 0) -
+            (showTodoDock ? effectiveTodoRows : 0),
+        )
+      : 0;
   const small = columns < 32 || height < 10;
   const searching = Boolean(find?.text.trim());
-  const visibleExpanded = useMemo(() => searching ? new Set([...expanded, 'search:code']) : expanded, [searching, expanded]);
+  const visibleExpanded = useMemo(
+    () => (searching ? new Set([...expanded, 'search:code']) : expanded),
+    [searching, expanded],
+  );
   const [layoutChat] = useState(createChatLayout);
   const content = useMemo(
-    () => layoutChat(items, layout.lane - 4, visibleExpanded, undefined, activeModel, state.forkOrigin, state.modelNames, state.asyncSubagents, palette),
-    [layoutChat, items, layout.lane, visibleExpanded, activeModel, state.forkOrigin, state.modelNames, state.asyncSubagents, palette],
+    () =>
+      layoutChat(
+        items,
+        layout.lane - 4,
+        visibleExpanded,
+        undefined,
+        activeModel,
+        state.forkOrigin,
+        state.modelNames,
+        state.asyncSubagents,
+        palette,
+      ),
+    [
+      layoutChat,
+      items,
+      layout.lane,
+      visibleExpanded,
+      activeModel,
+      state.forkOrigin,
+      state.modelNames,
+      state.asyncSubagents,
+      palette,
+    ],
   );
 
   const findQuery = find?.text.trim() ?? '';
   const findWidth = Math.max(6, layout.lane - 22);
-  const findView = useMemo(() => find ? editorView(find, findWidth, 1) : undefined, [find, findWidth]);
-  const matches = useMemo(() => findQuery && items.length ? findMatches(content, layout.lane - 4, findQuery) : [],
-    [findQuery, content, layout.lane, items.length]);
+  const findView = useMemo(() => (find ? editorView(find, findWidth, 1) : undefined), [find, findWidth]);
+  const matches = useMemo(
+    () => (findQuery && items.length ? findMatches(content, layout.lane - 4, findQuery) : []),
+    [findQuery, content, layout.lane, items.length],
+  );
   const currentMatch = matches.length ? matches[matchIndex % matches.length] : undefined;
   const bottom = Math.max(0, content.length - layout.chatRows);
   const scrollState = useRef({sessionId, content, top: 0, width: layout.lane});
   const old = scrollState.current;
-  const reflow = !currentMatch && offset !== undefined && old.sessionId === sessionId && old.width !== layout.lane;
-  const top = currentMatch ? clamp(currentMatch.start.y - Math.floor(layout.chatRows / 3), 0, bottom)
-    : reflow ? reflowOffset(old.content, content, old.top, bottom)
-    : offset === undefined ? bottom : clamp(offset, 0, bottom);
+  const reflow =
+    !currentMatch && offset !== undefined && old.sessionId === sessionId && old.width !== layout.lane;
+  const top = currentMatch
+    ? clamp(currentMatch.start.y - Math.floor(layout.chatRows / 3), 0, bottom)
+    : reflow
+      ? reflowOffset(old.content, content, old.top, bottom)
+      : offset === undefined
+        ? bottom
+        : clamp(offset, 0, bottom);
   useLayoutEffect(() => {
     scrollState.current = {sessionId, content, top, width: layout.lane};
     if (reflow) setOffset(normalizeOffset(top, bottom));
   }, [content, sessionId, top, reflow, bottom, layout.lane, setOffset]);
 
   const editor = useMemo(
-    () => fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
-      ? fullEditor : layoutEditor(value, draftWidth, layout.inputRows),
+    () =>
+      fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
+        ? fullEditor
+        : layoutEditor(value, draftWidth, layout.inputRows),
     [layoutEditor, fullEditor, layout.inputRows, value, draftWidth],
   );
-  return {columns,height,layout,editor,draftWidth,filenames,pictures,aboveWidgets,turnTodos,liveStreamChars,hasRunningTool,previewRows,
-    showWidgetDock,showTodoDock,subagentDockHeight,small,content,findWidth,findView,matches,currentMatch,bottom,top};
+  return {
+    columns,
+    height,
+    layout,
+    editor,
+    draftWidth,
+    filenames,
+    pictures,
+    aboveWidgets,
+    turnTodos,
+    liveStreamChars,
+    hasRunningTool,
+    previewRows,
+    showWidgetDock,
+    showTodoDock,
+    subagentDockHeight,
+    small,
+    content,
+    findWidth,
+    findView,
+    matches,
+    currentMatch,
+    bottom,
+    top,
+  };
 }

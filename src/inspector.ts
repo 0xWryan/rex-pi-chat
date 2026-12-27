@@ -39,8 +39,8 @@ export function contextBreakdown(items: readonly Item[], totalTokens?: number): 
     {id: 'tool', label: tr('工具', 'Tools'), tone: 'warning'},
   ];
   return specs
-    .filter(s => buckets[s.id] > 0)
-    .map(s => {
+    .filter((s) => buckets[s.id] > 0)
+    .map((s) => {
       const share = buckets[s.id] / totalChars;
       return {
         ...s,
@@ -61,7 +61,9 @@ export type RewindCheckpoint = {
 
 export function rewindCheckpoints(items: readonly Item[]): RewindCheckpoint[] {
   const checkpoints: RewindCheckpoint[] = [];
-  let current: {turnIndex: number; text: string; timestamp?: number; toolCount: number; files: Set<string>} | undefined;
+  let current:
+    | {turnIndex: number; text: string; timestamp?: number; toolCount: number; files: Set<string>}
+    | undefined;
   let turnIndex = -1;
   for (const item of items) {
     if (item.kind === 'user') {
@@ -82,9 +84,19 @@ export function rewindCheckpoints(items: readonly Item[]): RewindCheckpoint[] {
       current = {turnIndex, text: item.text, timestamp: item.timestamp, toolCount: 0, files: new Set()};
     } else if (current && item.kind === 'tool' && !(item as ToolItem).parentId) {
       current.toolCount++;
-      if ((item.name === 'edit' || item.name === 'write') && item.status === 'done' && item.args && typeof item.args === 'object') {
+      if (
+        (item.name === 'edit' || item.name === 'write') &&
+        item.status === 'done' &&
+        item.args &&
+        typeof item.args === 'object'
+      ) {
         const args = item.args as {path?: unknown; file_path?: unknown};
-        const p = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+        const p =
+          typeof args.path === 'string'
+            ? args.path
+            : typeof args.file_path === 'string'
+              ? args.file_path
+              : '';
         if (p) current.files.add(p);
       }
     }
@@ -133,32 +145,47 @@ export async function environmentDetail(entry: EnvironmentEntry) {
     const text = cleanText(await localText(entry.document, 128 * 1024)).trim();
     return [entry.info, text || tr('空文件', 'Empty file')].join('\n\n');
   } catch {
-    return entry.info + '\n\n' + tr('无法预览，请检查文件权限、链接或大小（上限 128 KiB）。', 'Cannot preview. Check permissions, links or size (128 KiB limit).');
+    return (
+      entry.info +
+      '\n\n' +
+      tr(
+        '无法预览，请检查文件权限、链接或大小（上限 128 KiB）。',
+        'Cannot preview. Check permissions, links or size (128 KiB limit).',
+      )
+    );
   }
 }
 
-const scopeLabel = (scope?: string) => scope === 'project' ? tr('项目', 'Project')
-  : scope === 'user' ? tr('用户', 'User') : tr('会话', 'Session');
+const scopeLabel = (scope?: string) =>
+  scope === 'project' ? tr('项目', 'Project') : scope === 'user' ? tr('用户', 'User') : tr('会话', 'Session');
 
 async function agentsAt(root: string, scope: string): Promise<EnvironmentEntry[]> {
   const dir = join(root, 'agents');
-  const files = await readdir(dir, {withFileTypes:true});
-  return files.filter(f => f.isFile() && !f.name.startsWith('.') && f.name.endsWith('.md'))
-    .map(f => {
+  const files = await readdir(dir, {withFileTypes: true});
+  return files
+    .filter((f) => f.isFile() && !f.name.startsWith('.') && f.name.endsWith('.md'))
+    .map((f) => {
       const path = join(dir, f.name);
-      return {label:oneLine(f.name.slice(0,-3)), detail:scopeLabel(scope), info:oneLine(path), document:path};
-    }).sort((a,b) => a.label.localeCompare(b.label));
+      return {
+        label: oneLine(f.name.slice(0, -3)),
+        detail: scopeLabel(scope),
+        info: oneLine(path),
+        document: path,
+      };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
 
 async function ruleAt(cwd: string, label: string): Promise<EnvironmentEntry[]> {
   const path = join(cwd, label);
-  return (await stat(path)).isFile() ? [{label, info:oneLine(path), document:path}] : [];
+  return (await stat(path)).isFile() ? [{label, info: oneLine(path), document: path}] : [];
 }
 
 async function mcpAt(root: string, scope: string) {
   const path = join(root, 'mcp.json');
   const config = JSON.parse((await localText(path, 1024 * 1024)).replace(/^\uFEFF/, ''));
-  const record = (v: unknown): v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+  const record = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
   if (!record(config)) throw new Error('Invalid MCP config');
   const servers = config.mcpServers === undefined ? {} : config.mcpServers;
   if (!record(servers)) throw new Error('Invalid MCP servers');
@@ -168,28 +195,37 @@ async function mcpAt(root: string, scope: string) {
       throw new Error('Invalid MCP server');
     }
     const override = !('command' in value || 'url' in value || 'type' in value);
-    const invalidOverride = override && Object.keys(value).some(key => !['enabled','exposure','toolExposure'].includes(key));
-    return {name, scope, override, invalidOverride, enabled:value.enabled};
+    const invalidOverride =
+      override && Object.keys(value).some((key) => !['enabled', 'exposure', 'toolExposure'].includes(key));
+    return {name, scope, override, invalidOverride, enabled: value.enabled};
   });
 }
 
-export async function collectEnvironmentChoices(cwd: string, commands: readonly SlashCommand[] | undefined): Promise<EnvironmentSection[]> {
+export async function collectEnvironmentChoices(
+  cwd: string,
+  commands: readonly SlashCommand[] | undefined,
+): Promise<EnvironmentSection[]> {
   const user = agentDir();
   const project = join(cwd, '.pi');
   const issues = new Set<string>();
   const optional = async <T>(key: string, request: Promise<T[]>): Promise<T[]> => {
-    try { return await request; }
-    catch (e) {
+    try {
+      return await request;
+    } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') issues.add(key);
       return [];
     }
   };
   const [globalMcp, projectMcp, globalAgents, localAgents, rules] = await Promise.all([
-    optional('mcp', mcpAt(user, 'user')), optional('mcp', mcpAt(project, 'project')),
-    optional('agents', agentsAt(user, 'user')), optional('agents', agentsAt(project, 'project')),
-    Promise.all(['AGENTS.md','CLAUDE.md','.pi/AGENTS.md'].map(rel => optional('rules', ruleAt(cwd, rel)))),
+    optional('mcp', mcpAt(user, 'user')),
+    optional('mcp', mcpAt(project, 'project')),
+    optional('agents', agentsAt(user, 'user')),
+    optional('agents', agentsAt(project, 'project')),
+    Promise.all(
+      ['AGENTS.md', 'CLAUDE.md', '.pi/AGENTS.md'].map((rel) => optional('rules', ruleAt(cwd, rel))),
+    ),
   ]);
-  const configs = new Map<string, {scope:string; enabled:boolean}>();
+  const configs = new Map<string, {scope: string; enabled: boolean}>();
   for (const server of [...globalMcp, ...projectMcp]) {
     // Only a partial project override inherits the user's enabled flag.
     const previous = server.override ? configs.get(server.name) : undefined;
@@ -198,35 +234,60 @@ export async function collectEnvironmentChoices(cwd: string, commands: readonly 
       continue;
     }
     configs.set(server.name, {
-      scope: previous ? tr('用户 + 项目','User + project') : scopeLabel(server.scope),
+      scope: previous ? tr('用户 + 项目', 'User + project') : scopeLabel(server.scope),
       enabled: server.enabled ?? previous?.enabled ?? true,
     });
   }
   const servers = Array.from(configs, ([name, {scope, enabled}]) => ({
-    label: oneLine(name), detail: enabled ? scope : tr('已禁用','Disabled'),
-    info: [scope, enabled ? '' : tr('配置已禁用','Disabled in config'), tr('连接状态未知','Connection status unknown')].filter(Boolean).join('\n'),
+    label: oneLine(name),
+    detail: enabled ? scope : tr('已禁用', 'Disabled'),
+    info: [
+      scope,
+      enabled ? '' : tr('配置已禁用', 'Disabled in config'),
+      tr('连接状态未知', 'Connection status unknown'),
+    ]
+      .filter(Boolean)
+      .join('\n'),
   }));
-  const commandRows = (source: 'skill'|'extension') => (commands ?? []).filter(c => c.source === source).map(c => ({
-    label:oneLine(source === 'skill' ? c.name.replace(/^skill:/,'') : '/' + c.name),
-    detail:scopeLabel(c.sourceInfo?.scope),
-    info:[oneLine(c.description || ''), '/' + oneLine(c.name), oneLine(c.sourceInfo?.path ?? '')].filter(Boolean).join('\n\n'),
-  }));
+  const commandRows = (source: 'skill' | 'extension') =>
+    (commands ?? [])
+      .filter((c) => c.source === source)
+      .map((c) => ({
+        label: oneLine(source === 'skill' ? c.name.replace(/^skill:/, '') : '/' + c.name),
+        detail: scopeLabel(c.sourceInfo?.scope),
+        info: [oneLine(c.description || ''), '/' + oneLine(c.name), oneLine(c.sourceInfo?.path ?? '')]
+          .filter(Boolean)
+          .join('\n\n'),
+      }));
   const skills = commandRows('skill');
   const extensions = commandRows('extension');
-  const agents = [...localAgents,...globalAgents];
+  const agents = [...localAgents, ...globalAgents];
   const files = rules.flat();
-  const count = (key:string, n:number) => issues.has(key) ? tr('读取异常','Read error') : String(n);
-  const unknown = tr('未知','Unknown');
-  const note = commands ? undefined : tr('Pi 命令列表暂不可用。','Pi command list unavailable.');
+  const count = (key: string, n: number) => (issues.has(key) ? tr('读取异常', 'Read error') : String(n));
+  const unknown = tr('未知', 'Unknown');
+  const note = commands ? undefined : tr('Pi 命令列表暂不可用。', 'Pi command list unavailable.');
   return [
-    {label:'MCP',detail:issues.has('mcp') ? tr('配置异常','Config error') : tr(servers.length+' 个配置',servers.length+' configured'),
-      entries:servers, note:issues.has('mcp') ? tr('部分 mcp.json 无法读取或格式错误。','Some mcp.json files are unreadable or invalid.')
-        : commands?.some(c=>c.name==='mcp' && c.source==='extension') ? tr('仅列出配置，用 /mcp 查看连接状态。','Configured servers. Use /mcp for live status.')
-        : tr('仅列出 mcp.json 配置，连接状态未知。','Only mcp.json entries. Connection status unknown.')},
-    {label:'Skills',detail:commands ? String(skills.length) : unknown,entries:skills,note},
-    {label:'Extensions',detail:commands ? tr(extensions.length+' 条命令',extensions.length+' commands') : unknown,entries:extensions,note},
-    {label:'Agents',detail:count('agents',agents.length),entries:agents},
-    {label:'Rules',detail:count('rules',files.length),entries:files},
+    {
+      label: 'MCP',
+      detail: issues.has('mcp')
+        ? tr('配置异常', 'Config error')
+        : tr(servers.length + ' 个配置', servers.length + ' configured'),
+      entries: servers,
+      note: issues.has('mcp')
+        ? tr('部分 mcp.json 无法读取或格式错误。', 'Some mcp.json files are unreadable or invalid.')
+        : commands?.some((c) => c.name === 'mcp' && c.source === 'extension')
+          ? tr('仅列出配置，用 /mcp 查看连接状态。', 'Configured servers. Use /mcp for live status.')
+          : tr('仅列出 mcp.json 配置，连接状态未知。', 'Only mcp.json entries. Connection status unknown.'),
+    },
+    {label: 'Skills', detail: commands ? String(skills.length) : unknown, entries: skills, note},
+    {
+      label: 'Extensions',
+      detail: commands ? tr(extensions.length + ' 条命令', extensions.length + ' commands') : unknown,
+      entries: extensions,
+      note,
+    },
+    {label: 'Agents', detail: count('agents', agents.length), entries: agents},
+    {label: 'Rules', detail: count('rules', files.length), entries: files},
   ];
 }
 
@@ -237,7 +298,8 @@ export type TodoSummary = {items: TodoEntry[]; done: number; total: number; acti
 function normalizeTodoStatus(raw: unknown): TodoStatus {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (value === 'completed' || value === 'done' || value === 'finished') return 'completed';
-  if (value === 'in_progress' || value === 'in-progress' || value === 'running' || value === 'active') return 'in_progress';
+  if (value === 'in_progress' || value === 'in-progress' || value === 'running' || value === 'active')
+    return 'in_progress';
   if (value === 'cancelled' || value === 'canceled' || value === 'skipped') return 'cancelled';
   return 'pending';
 }
@@ -245,24 +307,36 @@ function normalizeTodoStatus(raw: unknown): TodoStatus {
 function parseTodoToolArgs(args: unknown): TodoEntry[] | undefined {
   if (!args || typeof args !== 'object') return undefined;
   const obj = args as Record<string, unknown>;
-  const list = Array.isArray(obj.todos) ? obj.todos
-    : Array.isArray(obj.items) ? obj.items
-    : Array.isArray(obj.steps) ? obj.steps
-    : Array.isArray(obj.plan) ? obj.plan
-    : undefined;
+  const list = Array.isArray(obj.todos)
+    ? obj.todos
+    : Array.isArray(obj.items)
+      ? obj.items
+      : Array.isArray(obj.steps)
+        ? obj.steps
+        : Array.isArray(obj.plan)
+          ? obj.plan
+          : undefined;
   if (!list?.length) return undefined;
   const parsed: TodoEntry[] = [];
   for (const raw of list) {
     if (!raw || typeof raw !== 'object') continue;
     const rec = raw as Record<string, unknown>;
-    const label = typeof rec.content === 'string' ? rec.content
-      : typeof rec.title === 'string' ? rec.title
-      : typeof rec.text === 'string' ? rec.text
-      : typeof rec.step === 'string' ? rec.step
-      : '';
+    const label =
+      typeof rec.content === 'string'
+        ? rec.content
+        : typeof rec.title === 'string'
+          ? rec.title
+          : typeof rec.text === 'string'
+            ? rec.text
+            : typeof rec.step === 'string'
+              ? rec.step
+              : '';
     const clean = oneLine(label);
     if (!clean) continue;
-    parsed.push({text: clean, status: normalizeTodoStatus(rec.status ?? (rec.done === true ? 'completed' : undefined))});
+    parsed.push({
+      text: clean,
+      status: normalizeTodoStatus(rec.status ?? (rec.done === true ? 'completed' : undefined)),
+    });
   }
   return parsed.length ? parsed : undefined;
 }
@@ -284,9 +358,8 @@ function parseMarkdownChecklist(text: string): TodoEntry[] | undefined {
     const mark = match[1]!;
     const label = oneLine(match[2]!);
     if (!label) continue;
-    const status: TodoStatus = mark === 'x' || mark === 'X' ? 'completed'
-      : mark === '-' || mark === '~' ? 'in_progress'
-      : 'pending';
+    const status: TodoStatus =
+      mark === 'x' || mark === 'X' ? 'completed' : mark === '-' || mark === '~' ? 'in_progress' : 'pending';
     entries.push({text: label, status});
   }
   return entries.length >= 2 ? entries : undefined;
@@ -321,8 +394,9 @@ export function extractTurnTodos(items: readonly Item[]): TodoSummary | undefine
     }
   }
   if (!entries?.length) return undefined;
-  const done = entries.filter(e => e.status === 'completed').length;
-  const active = entries.find(e => e.status === 'in_progress') ?? entries.find(e => e.status === 'pending');
+  const done = entries.filter((e) => e.status === 'completed').length;
+  const active =
+    entries.find((e) => e.status === 'in_progress') ?? entries.find((e) => e.status === 'pending');
   return {items: entries, done, total: entries.length, active};
 }
 
@@ -360,8 +434,14 @@ export function latestTurnAssistantText(items: readonly Item[]): string | undefi
 export function buildPlanPrompt(task: string): string {
   return [
     tr('[Plan Mode — 只读规划阶段]', '[Plan mode — read only]'),
-    tr('请先调研相关代码，不要修改任何文件、不要执行有副作用的写命令。', 'Inspect the relevant code without making any changes or running commands with side effects.'),
-    tr('输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。', 'Write a Markdown plan with goals, files, steps and validation. Wait for my approval before making changes.'),
+    tr(
+      '请先调研相关代码，不要修改任何文件、不要执行有副作用的写命令。',
+      'Inspect the relevant code without making any changes or running commands with side effects.',
+    ),
+    tr(
+      '输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。',
+      'Write a Markdown plan with goals, files, steps and validation. Wait for my approval before making changes.',
+    ),
     '',
     tr('需求：', 'Task: '),
     task.trim(),
@@ -381,16 +461,18 @@ export type OutlineEntry = {
 
 export function conversationOutline(items: readonly Item[]): OutlineEntry[] {
   const entries: OutlineEntry[] = [];
-  let current: {
-    turnIndex: number;
-    anchor: number;
-    text: string;
-    timestamp?: number;
-    toolCount: number;
-    files: Set<string>;
-    replyPreview: string;
-    hasError: boolean;
-  } | undefined;
+  let current:
+    | {
+        turnIndex: number;
+        anchor: number;
+        text: string;
+        timestamp?: number;
+        toolCount: number;
+        files: Set<string>;
+        replyPreview: string;
+        hasError: boolean;
+      }
+    | undefined;
   const flush = () => {
     if (!current) return;
     entries.push({
@@ -423,9 +505,19 @@ export function conversationOutline(items: readonly Item[]): OutlineEntry[] {
     } else if (current) {
       if (item.kind === 'tool' && !(item as ToolItem).parentId) {
         current.toolCount++;
-        if ((item.name === 'edit' || item.name === 'write') && item.status === 'done' && item.args && typeof item.args === 'object') {
+        if (
+          (item.name === 'edit' || item.name === 'write') &&
+          item.status === 'done' &&
+          item.args &&
+          typeof item.args === 'object'
+        ) {
           const args = item.args as {path?: unknown; file_path?: unknown};
-          const p = typeof args.path === 'string' ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+          const p =
+            typeof args.path === 'string'
+              ? args.path
+              : typeof args.file_path === 'string'
+                ? args.file_path
+                : '';
           if (p) current.files.add(p);
         }
       } else if (item.kind === 'assistant' && item.text.trim()) {

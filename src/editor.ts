@@ -29,7 +29,7 @@ export function allFolds(value: Pick<Draft, 'fold' | 'folds'>): Fold[] {
 }
 
 function withFolds(base: {text: string; cursor: number; affinity?: CursorAffinity}, folds: Fold[]): Draft {
-  const valid = folds.filter(f => f.end > f.start).sort((a, b) => a.start - b.start);
+  const valid = folds.filter((f) => f.end > f.start).sort((a, b) => a.start - b.start);
   const out: Draft = {text: base.text, cursor: base.cursor};
   if (base.affinity) out.affinity = base.affinity;
   if (valid.length === 1) {
@@ -97,7 +97,7 @@ function fromFoldedCursor(pos: number, chips: FoldedChip[], preferEnd = false): 
   for (const chip of chips) {
     if (pos <= chip.viewStart) return pos + delta;
     if (pos < chip.viewEnd) return preferEnd ? chip.origEnd : chip.origStart;
-    delta += (chip.origEnd - chip.origStart) - (chip.viewEnd - chip.viewStart);
+    delta += chip.origEnd - chip.origStart - (chip.viewEnd - chip.viewStart);
   }
   return pos + delta;
 }
@@ -271,8 +271,16 @@ function storeLinesCache(text: string, width: number, visual: VisualLine[]): voi
 }
 
 function activeLineIndex(visual: VisualLine[], cursor: number, affinity?: CursorAffinity): number {
-  let active = Math.max(0, visual.findLastIndex(line => line.start <= cursor));
-  if (affinity === 'before' && active > 0 && visual[active]!.start === cursor && visual[active - 1]!.softWrap) {
+  let active = Math.max(
+    0,
+    visual.findLastIndex((line) => line.start <= cursor),
+  );
+  if (
+    affinity === 'before' &&
+    active > 0 &&
+    visual[active]!.start === cursor &&
+    visual[active - 1]!.softWrap
+  ) {
     active -= 1;
   }
   return active;
@@ -343,8 +351,10 @@ export function createEditorLayout() {
     const old = previous?.width === width ? previous : undefined;
     if (old?.text === value.text) return editorView(value, width, height, old.visual);
     const unchanged = old?.visual.at(-1)?.start ?? 0;
-    const prefix = old && old.visual.length > 2 && value.text.startsWith(old.text.slice(0, unchanged))
-      ? old.visual.slice(0, -2) : [];
+    const prefix =
+      old && old.visual.length > 2 && value.text.startsWith(old.text.slice(0, unchanged))
+        ? old.visual.slice(0, -2)
+        : [];
     const visual = lines(value.text, width, prefix);
     previous = {text: value.text, width, visual};
     storeLinesCache(value.text, width, visual);
@@ -352,31 +362,53 @@ export function createEditorLayout() {
   };
 }
 
-export function editorView(value: Draft, width: number, height: number, cached?: VisualLine[]): {
-  top: number; highlights?: Array<{start: number; end: number} | undefined>;
-  lineCount: number; activeLine: number; rows: string[]; cursor: {x: number; y: number};
+export function editorView(
+  value: Draft,
+  width: number,
+  height: number,
+  cached?: VisualLine[],
+): {
+  top: number;
+  highlights?: Array<{start: number; end: number} | undefined>;
+  lineCount: number;
+  activeLine: number;
+  rows: string[];
+  cursor: {x: number; y: number};
   clicked(x: number, y: number, mode?: 'click' | 'drag'): Draft;
 } {
   const folds = allFolds(value);
   if (folds.length > 0) {
     const {text, cursor, chips} = toFoldedView(value);
-    const anchor = value.anchor === undefined ? undefined : toFoldedView({...value, cursor: value.anchor}).cursor;
-    const view = editorView({text, cursor, anchor, selectionTop: value.selectionTop, affinity: value.affinity}, width, height);
-    return {...view, clicked(x, y, mode) {
-      const hit = view.clicked(x, y);
-      const pos = hit.cursor;
-      const clickedChip = chips.find(chip => pos >= chip.viewStart && pos < chip.viewEnd);
-      if (clickedChip) {
-        if (mode === 'drag') {
-          const right = pos - clickedChip.viewStart >= clickedChip.label.length / 2;
-          return moveCursor(value, right ? clickedChip.origEnd : clickedChip.origStart);
+    const anchor =
+      value.anchor === undefined ? undefined : toFoldedView({...value, cursor: value.anchor}).cursor;
+    const view = editorView(
+      {text, cursor, anchor, selectionTop: value.selectionTop, affinity: value.affinity},
+      width,
+      height,
+    );
+    return {
+      ...view,
+      clicked(x, y, mode) {
+        const hit = view.clicked(x, y);
+        const pos = hit.cursor;
+        const clickedChip = chips.find((chip) => pos >= chip.viewStart && pos < chip.viewEnd);
+        if (clickedChip) {
+          if (mode === 'drag') {
+            const right = pos - clickedChip.viewStart >= clickedChip.label.length / 2;
+            return moveCursor(value, right ? clickedChip.origEnd : clickedChip.origStart);
+          }
+          // Clicking inside a folded chip expands only that chip while keeping other folds intact.
+          const remaining = folds.filter(
+            (f) => f.start !== clickedChip.origStart || f.end !== clickedChip.origEnd,
+          );
+          return withFolds({text: value.text, cursor: clickedChip.origStart}, remaining);
         }
-        // Clicking inside a folded chip expands only that chip while keeping other folds intact.
-        const remaining = folds.filter(f => f.start !== clickedChip.origStart || f.end !== clickedChip.origEnd);
-        return withFolds({text: value.text, cursor: clickedChip.origStart}, remaining);
-      }
-      return withFolds({text: value.text, cursor: fromFoldedCursor(pos, chips, false), affinity: hit.affinity}, folds);
-    }};
+        return withFolds(
+          {text: value.text, cursor: fromFoldedCursor(pos, chips, false), affinity: hit.affinity},
+          folds,
+        );
+      },
+    };
   }
   const visual = cached ?? cachedLines(value.text, width);
   const active = activeLineIndex(visual, value.cursor, value.affinity);
@@ -390,13 +422,16 @@ export function editorView(value: Draft, width: number, height: number, cached?:
     lineCount: visual.length,
     activeLine: active,
     top,
-    rows: visible.map(line => line.text),
-    highlights: value.anchor === undefined ? undefined : visible.map(row => {
-      const start = Math.max(range.start, row.start);
-      // Reserve one display cell for a selected explicit line break.
-      const end = Math.min(range.end, row.end + Number(!row.softWrap));
-      return start < end ? {start: start - row.start, end: end - row.start} : undefined;
-    }),
+    rows: visible.map((line) => line.text),
+    highlights:
+      value.anchor === undefined
+        ? undefined
+        : visible.map((row) => {
+            const start = Math.max(range.start, row.start);
+            // Reserve one display cell for a selected explicit line break.
+            const end = Math.min(range.end, row.end + Number(!row.softWrap));
+            return start < end ? {start: start - row.start, end: end - row.start} : undefined;
+          }),
     cursor: {x: column, y: active - top},
     clicked(x: number, y: number): Draft {
       const target = visual[top + y] ?? visual.at(-1)!;
@@ -428,8 +463,8 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
   // Jump to either end of a multiline draft without crossing a folded block halfway.
   if (key.meta && (key.home || key.end)) return moveCursor(value, key.home ? 0 : text.length);
 
-  const foldEndingAt = (pos: number) => folds.find(f => f.end === pos);
-  const foldStartingAt = (pos: number) => folds.find(f => f.start === pos);
+  const foldEndingAt = (pos: number) => folds.find((f) => f.end === pos);
+  const foldStartingAt = (pos: number) => folds.find((f) => f.start === pos);
 
   // Word navigation: Alt+Left/Right or Ctrl+Left/Right
   if ((key.meta || key.ctrl) && key.leftArrow) {
@@ -493,8 +528,9 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
     if (cursor <= 0) return value;
     const prevCode = text.charCodeAt(cursor - 1);
     const nextCode = cursor < text.length ? text.charCodeAt(cursor) : 0x20;
-    const fastPrev = (prevCode === 0x0a || (prevCode >= 0x20 && prevCode <= 0x7e))
-      && (nextCode === 0x0a || (nextCode >= 0x20 && nextCode <= 0x7e));
+    const fastPrev =
+      (prevCode === 0x0a || (prevCode >= 0x20 && prevCode <= 0x7e)) &&
+      (nextCode === 0x0a || (nextCode >= 0x20 && nextCode <= 0x7e));
     const before = fastPrev ? cursor - 1 : (segmenter.segment(text).containing(cursor - 1)?.index ?? 0);
     return key.leftArrow ? moveCursor(value, before) : deleteRange(value, before, cursor);
   }
@@ -502,12 +538,15 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
     if (cursor >= text.length) return value;
     const curCode = text.charCodeAt(cursor);
     const afterCode = cursor + 1 < text.length ? text.charCodeAt(cursor + 1) : 0x20;
-    const fastNext = (curCode === 0x0a || (curCode >= 0x20 && curCode <= 0x7e))
-      && (afterCode === 0x0a || (afterCode >= 0x20 && afterCode <= 0x7e));
-    const next = fastNext ? cursor + 1 : (() => {
-      const after = segmenter.segment(text).containing(cursor);
-      return after ? after.index + after.segment.length : text.length;
-    })();
+    const fastNext =
+      (curCode === 0x0a || (curCode >= 0x20 && curCode <= 0x7e)) &&
+      (afterCode === 0x0a || (afterCode >= 0x20 && afterCode <= 0x7e));
+    const next = fastNext
+      ? cursor + 1
+      : (() => {
+          const after = segmenter.segment(text).containing(cursor);
+          return after ? after.index + after.segment.length : text.length;
+        })();
     return key.rightArrow ? moveCursor(value, next) : deleteRange(value, cursor, next);
   }
 
@@ -547,9 +586,13 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
         if (target) {
           const col = widthOf(folded.text.slice(line.start, folded.cursor));
           const hit = columnTarget(target, col);
-          const inside = folded.chips.find(c => hit.cursor >= c.viewStart && hit.cursor < c.viewEnd);
+          const inside = folded.chips.find((c) => hit.cursor >= c.viewStart && hit.cursor < c.viewEnd);
           const preferEnd = inside ? hit.cursor >= inside.viewStart + inside.label.length / 2 : false;
-          return moveCursor(value, fromFoldedCursor(hit.cursor, folded.chips, preferEnd), inside ? undefined : hit.affinity);
+          return moveCursor(
+            value,
+            fromFoldedCursor(hit.cursor, folded.chips, preferEnd),
+            inside ? undefined : hit.affinity,
+          );
         }
       }
       return value;
@@ -599,21 +642,26 @@ export function recordDraftChange(
   now = Date.now(),
 ): DraftHistory {
   if (before.text === after.text && allFolds(before).length === allFolds(after).length) return history;
-  const coalescable = (kind === 'insert' || kind === 'delete')
-    && history.lastKind === kind
-    && history.undo.length > 0
-    && now - history.lastEditAt <= COALESCE_WINDOW_MS
-    && Math.abs(after.text.length - before.text.length) <= 2;
+  const coalescable =
+    (kind === 'insert' || kind === 'delete') &&
+    history.lastKind === kind &&
+    history.undo.length > 0 &&
+    now - history.lastEditAt <= COALESCE_WINDOW_MS &&
+    Math.abs(after.text.length - before.text.length) <= 2;
   if (coalescable) {
     return {undo: history.undo, redo: [], lastEditAt: now, lastKind: kind};
   }
-  const nextUndo = history.undo.length >= MAX_DRAFT_HISTORY
-    ? [...history.undo.slice(history.undo.length - MAX_DRAFT_HISTORY + 1), before]
-    : [...history.undo, before];
+  const nextUndo =
+    history.undo.length >= MAX_DRAFT_HISTORY
+      ? [...history.undo.slice(history.undo.length - MAX_DRAFT_HISTORY + 1), before]
+      : [...history.undo, before];
   return {undo: nextUndo, redo: [], lastEditAt: now, lastKind: kind};
 }
 
-export function undoDraft(history: DraftHistory, current: Draft): {history: DraftHistory; draft: Draft} | undefined {
+export function undoDraft(
+  history: DraftHistory,
+  current: Draft,
+): {history: DraftHistory; draft: Draft} | undefined {
   if (!history.undo.length) return undefined;
   const prev = history.undo.at(-1)!;
   return {
@@ -627,7 +675,10 @@ export function undoDraft(history: DraftHistory, current: Draft): {history: Draf
   };
 }
 
-export function redoDraft(history: DraftHistory, current: Draft): {history: DraftHistory; draft: Draft} | undefined {
+export function redoDraft(
+  history: DraftHistory,
+  current: Draft,
+): {history: DraftHistory; draft: Draft} | undefined {
   if (!history.redo.length) return undefined;
   const next = history.redo.at(-1)!;
   return {

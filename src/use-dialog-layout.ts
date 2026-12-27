@@ -2,7 +2,14 @@ import {diffLabels, tabs, collaborationDetail} from './workbench.js';
 import {tr} from './locale.js';
 import {useCursor} from 'ink';
 import {useEffect, useMemo, useState} from 'react';
-import {clamp, extensionChoices, MENU_NAMES, resolveOutlinePreviewOffset, SEARCH_LABELS, type MenuKind} from './app-helpers.js';
+import {
+  clamp,
+  extensionChoices,
+  MENU_NAMES,
+  resolveOutlinePreviewOffset,
+  SEARCH_LABELS,
+  type MenuKind,
+} from './app-helpers.js';
 import {type Picture} from './attachments.js';
 import {type Chat, type Snapshot} from './chat.js';
 import {editorView} from './editor.js';
@@ -18,45 +25,91 @@ import {contextGauge, usageSummary} from './views.js';
 import {type useChatLayout} from './use-chat-layout.js';
 import {type useCompletions, usePathMatches} from './use-completions.js';
 
-export type HistoryHits = {filter: string; kind: MenuKind; archived: boolean; ids: Set<string>; snippets: Map<string,{id?: string; snippet:string}>};
+export type HistoryHits = {
+  filter: string;
+  kind: MenuKind;
+  archived: boolean;
+  ids: Set<string>;
+  snippets: Map<string, {id?: string; snippet: string}>;
+};
 
 const emptyPaths: string[] = [];
 
 type PanelOptions = {
-  chat: Chat; state: Snapshot; items: Item[]; dialog:ReturnType<typeof useDialogState>;
-  viewport:ReturnType<typeof useChatLayout>; completions:ReturnType<typeof useCompletions>;
-  choices?:Choice[]; historySearch:boolean; historyHits?:HistoryHits; filter:string; tab:number;
-  tabLabels?:string[]; collabRuns: SubagentRun[]; collabRun?:SubagentRun;
-  ctxGauge:ReturnType<typeof contextGauge>; preview?:Picture; focus:string;
-  setOffset:(offset?:number)=>void;
+  chat: Chat;
+  state: Snapshot;
+  items: Item[];
+  dialog: ReturnType<typeof useDialogState>;
+  viewport: ReturnType<typeof useChatLayout>;
+  completions: ReturnType<typeof useCompletions>;
+  choices?: Choice[];
+  historySearch: boolean;
+  historyHits?: HistoryHits;
+  filter: string;
+  tab: number;
+  tabLabels?: string[];
+  collabRuns: SubagentRun[];
+  collabRun?: SubagentRun;
+  ctxGauge: ReturnType<typeof contextGauge>;
+  preview?: Picture;
+  focus: string;
+  setOffset: (offset?: number) => void;
 };
 
 export function useDialogLayout(options: PanelOptions) {
-  const {chat,state,items,dialog,viewport,completions,choices,historySearch,historyHits,filter,tab,
-    tabLabels,collabRuns,collabRun,ctxGauge,preview,focus,setOffset} = options;
-  const {layout,small,content,findView,bottom,editor} = viewport;
-  const {menu,field,query,selection,codeOffset,outlineRestoreRef} = dialog;
-  const {preferredFiles,addReference} = completions;
+  const {
+    chat,
+    state,
+    items,
+    dialog,
+    viewport,
+    completions,
+    choices,
+    historySearch,
+    historyHits,
+    filter,
+    tab,
+    tabLabels,
+    collabRuns,
+    collabRun,
+    ctxGauge,
+    preview,
+    focus,
+    setOffset,
+  } = options;
+  const {layout, small, content, findView, bottom, editor} = viewport;
+  const {menu, field, query, selection, codeOffset, outlineRestoreRef} = dialog;
+  const {preferredFiles, addReference} = completions;
   const extension = state.dialog;
   const archivedTab = tab === 3;
   const {setCursorPosition} = useCursor();
-  const [pathIndex, setPathIndex] = useState<{id:number; paths:string[]}>();
+  const [pathIndex, setPathIndex] = useState<{id: number; paths: string[]}>();
   const paths = pathIndex && pathIndex.id === menu?.id ? pathIndex.paths : emptyPaths;
-  const searchLabel = historySearch ? SEARCH_LABELS.sessions : menu && !menu.turnReview && !menu.collabRunId ? SEARCH_LABELS[menu.kind] : undefined;
+  const searchLabel = historySearch
+    ? SEARCH_LABELS.sessions
+    : menu && !menu.turnReview && !menu.collabRunId
+      ? SEARCH_LABELS[menu.kind]
+      : undefined;
   const fileSearch = menu?.kind === 'files' && !!filter;
   useEffect(() => {
     if (!fileSearch) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void projectFiles(chat.options.cwd, menu.folder ?? '', controller.signal).then(results => {
-        if (!controller.signal.aborted) setPathIndex({id:menu.id, paths:results});
+      void projectFiles(chat.options.cwd, menu.folder ?? '', controller.signal).then((results) => {
+        if (!controller.signal.aborted) setPathIndex({id: menu.id, paths: results});
       });
     }, 100);
-    return () => { clearTimeout(timer); controller.abort(); };
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [fileSearch, menu?.id, menu?.folder, chat.options.cwd]);
-  const rankedFiles = usePathMatches(paths, fileSearch ? filter : undefined,preferredFiles);
+  const rankedFiles = usePathMatches(paths, fileSearch ? filter : undefined, preferredFiles);
   const scoped = useMemo(
-    () => (menu?.kind === 'diff' && !menu.turnReview && tab ? choices?.filter((o) => o.group === diffLabels[tab]) : choices),
+    () =>
+      menu?.kind === 'diff' && !menu.turnReview && tab
+        ? choices?.filter((o) => o.group === diffLabels[tab])
+        : choices,
     [choices, menu, tab],
   );
   const filtered = useMemo(
@@ -70,7 +123,9 @@ export function useDialogLayout(options: PanelOptions) {
                 historyHits.kind === menu?.kind &&
                 historyHits.archived === archivedTab &&
                 historyHits.ids.has(option.session.id)) ||
-              (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? '')).toLocaleLowerCase().includes(filter),
+              (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? ''))
+                .toLocaleLowerCase()
+                .includes(filter),
           )
         : scoped,
     [searchLabel, filter, scoped, historySearch, historyHits, menu?.kind, archivedTab],
@@ -78,45 +133,68 @@ export function useDialogLayout(options: PanelOptions) {
 
   const contextTokens = state.stats?.contextUsage?.tokens ?? undefined;
   const contextSegments = useMemo(
-    () => menu?.kind === 'context' ? contextBreakdown(items, contextTokens) : undefined,
+    () => (menu?.kind === 'context' ? contextBreakdown(items, contextTokens) : undefined),
     [menu?.kind, items, contextTokens],
   );
   const contextSubUsage = useMemo(
-    () => menu?.kind === 'context' ? aggregateSubagentUsage(items) : undefined,
+    () => (menu?.kind === 'context' ? aggregateSubagentUsage(items) : undefined),
     [menu?.kind, items],
   );
 
-  const extensionOptions = useMemo(() => extension ? extensionChoices(chat, extension) : undefined, [chat, extension]);
-  const selectedDiff = menu?.kind === 'diff' && !menu.turnReview ? filtered?.[selection]?.diffFile : undefined;
-  const [diffPreview,setDiffPreview] = useState<{file: typeof selectedDiff; lines:string[]}>();
-  useEffect(()=>{
+  const extensionOptions = useMemo(
+    () => (extension ? extensionChoices(chat, extension) : undefined),
+    [chat, extension],
+  );
+  const selectedDiff =
+    menu?.kind === 'diff' && !menu.turnReview ? filtered?.[selection]?.diffFile : undefined;
+  const [diffPreview, setDiffPreview] = useState<{file: typeof selectedDiff; lines: string[]}>();
+  useEffect(() => {
     if (!selectedDiff) return;
     const controller = new AbortController();
-    const timer = setTimeout(()=>{
-      void diffPage(chat.options.cwd,selectedDiff,0,80,controller.signal).then(({lines,more})=>{
-        if (!controller.signal.aborted) setDiffPreview({file:selectedDiff,lines:[...lines.map(cleanText),...(more ? ['…'] : [])]});
-      }).catch(()=>{});
-    },180);
-    return ()=>{ controller.abort(); clearTimeout(timer); };
-  },[selectedDiff,chat.options.cwd]);
-  const selectedPath = fileSearch ? rankedFiles[clamp(selection,0,rankedFiles.length-1)] : undefined;
-  const [pathPreview,setPathPreview] = useState<{path:string; lines:string[]}>();
-  useEffect(()=>{
+    const timer = setTimeout(() => {
+      void diffPage(chat.options.cwd, selectedDiff, 0, 80, controller.signal)
+        .then(({lines, more}) => {
+          if (!controller.signal.aborted)
+            setDiffPreview({file: selectedDiff, lines: [...lines.map(cleanText), ...(more ? ['…'] : [])]});
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [selectedDiff, chat.options.cwd]);
+  const selectedPath = fileSearch ? rankedFiles[clamp(selection, 0, rankedFiles.length - 1)] : undefined;
+  const [pathPreview, setPathPreview] = useState<{path: string; lines: string[]}>();
+  useEffect(() => {
     if (!selectedPath) return;
     let active = true;
-    const timer = setTimeout(()=> {
-      void referencePreview(chat.options.cwd,selectedPath).then(lines=>{
-        if (active) setPathPreview({path:selectedPath,lines});
-      }).catch(()=>{});
-    },160);
-    return ()=>{ active = false; clearTimeout(timer); };
-  },[selectedPath,chat.options.cwd]);
+    const timer = setTimeout(() => {
+      void referencePreview(chat.options.cwd, selectedPath)
+        .then((lines) => {
+          if (active) setPathPreview({path: selectedPath, lines});
+        })
+        .catch(() => {});
+    }, 160);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [selectedPath, chat.options.cwd]);
   const fileSearchOptions = useMemo(
-    () => fileSearch && rankedFiles.length ? rankedFiles.map(path => ({label: path, preview: pathPreview?.path === path ? pathPreview.lines : undefined, action: () => addReference(path)})) : undefined,
+    () =>
+      fileSearch && rankedFiles.length
+        ? rankedFiles.map((path) => ({
+            label: path,
+            preview: pathPreview?.path === path ? pathPreview.lines : undefined,
+            action: () => addReference(path),
+          }))
+        : undefined,
     [fileSearch, rankedFiles, pathPreview, addReference],
   );
   const helpDescription = useMemo(
-    () => menu?.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : undefined,
+    () =>
+      menu?.kind === 'help' ? usageSummary(state, Math.min(layout.lane, 62) - 4) || undefined : undefined,
     [menu?.kind, state, layout.lane],
   );
   const panel = useMemo<ChoicePanel | undefined>(() => {
@@ -135,8 +213,12 @@ export function useDialogLayout(options: PanelOptions) {
       const width = Math.min(layout.lane, 66);
       const text = menu.inspectText;
       return {
-        title: menu.inspectTitle, readonly: true,
-        options: text === undefined ? undefined : wrap(text, width - (width >= 36 ? 8 : 6)).map(label => ({label})),
+        title: menu.inspectTitle,
+        readonly: true,
+        options:
+          text === undefined
+            ? undefined
+            : wrap(text, width - (width >= 36 ? 8 : 6)).map((label) => ({label})),
       };
     }
     const quickPicker = menu.kind === 'models' || menu.kind === 'levels' || menu.kind === 'branches';
@@ -148,15 +230,29 @@ export function useDialogLayout(options: PanelOptions) {
       rewind: tr('选择要回退的检查点', 'Choose checkpoint'),
       tree: tr('分支树 · 回车分叉切换', 'Session tree · Enter to branch'),
     };
-    const subMetrics: [string, string][] = contextSubUsage && contextSubUsage.agents > 0
-      ? [
-        ['Subagents', tr(`${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`, `${contextSubUsage.agents} agents · ${contextSubUsage.turns} turns`)],
-        ...(contextSubUsage.input || contextSubUsage.output
-          ? [['Subagent tokens', `↑${shortTokens(contextSubUsage.input)} / ↓${shortTokens(contextSubUsage.output)}`] as [string, string]]
-          : []),
-        ...(contextSubUsage.cost > 0 ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]] : []),
-      ]
-      : [];
+    const subMetrics: [string, string][] =
+      contextSubUsage && contextSubUsage.agents > 0
+        ? [
+            [
+              'Subagents',
+              tr(
+                `${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`,
+                `${contextSubUsage.agents} agents · ${contextSubUsage.turns} turns`,
+              ),
+            ],
+            ...(contextSubUsage.input || contextSubUsage.output
+              ? [
+                  [
+                    'Subagent tokens',
+                    `↑${shortTokens(contextSubUsage.input)} / ↓${shortTokens(contextSubUsage.output)}`,
+                  ] as [string, string],
+                ]
+              : []),
+            ...(contextSubUsage.cost > 0
+              ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]]
+              : []),
+          ]
+        : [];
     const description = () => {
       if (tabLabels) {
         if (historySearch) return undefined;
@@ -167,8 +263,14 @@ export function useDialogLayout(options: PanelOptions) {
       if (menu.kind === 'collab') {
         if (menu.collabRunId) return collabRun ? collaborationDetail(collabRun) : undefined;
         return collabRuns.length
-          ? tr(`${collabRuns.length} 项任务 · Enter 详情 · Tab 窗口`, `${collabRuns.length} tasks · Enter Details · Tab Windows`)
-          : tr('在对话中输入 @pi 独立检查当前修改\nTab 窗口管理', 'Try @pi Review the current changes in chat\nTab Manage windows');
+          ? tr(
+              `${collabRuns.length} 项任务 · Enter 详情 · Tab 窗口`,
+              `${collabRuns.length} tasks · Enter Details · Tab Windows`,
+            )
+          : tr(
+              '在对话中输入 @pi 独立检查当前修改\nTab 窗口管理',
+              'Try @pi Review the current changes in chat\nTab Manage windows',
+            );
       }
       if (menu.kind === 'help') return helpDescription;
       if (menu.kind === 'context' && ctxGauge) return undefined;
@@ -178,46 +280,125 @@ export function useDialogLayout(options: PanelOptions) {
       sessionHub: historySearch,
       inspectOverview: menu.kind === 'inspect',
       sessionTab: historySearch ? tab : undefined,
-      title: menu.inspectSection?.label ?? (menu.collabRunId ? tr('任务详情', 'Task details') : historySearch ? MENU_NAMES.dashboard : menu.turnReview ? tr('本轮变更', 'Changes') : MENU_NAMES[menu.kind]),
+      title:
+        menu.inspectSection?.label ??
+        (menu.collabRunId
+          ? tr('任务详情', 'Task details')
+          : historySearch
+            ? MENU_NAMES.dashboard
+            : menu.turnReview
+              ? tr('本轮变更', 'Changes')
+              : MENU_NAMES[menu.kind]),
       gauge: menu.kind === 'context' ? ctxGauge : undefined,
       breakdown: contextSegments,
-      metrics: menu.kind === 'context' && state.stats ? [
-        ['Input', state.stats.tokens.input.toLocaleString('en-US')],
-        ['Output', state.stats.tokens.output.toLocaleString('en-US')],
-        ['Cache read', state.stats.tokens.cacheRead.toLocaleString('en-US')],
-        ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
-        ...subMetrics,
-      ] : undefined,
-      field: menu.kind === 'peerName' || menu.kind === 'rename' || menu.kind === 'worktreeAdd' || menu.kind === 'peerMessage' ? field : undefined,
+      metrics:
+        menu.kind === 'context' && state.stats
+          ? [
+              ['Input', state.stats.tokens.input.toLocaleString('en-US')],
+              ['Output', state.stats.tokens.output.toLocaleString('en-US')],
+              ['Cache read', state.stats.tokens.cacheRead.toLocaleString('en-US')],
+              ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
+              ...subMetrics,
+            ]
+          : undefined,
+      field:
+        menu.kind === 'peerName' ||
+        menu.kind === 'rename' ||
+        menu.kind === 'worktreeAdd' ||
+        menu.kind === 'peerMessage'
+          ? field
+          : undefined,
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
-      options: fileSearchOptions ?? (selectedDiff && diffPreview?.file === selectedDiff
-        ? filtered?.map(row=>row.diffFile === selectedDiff ? {...row,preview:diffPreview.lines} : row) : filtered),
+      options:
+        fileSearchOptions ??
+        (selectedDiff && diffPreview?.file === selectedDiff
+          ? filtered?.map((row) =>
+              row.diffFile === selectedDiff ? {...row, preview: diffPreview.lines} : row,
+            )
+          : filtered),
       descriptionRows: menu.kind === 'peerPolicy' ? 4 : menu.kind === 'diff' || menu.step ? 3 : undefined,
       description: description(),
-      emptyLabel: query.text ? undefined
-        : menu.kind === 'collab' ? (menu.collabRunId ? tr('找不到该任务', 'Task unavailable') : tr('暂无协作记录', 'No collaboration history'))
-        : menu.inspectSection ? tr('暂无条目', 'No entries') : menu.kind === 'tools' ? tr('暂无工具记录', 'No tool calls here')
-        : menu.kind === 'history' ? tr('暂无历史输入', 'No prompts yet')
-        : menu.kind === 'diff' && !menu.turnReview ? (menu.options?.length ? tr('此分类暂无变更', 'No changes here') : tr('工作区没有变更', 'No changes'))
-        : historySearch ? tr('此分类暂无会话', 'No sessions here') : undefined,
+      emptyLabel: query.text
+        ? undefined
+        : menu.kind === 'collab'
+          ? menu.collabRunId
+            ? tr('找不到该任务', 'Task unavailable')
+            : tr('暂无协作记录', 'No collaboration history')
+          : menu.inspectSection
+            ? tr('暂无条目', 'No entries')
+            : menu.kind === 'tools'
+              ? tr('暂无工具记录', 'No tool calls here')
+              : menu.kind === 'history'
+                ? tr('暂无历史输入', 'No prompts yet')
+                : menu.kind === 'diff' && !menu.turnReview
+                  ? menu.options?.length
+                    ? tr('此分类暂无变更', 'No changes here')
+                    : tr('工作区没有变更', 'No changes')
+                  : historySearch
+                    ? tr('此分类暂无会话', 'No sessions here')
+                    : undefined,
       search: searchLabel ? query : undefined,
-      placeholder: menu.kind === 'worktreeAdd' ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
-        : menu.kind === 'peerMessage' ? tr('输入要发送给窗口的任务指令（回车投递）', 'Type a task and press Enter')
-        : searchLabel,
-      readonly: menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent',
+      placeholder:
+        menu.kind === 'worktreeAdd'
+          ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
+          : menu.kind === 'peerMessage'
+            ? tr('输入要发送给窗口的任务指令（回车投递）', 'Type a task and press Enter')
+            : searchLabel,
+      readonly:
+        menu.kind === 'help' || menu.kind === 'changelog' || menu.kind === 'code' || menu.kind === 'subagent',
       codeOffset: menu.kind === 'code' || menu.kind === 'subagent' ? codeOffset : undefined,
-      variant: menu.kind === 'inspect' ? 'actions' : menu.kind === 'context' || menu.kind === 'actions' || menu.kind === 'dashboard' || menu.kind === 'diff' || menu.kind === 'plan'
-        ? menu.kind
-        : historySearch || menu.kind === 'tasks' || menu.kind === 'files' || menu.kind === 'tools' || menu.kind === 'history' || menu.kind === 'outline' || menu.kind === 'peers' || menu.kind === 'collab' ? 'dashboard' : quickPicker ? 'picker' : undefined,
+      variant:
+        menu.kind === 'inspect'
+          ? 'actions'
+          : menu.kind === 'context' ||
+              menu.kind === 'actions' ||
+              menu.kind === 'dashboard' ||
+              menu.kind === 'diff' ||
+              menu.kind === 'plan'
+            ? menu.kind
+            : historySearch ||
+                menu.kind === 'tasks' ||
+                menu.kind === 'files' ||
+                menu.kind === 'tools' ||
+                menu.kind === 'history' ||
+                menu.kind === 'outline' ||
+                menu.kind === 'peers' ||
+                menu.kind === 'collab'
+              ? 'dashboard'
+              : quickPicker
+                ? 'picker'
+                : undefined,
       compact: menu.kind === 'levels',
     };
   }, [
-    extension, extensionOptions, menu, field, ctxGauge, contextSegments, contextSubUsage,
+    extension,
+    extensionOptions,
+    menu,
+    field,
+    ctxGauge,
+    contextSegments,
+    contextSubUsage,
     state.stats,
-    selectedDiff, diffPreview, fileSearchOptions, filtered, historySearch, tabLabels, tab, layout.lane, collabRuns, collabRun, helpDescription, searchLabel, query, codeOffset,
+    selectedDiff,
+    diffPreview,
+    fileSearchOptions,
+    filtered,
+    historySearch,
+    tabLabels,
+    tab,
+    layout.lane,
+    collabRuns,
+    collabRun,
+    helpDescription,
+    searchLabel,
+    query,
+    codeOffset,
   ]);
 
-  const modal = useMemo(() => panel && !small ? measurePanel(layout, panel, selection) : undefined, [panel, small, layout, selection]);
+  const modal = useMemo(
+    () => (panel && !small ? measurePanel(layout, panel, selection) : undefined),
+    [panel, small, layout, selection],
+  );
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
   // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
   useEffect(() => {
@@ -230,25 +411,26 @@ export function useDialogLayout(options: PanelOptions) {
     setOffset(resolveOutlinePreviewOffset(content, hovered.anchor, bottom));
   }, [menu?.kind, panel?.options, safeSelection, content, bottom, outlineRestoreRef, setOffset]);
   const panelFieldView = useMemo(
-    () => modal && panel?.field ? editorView(panel.field, modal.bodyWidth, modal.fieldRows) : undefined,
+    () => (modal && panel?.field ? editorView(panel.field, modal.bodyWidth, modal.fieldRows) : undefined),
     [modal, panel?.field],
   );
   const panelSearchView = useMemo(
-    () => modal && panel?.search ? editorView(panel.search, modal.bodyWidth - 2, 1) : undefined,
+    () => (modal && panel?.search ? editorView(panel.search, modal.bodyWidth - 2, 1) : undefined),
     [modal, panel?.search],
   );
   const hasCodeOffset = panel?.codeOffset !== undefined;
   const codeOptions = hasCodeOffset ? panel?.options : undefined;
   const longestCodeWidth = useMemo(
-    () => codeOptions
-      ? codeOptions.reduce((len, row) => Math.max(len, widthOf(row.label)), 0)
-      : 0,
+    () => (codeOptions ? codeOptions.reduce((len, row) => Math.max(len, widthOf(row.label)), 0) : 0),
     [codeOptions],
   );
 
   let cursor: {x: number; y: number} | undefined;
   if (modal && panelFieldView) {
-    cursor = {x: modal.x + 1 + modal.padX + panelFieldView.cursor.x, y: modal.y + modal.leading + panelFieldView.cursor.y};
+    cursor = {
+      x: modal.x + 1 + modal.padX + panelFieldView.cursor.x,
+      y: modal.y + modal.leading + panelFieldView.cursor.y,
+    };
   } else if (modal && panelSearchView) {
     cursor = {x: modal.x + 1 + modal.padX + 2 + panelSearchView.cursor.x, y: modal.y + modal.searchY};
   } else if (!small && !panel && findView) {
@@ -257,5 +439,5 @@ export function useDialogLayout(options: PanelOptions) {
     cursor = {x: layout.laneLeft + 4 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
   setCursorPosition(preview ? undefined : cursor);
-  return {panel,modal,safeSelection,panelFieldView,panelSearchView,longestCodeWidth};
+  return {panel, modal, safeSelection, panelFieldView, panelSearchView, longestCodeWidth};
 }

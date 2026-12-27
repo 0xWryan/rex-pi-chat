@@ -34,22 +34,30 @@ function storeWidthCache(value: string, measured: number): void {
 // -1 means the caller must fall back to grapheme segmentation.
 export function fastCharWidth(code: number): number {
   if (code >= 0x20 && code <= 0x7e) return 1;
-  if ((code >= 0x4e00 && code <= 0x9fff)
-    || (code >= 0x3400 && code <= 0x4dbf)
-    || (code >= 0x3000 && code <= 0x3029)
-    || (code >= 0x3041 && code <= 0x3096)
-    || (code >= 0x309b && code <= 0x30ff)
-    || (code >= 0xff01 && code <= 0xff60)
-    || (code >= 0xffe0 && code <= 0xffe6)
-    || (code >= 0xac00 && code <= 0xd7a3)
-    || (code >= 0xf900 && code <= 0xfaff)) return 2;
-  if ((code >= 0x00a0 && code <= 0x02ff && code !== 0x00ad)
-    || (code >= 0x2010 && code <= 0x2027)
-    || (code >= 0x2030 && code <= 0x205f)
-    || (code >= 0x2190 && code <= 0x21ff)
-    || (code >= 0x2500 && code <= 0x259f)
-    || (code >= 0x2800 && code <= 0x28ff)
-    || code === 0x2713 || code === 0x2717 || code === 0x276f) return 1;
+  if (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x3000 && code <= 0x3029) ||
+    (code >= 0x3041 && code <= 0x3096) ||
+    (code >= 0x309b && code <= 0x30ff) ||
+    (code >= 0xff01 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff)
+  )
+    return 2;
+  if (
+    (code >= 0x00a0 && code <= 0x02ff && code !== 0x00ad) ||
+    (code >= 0x2010 && code <= 0x2027) ||
+    (code >= 0x2030 && code <= 0x205f) ||
+    (code >= 0x2190 && code <= 0x21ff) ||
+    (code >= 0x2500 && code <= 0x259f) ||
+    (code >= 0x2800 && code <= 0x28ff) ||
+    code === 0x2713 ||
+    code === 0x2717 ||
+    code === 0x276f
+  )
+    return 1;
   return -1;
 }
 
@@ -61,7 +69,8 @@ function scanSgrEnd(value: string, escIdx: number): number {
   while (j < len) {
     const c = value.charCodeAt(j);
     if (c === 0x6d) return j + 1; // 'm'
-    if ((c >= 0x30 && c <= 0x39) || c === 0x3b) { // '0'-'9' or ';'
+    if ((c >= 0x30 && c <= 0x39) || c === 0x3b) {
+      // '0'-'9' or ';'
       j++;
       continue;
     }
@@ -73,7 +82,12 @@ function scanSgrEnd(value: string, escIdx: number): number {
 // Returns the index right after an OSC 8 hyperlink sequence `\x1b]8;...(\x07|\x1b\\)`, or -1.
 function scanOsc8End(value: string, escIdx: number): number {
   const len = value.length;
-  if (escIdx + 4 >= len || value.charCodeAt(escIdx + 1) !== 0x5d || value.charCodeAt(escIdx + 2) !== 0x38 || value.charCodeAt(escIdx + 3) !== 0x3b) {
+  if (
+    escIdx + 4 >= len ||
+    value.charCodeAt(escIdx + 1) !== 0x5d ||
+    value.charCodeAt(escIdx + 2) !== 0x38 ||
+    value.charCodeAt(escIdx + 3) !== 0x3b
+  ) {
     return -1;
   }
   let j = escIdx + 4;
@@ -154,8 +168,10 @@ const DIRTY_TEXT = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
 
 export function cleanText(value: string): string {
   if (!DIRTY_TEXT.test(value)) return value;
-  return stripAnsi(value.replace(/\r\n?/g, '\n').replace(/\t/g, '    '))
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\x9f]/g, '');
+  return stripAnsi(value.replace(/\r\n?/g, '\n').replace(/\t/g, '    ')).replace(
+    /[\u0000-\u0009\u000b-\u001f\u007f-\x9f]/g,
+    '',
+  );
 }
 
 export function oneLine(value: string): string {
@@ -163,16 +179,19 @@ export function oneLine(value: string): string {
 }
 
 export function promptTitle(value: string): string {
-  const line = oneLine(value.split('\n').find(line => line.trim()) ?? '');
+  const line = oneLine(value.split('\n').find((line) => line.trim()) ?? '');
   if (!line) return tr('新会话', 'New session');
-  const subject = line.replace(/^(?:你好[，,！! ]+|请问|(?:请|麻烦)你?|帮我|帮忙|能否|可以帮我)+\s*/, '')
+  const subject = line
+    .replace(/^(?:你好[，,！! ]+|请问|(?:请|麻烦)你?|帮我|帮忙|能否|可以帮我)+\s*/, '')
     .replace(/^.{1,18}[，,]\s*(?=(?:怎么|如何|能否).{4})/, '')
-    .replace(/^(?:应该)?(?:怎么|如何)(?=.{4})/, '').replace(/[。？！?!]+$/, '');
+    .replace(/^(?:应该)?(?:怎么|如何)(?=.{4})/, '')
+    .replace(/[。？！?!]+$/, '');
   return widthOf(subject) >= 6 ? subject : line;
 }
 
 const sgrPattern = /\x1b\[[0-9;]*m/y;
-const nonSgrEscapePattern = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/y;
+const nonSgrEscapePattern =
+  /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/y;
 
 function isPrintableAscii(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -210,9 +229,15 @@ export function clip(value: string, width: number): string {
       return value.slice(0, cut) + (firstAnsi >= 0 && firstAnsi < cut ? '\x1b[0m' : '') + '…';
     }
   }
-  const fullWidth = value.length <= 512
-    ? (lookupWidthCache(value) ?? (() => { const m = stringWidth(value); storeWidthCache(value, m); return m; })())
-    : stringWidth(value);
+  const fullWidth =
+    value.length <= 512
+      ? (lookupWidthCache(value) ??
+        (() => {
+          const m = stringWidth(value);
+          storeWidthCache(value, m);
+          return m;
+        })())
+      : stringWidth(value);
   if (fullWidth <= width) return value;
   const target = Math.max(0, width - 1);
   if (target === 0) return '…';
@@ -323,14 +348,14 @@ export function wrap(value: string, width: number, preformatted = false): string
     }
     return out;
   }
-  return wrapRows(value, limit).map(row => row.text);
+  return wrapRows(value, limit).map((row) => row.text);
 }
 
 // Keep the original whitespace at a soft break for selection and search.
 export type WrappedRow = {text: string; continued: boolean; joiner?: string};
 
 export function wrapRows(value: string, width: number): WrappedRow[] {
-  return value.split('\n').flatMap(line => wrapParagraph(line, Math.max(width, 2)));
+  return value.split('\n').flatMap((line) => wrapParagraph(line, Math.max(width, 2)));
 }
 
 type SgrSlot = 'bold' | 'dim' | 'italic' | 'underline' | 'strike' | 'fg' | 'bg' | 'osc8';
@@ -417,14 +442,25 @@ function applySgr(styles: Map<SgrSlot, string>, sequence: string): void {
 const WORD_CHAR = /^(?:[\w./:@-]|(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}])[\p{L}\p{N}])/u;
 const ASCII_WORD = new Uint8Array(128);
 for (let c = 0; c < 128; c++) {
-  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-    || c === 95 || c === 46 || c === 47 || c === 58 || c === 64 || c === 45) {
+  if (
+    (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 95 ||
+    c === 46 ||
+    c === 47 ||
+    c === 58 ||
+    c === 64 ||
+    c === 45
+  ) {
     ASCII_WORD[c] = 1;
   }
 }
 // Lines must not start with closing punctuation, nor end with opening punctuation.
-const KINSOKU_LEAD_CODES = new Set([...'，。、！？；：）】》」』〕’”…%,.;:!?)]}'].map(c => c.charCodeAt(0)));
-const KINSOKU_TRAIL_CODES = new Set([...'（【《「『〔‘“([{'].map(c => c.charCodeAt(0)));
+const KINSOKU_LEAD_CODES = new Set(
+  [...'，。、！？；：）】》」』〕’”…%,.;:!?)]}'].map((c) => c.charCodeAt(0)),
+);
+const KINSOKU_TRAIL_CODES = new Set([...'（【《「『〔‘“([{'].map((c) => c.charCodeAt(0)));
 // Doubled ellipsis and em dash are a single mark and must not split.
 const CODE_ELLIPSIS = 0x2026; // '…'
 const CODE_EMDASH = 0x2014; // '—'
@@ -432,7 +468,11 @@ const SGR_SPLIT = /(\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/;
 
 function isWordCode(code: number, text: string): boolean {
   if (code < 128) return ASCII_WORD[code] === 1;
-  if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf) || (code >= 0x3041 && code <= 0x30ff)) {
+  if (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x3041 && code <= 0x30ff)
+  ) {
     return false;
   }
   return WORD_CHAR.test(text);
@@ -606,10 +646,17 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
     }
   }
   const output: WrappedRow[] = [];
-  let start = 0, previousEnd = 0;
+  let start = 0,
+    previousEnd = 0;
   while (start < cells.length) {
-    if (cells[start]!.text === ' ') { start++; continue; }
-    let end = start, used = 0, normal = start, slash = start;
+    if (cells[start]!.text === ' ') {
+      start++;
+      continue;
+    }
+    let end = start,
+      used = 0,
+      normal = start,
+      slash = start;
     while (end < cells.length && used + cells[end]!.size <= width) {
       const c = cells[end]!.text;
       used += cells[end]!.size;
@@ -646,22 +693,29 @@ function wrapParagraph(input: string, width: number): WrappedRow[] {
 export function contentText(content: unknown): string {
   if (typeof content === 'string') return cleanText(content);
   if (!Array.isArray(content)) return '';
-  return content.flatMap((block: unknown) => {
-    if (!block || typeof block !== 'object') return [];
-    if ('type' in block && block.type === 'image') return ['[图片]'];
-    return 'type' in block && block.type === 'text' && 'text' in block && typeof block.text === 'string'
-      ? [cleanText(block.text)]
-      : [];
-  }).join('\n\n');
+  return content
+    .flatMap((block: unknown) => {
+      if (!block || typeof block !== 'object') return [];
+      if ('type' in block && block.type === 'image') return ['[图片]'];
+      return 'type' in block && block.type === 'text' && 'text' in block && typeof block.text === 'string'
+        ? [cleanText(block.text)]
+        : [];
+    })
+    .join('\n\n');
 }
 
 export const attachmentMarker = '[Pi Chat · 文件附件]\n';
 
 export function userText(content: unknown): string {
-  const hasImage = Array.isArray(content) && content.some(block => block?.type === 'image');
+  const hasImage = Array.isArray(content) && content.some((block) => block?.type === 'image');
   const raw = contentText(content);
   const text = hasImage
-    ? raw.replace(/(?:^|\n+)\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by [\d.]+ to map to original image\.\]/g, '').trim()
+    ? raw
+        .replace(
+          /(?:^|\n+)\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by [\d.]+ to map to original image\.\]/g,
+          '',
+        )
+        .trim()
     : raw;
   const start = text.lastIndexOf(attachmentMarker);
   if (start < 0) return text;
@@ -669,10 +723,19 @@ export function userText(content: unknown): string {
   const [line, ...rest] = payload.split('\n');
   try {
     const files: unknown = JSON.parse(line!);
-    if (!Array.isArray(files) || !files.length ||
-      !files.every(file => typeof file?.name === 'string' && typeof file?.content === 'string')) return text;
-    return [text.slice(0, start).trimEnd(), ...files.map(file => '[附件 · ' + oneLine(file.name) + ']'), ...rest]
-      .filter(Boolean).join('\n');
+    if (
+      !Array.isArray(files) ||
+      !files.length ||
+      !files.every((file) => typeof file?.name === 'string' && typeof file?.content === 'string')
+    )
+      return text;
+    return [
+      text.slice(0, start).trimEnd(),
+      ...files.map((file) => '[附件 · ' + oneLine(file.name) + ']'),
+      ...rest,
+    ]
+      .filter(Boolean)
+      .join('\n');
   } catch {
     return text;
   }
@@ -685,7 +748,10 @@ export function errorText(error: unknown): string {
 export function redactError(raw: string): string {
   return raw
     .replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer ***')
-    .replace(/((?:api[_-]?key|access_token|token|password|authorization|key)["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi, '$1***')
+    .replace(
+      /((?:api[_-]?key|access_token|token|password|authorization|key)["']?\s*[:=]\s*["']?)[^\s"',}&]+/gi,
+      '$1***',
+    )
     .replace(/\b(?:sk-|AIza)[\w-]{8,}/g, '***');
 }
 
@@ -695,7 +761,10 @@ export type ParsedError = {
   hint?: string;
 };
 
-function unwrapErrorPayload(raw: string, depth = 0): {code?: string | number; status?: string; reason?: string; message: string} {
+function unwrapErrorPayload(
+  raw: string,
+  depth = 0,
+): {code?: string | number; status?: string; reason?: string; message: string} {
   const trimmed = raw.trim();
   if (depth < 4 && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
     try {
@@ -703,7 +772,10 @@ function unwrapErrorPayload(raw: string, depth = 0): {code?: string | number; st
       const candidate = Array.isArray(parsed) ? parsed[0] : parsed;
       if (candidate && typeof candidate === 'object') {
         const obj = candidate as Record<string, unknown>;
-        const root = (obj.error && typeof obj.error === 'object' ? obj.error : obj) as Record<string, unknown>;
+        const root = (obj.error && typeof obj.error === 'object' ? obj.error : obj) as Record<
+          string,
+          unknown
+        >;
         const code = typeof root.code === 'number' || typeof root.code === 'string' ? root.code : undefined;
         const status = typeof root.status === 'string' ? root.status : undefined;
         let reason: string | undefined;
@@ -743,17 +815,44 @@ export function parseError(raw: string): ParsedError {
   ].filter(Boolean);
   const lower = (message + ' ' + tags.join(' ')).toLowerCase();
   let hint: string | undefined;
-  if (lower.includes('api_key') || lower.includes('api key') || lower.includes('unauthorized') || lower.includes('401') || lower.includes('invalid_api_key')) {
-    hint = tr('请检查当前 Provider 的 API Key / 登录状态，或输入 /model 切换可用模型。', 'Check credentials or switch with /model.');
-  } else if (lower.includes('429') || lower.includes('rate limit') || lower.includes('quota') || lower.includes('resource_exhausted')) {
-    hint = tr('请求触发限流或配额不足，可稍后重试或用 /model 切换模型。', 'Rate limit or quota exceeded. Retry or switch with /model.');
-  } else if (lower.includes('context') && (lower.includes('length') || lower.includes('limit') || lower.includes('too long'))) {
+  if (
+    lower.includes('api_key') ||
+    lower.includes('api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('401') ||
+    lower.includes('invalid_api_key')
+  ) {
+    hint = tr(
+      '请检查当前 Provider 的 API Key / 登录状态，或输入 /model 切换可用模型。',
+      'Check credentials or switch with /model.',
+    );
+  } else if (
+    lower.includes('429') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('resource_exhausted')
+  ) {
+    hint = tr(
+      '请求触发限流或配额不足，可稍后重试或用 /model 切换模型。',
+      'Rate limit or quota exceeded. Retry or switch with /model.',
+    );
+  } else if (
+    lower.includes('context') &&
+    (lower.includes('length') || lower.includes('limit') || lower.includes('too long'))
+  ) {
     hint = tr('上下文已超出限制，可输入 /compact 压缩历史上下文。', 'Context limit reached. Try /compact.');
-  } else if (lower.includes('econnrefused') || lower.includes('fetch failed') || lower.includes('network') || lower.includes('timeout')) {
+  } else if (
+    lower.includes('econnrefused') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network') ||
+    lower.includes('timeout')
+  ) {
     hint = tr('网络连接或代理超时，请检查网络设置后重试。', 'Connection timed out. Check your network.');
   }
   return {
-    title: tags.length ? tr(`请求失败 · ${tags.join(' ')}`, `Request failed · ${tags.join(' ')}`) : tr('执行出错', 'Execution failed'),
+    title: tags.length
+      ? tr(`请求失败 · ${tags.join(' ')}`, `Request failed · ${tags.join(' ')}`)
+      : tr('执行出错', 'Execution failed'),
     message,
     hint,
   };
@@ -790,10 +889,21 @@ export function shortTokens(value: number): string {
 }
 
 export function thinkingName(value: string | undefined): string {
-  return ({
-    off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium',
-    high: 'High', xhigh: 'XHigh', max: 'Max',
-  } as Record<string, string>)[value ?? ''] ?? value ?? '—';
+  return (
+    (
+      {
+        off: 'Off',
+        minimal: 'Minimal',
+        low: 'Low',
+        medium: 'Medium',
+        high: 'High',
+        xhigh: 'XHigh',
+        max: 'Max',
+      } as Record<string, string>
+    )[value ?? ''] ??
+    value ??
+    '—'
+  );
 }
 
 export function hasSelectedModel(model: {id: string} | undefined): boolean {
@@ -806,8 +916,10 @@ export function modelName(model: {id: string; name?: string} | undefined): strin
 
 export type PromptToken = {text: string; kind: 'plain' | 'command' | 'mention' | 'shell'};
 
-const PROMPT_TOKEN_RE = /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))(?:\/[a-zA-Z0-9_-]+(?![/.])|@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+))/gu;
-const PROMPT_MENTION_RE = /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+)/gu;
+const PROMPT_TOKEN_RE =
+  /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))(?:\/[a-zA-Z0-9_-]+(?![/.])|@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+))/gu;
+const PROMPT_MENTION_RE =
+  /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+)/gu;
 
 // Tokenize a single already-clipped prompt line for inline highlighting without altering cell widths.
 export function tokenizePromptLine(line: string, isFirstLine: boolean): PromptToken[] {

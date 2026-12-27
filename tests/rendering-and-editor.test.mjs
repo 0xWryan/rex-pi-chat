@@ -30,7 +30,14 @@ import {
   setOsc8Override,
 } from '../dist/markdown.js';
 import {DialogPanel, measurePanel, modalDragSurface} from '../dist/panels.js';
-import {lineSelection, modalLineHighlight, modalSelectedText, modalTextEndpoint, range, selectedText} from '../dist/selection.js';
+import {
+  lineSelection,
+  modalLineHighlight,
+  modalSelectedText,
+  modalTextEndpoint,
+  range,
+  selectedText,
+} from '../dist/selection.js';
 import {cleanText, clip, widthOf, wrap} from '../dist/text.js';
 import {ansi, color} from '../dist/theme.js';
 import {chatRows, laneWidth, layoutFor, PromptText} from '../dist/views.js';
@@ -45,8 +52,8 @@ test('table cell-aware selection and clean copy strip borders and reassemble wra
     '| `success`（IM 分支，`node_summary.go:459`） | 是 | **直接转人工** |',
   ].join('\n');
   const rows = chatRows([{kind: 'assistant', id: 'tbl-sel', text: md}], 96, new Set());
-  const firstBodyIdx = rows.findIndex(r => r.table?.rowIndex === 1 && r.table.lineInRow === 0);
-  const lastBodyIdx = rows.findLastIndex(r => r.table?.rowIndex === 1);
+  const firstBodyIdx = rows.findIndex((r) => r.table?.rowIndex === 1 && r.table.lineInRow === 0);
+  const lastBodyIdx = rows.findLastIndex((r) => r.table?.rowIndex === 1);
   assert.ok(firstBodyIdx >= 0 && lastBodyIdx > firstBodyIdx, 'expected multi-line wrapped row 1');
 
   const meta = rows[firstBodyIdx].table;
@@ -57,14 +64,17 @@ test('table cell-aware selection and clean copy strip borders and reassemble wra
   const singleColSpan = {start: {x: col0X, y: firstBodyIdx}, end: {x: col0X + 2, y: lastBodyIdx}};
   const copiedCol0 = selectedText(rows, 96, singleColSpan);
   assert.ok(!copiedCol0.includes('│') && !copiedCol0.includes('否') && !copiedCol0.includes('再次触发'));
-  assert.ok(copiedCol0.includes('eino/node_summary.go:545') && copiedCol0.includes('service/ai_chat_bot/v3_failure_semantics.go:90'));
+  assert.ok(
+    copiedCol0.includes('eino/node_summary.go:545') &&
+      copiedCol0.includes('service/ai_chat_bot/v3_failure_semantics.go:90'),
+  );
 
   // Line selection highlights only column 0 when dragging vertically within column 0
   const slice = lineSelection(rows[firstBodyIdx], firstBodyIdx, 96, singleColSpan, rows);
   assert.ok(slice && !slice.selected.includes('│') && !slice.selected.includes('否'), JSON.stringify(slice));
 
   // Multi-row, multi-column rectangular drag outputs clean TSV without box borders
-  const row2Idx = rows.findIndex(r => r.table?.rowIndex === 2);
+  const row2Idx = rows.findIndex((r) => r.table?.rowIndex === 2);
   const rectSpan = {start: {x: col0X, y: firstBodyIdx}, end: {x: col1X, y: row2Idx}};
   const tsv = selectedText(rows, 96, rectSpan);
   const tsvLines = tsv.split('\n');
@@ -74,7 +84,7 @@ test('table cell-aware selection and clean copy strip borders and reassemble wra
   assert.ok(!tsv.includes('│') && !tsv.includes('├'));
 
   // Single visual line partial selection inside one cell stays inside the cell without `│`
-  const headerIdx = rows.findIndex(r => r.table?.rowIndex === 0);
+  const headerIdx = rows.findIndex((r) => r.table?.rowIndex === 0);
   const hMeta = rows[headerIdx].table;
   const partial = selectedText(rows, 96, {
     start: {x: hMeta.colStarts[1] - 1, y: headerIdx},
@@ -92,12 +102,16 @@ test('wide-screen lane scales up to 152 cols and fullscreen viewer uses full pan
   assert.equal(laneWidth(160), 145);
   assert.equal(laneWidth(200), 152);
   const layout = layoutFor(180, 40, 1);
-  const fullPanel = measurePanel(layout, {
-    title: '回复',
-    readonly: true,
-    codeOffset: 0,
-    options: [{label: 'x'.repeat(160)}],
-  }, 0);
+  const fullPanel = measurePanel(
+    layout,
+    {
+      title: '回复',
+      readonly: true,
+      codeOffset: 0,
+      options: [{label: 'x'.repeat(160)}],
+    },
+    0,
+  );
   assert.equal(fullPanel.width, Math.max(layout.lane, layout.columns - 2));
   assert.ok(fullPanel.width >= 148);
 });
@@ -116,8 +130,11 @@ test('streaming table row cache reuses unchanged rows across incremental appends
   assert.equal(second[3], first[3]);
   // Output matches fresh uncached render
   const fresh = renderMarkdown(head + r1 + r2 + r3, 60, 'fresh-tbl-1');
-  assert.deepEqual(second.map(r => cleanText(r.text)), fresh.map(r => cleanText(r.text)));
-  assert.ok(second.every(r => widthOf(r.text) === widthOf(second[0].text)));
+  assert.deepEqual(
+    second.map((r) => cleanText(r.text)),
+    fresh.map((r) => cleanText(r.text)),
+  );
+  assert.ok(second.every((r) => widthOf(r.text) === widthOf(second[0].text)));
 });
 
 test('stateful multiline code highlighting tracks block comments, template strings, and Python docstrings', () => {
@@ -130,7 +147,9 @@ test('stateful multiline code highlighting tracks block comments, template strin
   assert.ok(c2.text.startsWith(ansi.fgComment) && !c2.text.includes(ansi.fgKeyword));
   const c3 = highlightCodeLineStateful('  end */ const y = 2;', 'ts', c2.state);
   assert.equal(c3.state, 'normal');
-  assert.ok(c3.text.includes(ansi.fgComment) && c3.text.includes(ansi.fgKeyword) && c3.text.includes(ansi.fgNumber));
+  assert.ok(
+    c3.text.includes(ansi.fgComment) && c3.text.includes(ansi.fgKeyword) && c3.text.includes(ansi.fgNumber),
+  );
 
   // JS/TS multi-line template literal
   const t1 = highlightCodeLineStateful('const s = `hello', 'ts', 'normal');
@@ -153,12 +172,14 @@ test('stateful multiline code highlighting tracks block comments, template strin
   const closedBlock = '```ts\n/* const a = 1;\nconst b = 2;\n*/\n```';
   const r1 = renderMarkdown(openBlock, 60, 'stateful-code');
   const r2 = renderMarkdown(closedBlock, 60, 'stateful-code');
-  const b1 = r1.find(r => r.codeLine === 'const b = 2;');
-  const b2 = r2.find(r => r.codeLine === 'const b = 2;');
-  assert.ok(b1.text.includes(ansi.fgKeyword) && b2.text.includes(ansi.fgComment) && !b2.text.includes(ansi.fgKeyword));
+  const b1 = r1.find((r) => r.codeLine === 'const b = 2;');
+  const b2 = r2.find((r) => r.codeLine === 'const b = 2;');
+  assert.ok(
+    b1.text.includes(ansi.fgKeyword) && b2.text.includes(ansi.fgComment) && !b2.text.includes(ansi.fgKeyword),
+  );
 });
 
-test('OSC 8 hyperlink policy, fast width, cross-line wrap id preservation, and table compactness', t => {
+test('OSC 8 hyperlink policy, fast width, cross-line wrap id preservation, and table compactness', (t) => {
   t.after(() => setOsc8Override(undefined));
   assert.equal(resolveOsc8Support({TERM_PROGRAM: 'iTerm.app'}, true).enabled, true);
   assert.equal(resolveOsc8Support({GHOSTTY_RESOURCES_DIR: '/app'}, true).enabled, true);
@@ -169,7 +190,10 @@ test('OSC 8 hyperlink policy, fast width, cross-line wrap id preservation, and t
   assert.equal(resolveOsc8Support({TERM_PROGRAM: 'iTerm.app'}, false).enabled, false);
 
   setOsc8Override(true);
-  const rows = renderMarkdown('See [Design Doc](https://example.com/very/long/specification/path/doc.html) now.', 80);
+  const rows = renderMarkdown(
+    'See [Design Doc](https://example.com/very/long/specification/path/doc.html) now.',
+    80,
+  );
   assert.ok(rows[0].text.includes('\x1b]8;id=pi-'));
   assert.ok(rows[0].text.includes('https://example.com/very/long/specification/path/doc.html'));
   // Display text stays compact without `(https://...)` suffix
@@ -180,8 +204,8 @@ test('OSC 8 hyperlink policy, fast width, cross-line wrap id preservation, and t
   // Wrapping an OSC 8 link across two lines closes line 1 and reopens line 2 with the exact same id
   const wrapped = wrap(rows[0].text, 10);
   assert.ok(wrapped.length >= 2);
-  const ids = wrapped.map(l => /\x1b\]8;id=(pi-\d+);/.exec(l)?.[1]).filter(Boolean);
-  assert.ok(ids.length >= 2 && ids.every(id => id === ids[0]), JSON.stringify(wrapped));
+  const ids = wrapped.map((l) => /\x1b\]8;id=(pi-\d+);/.exec(l)?.[1]).filter(Boolean);
+  assert.ok(ids.length >= 2 && ids.every((id) => id === ids[0]), JSON.stringify(wrapped));
   assert.ok(wrapped[0].includes('\x1b]8;;\x1b\\'));
 });
 
@@ -189,7 +213,8 @@ test('LaTeX math converts to readable Unicode without touching currency or code,
   assert.equal(formatLatexMath('\\frac{a + b}{2} \\le \\infty'), '(a + b)/2 ≤ ∞');
   assert.equal(formatLatexMath('\\alpha_1 + x^2 \\rightarrow \\beta_n'), 'α₁ + x² → βₙ');
 
-  const md = '价格 $100 到 $200 与路径 $HOME/$PATH 不变；公式 $x^2 + \\alpha \\le \\beta_1$，代码 `$x^2$` 保持原样。';
+  const md =
+    '价格 $100 到 $200 与路径 $HOME/$PATH 不变；公式 $x^2 + \\alpha \\le \\beta_1$，代码 `$x^2$` 保持原样。';
   const rows = renderMarkdown(md, 120);
   const plain = cleanText(rows[0].text);
   assert.ok(plain.includes('$100 到 $200'), plain);
@@ -200,23 +225,30 @@ test('LaTeX math converts to readable Unicode without touching currency or code,
   // Mermaid LR chain renders inline Unicode boxes
   const lr = 'flowchart LR\n  A[请求] --> |鉴权| B(网关)\n  B --> C{路由}';
   const lrLines = renderMermaidFlowchart(lr, 80);
-  assert.ok(lrLines && lrLines.length === 3 && lrLines[1].includes('请求') && lrLines[1].includes('▶') && lrLines[1].includes('◇ 路由 ◇'));
+  assert.ok(
+    lrLines &&
+      lrLines.length === 3 &&
+      lrLines[1].includes('请求') &&
+      lrLines[1].includes('▶') &&
+      lrLines[1].includes('◇ 路由 ◇'),
+  );
 
   // Mermaid TD chain renders vertical boxes with arrows
   const td = 'flowchart TD\n  A[输入] --> B[处理]\n  B --> C[输出]';
   const tdRows = renderMarkdown('```mermaid\n' + td + '\n```', 60);
-  const tdPlain = tdRows.map(r => cleanText(r.text)).join('\n');
+  const tdPlain = tdRows.map((r) => cleanText(r.text)).join('\n');
   assert.ok(tdPlain.includes('┌──────┐') && tdPlain.includes('▼') && tdPlain.includes('输出'), tdPlain);
 
   // Unsupported Mermaid (sequenceDiagram / subgraph) cleanly falls back to source code
   const seq = 'sequenceDiagram\n  Alice->>Bob: Hi';
   assert.equal(renderMermaidFlowchart(seq, 80), undefined);
   const seqRows = renderMarkdown('```mermaid\n' + seq + '\n```', 60);
-  assert.ok(seqRows.some(r => r.codeLine === 'sequenceDiagram'));
+  assert.ok(seqRows.some((r) => r.codeLine === 'sequenceDiagram'));
 });
 
 test('soft-wrap cursor affinity distinguishes end-of-line from start-of-next-line', () => {
-  const fullRow0 = '目前的诉求是降低转人工率，下面这些场景都是转人工的场景，包括让你核实的怎么将触发追问后，工单照样触发AI';
+  const fullRow0 =
+    '目前的诉求是降低转人工率，下面这些场景都是转人工的场景，包括让你核实的怎么将触发追问后，工单照样触发AI';
   const wrapped = draft(fullRow0 + '继续输入');
   // Clicking right of `AI` on row 0 lands at cursor === 52 with affinity === 'before', visually after `I` (x: 102, y: 0)
   const clicked = editorView(wrapped, 102, 5).clicked(102, 0);
@@ -250,7 +282,10 @@ test('multi-fold paste preserves independent chips, undo/redo coalesces typing, 
   const folds = allFolds(val);
   assert.equal(folds.length, 2);
   const view = editorView(val, 80, 5);
-  assert.ok(view.rows[0].includes('[Pasted · 16 lines]') && view.rows[0].includes('[Pasted · 19 lines]'), view.rows[0]);
+  assert.ok(
+    view.rows[0].includes('[Pasted · 16 lines]') && view.rows[0].includes('[Pasted · 19 lines]'),
+    view.rows[0],
+  );
 
   // Clicking first chip expands ONLY the first chip while preserving the second fold
   const chip1Pos = widthOf(view.rows[0].slice(0, view.rows[0].indexOf('[Pasted · 16 lines]'))) + 2;
@@ -311,22 +346,45 @@ test('sticky prompt header pins active user prompt when scrolled into a long rep
   // At top = 0 (user bubble visible), no sticky header
   assert.equal(stickyPromptFor(rows, items, 0, 12), undefined);
   // Scrolled into middle of assistant reply 1 -> sticky shows turn 1 prompt
-  const midReply1 = rows.findIndex(r => r.text.includes('回复段落 6'));
+  const midReply1 = rows.findIndex((r) => r.text.includes('回复段落 6'));
   const sticky = stickyPromptFor(rows, items, midReply1, 12);
   assert.ok(sticky);
   assert.equal(sticky.text, '第一轮问题：如何优化长表格');
   assert.equal(sticky.anchor, 0);
   // Rendered ChatViewport shows sticky header at slot 0, and hides it when selecting text
-  const out = cleanText(renderToString(createElement(ChatViewport, {
-    width: 80, chatY: 1, chatRows: 12, laneLeft: 0, content: rows, top: midReply1, items,
-    ready: true, theme: color, showWelcome: false, setupHint: false, hasModal: false,
-    onAction() {}, onModel() {}, onResume() {}, onCollab() {}, onTools() {}, onChangelog() {}, onQuit() {},
-    project: 'demo', recent: [], onSelect() {},
-  }), {columns: 80}));
+  const out = cleanText(
+    renderToString(
+      createElement(ChatViewport, {
+        width: 80,
+        chatY: 1,
+        chatRows: 12,
+        laneLeft: 0,
+        content: rows,
+        top: midReply1,
+        items,
+        ready: true,
+        theme: color,
+        showWelcome: false,
+        setupHint: false,
+        hasModal: false,
+        onAction() {},
+        onModel() {},
+        onResume() {},
+        onCollab() {},
+        onTools() {},
+        onChangelog() {},
+        onQuit() {},
+        project: 'demo',
+        recent: [],
+        onSelect() {},
+      }),
+      {columns: 80},
+    ),
+  );
   assert.ok(out.split('\n')[0].includes('第一轮问题：如何优化长表格'), out.split('\n')[0]);
 
   // When scrolled to turn 2's user bubble itself, no sticky header
-  const u2Start = rows.findIndex(r => r.anchor === 2 && r.bubble);
+  const u2Start = rows.findIndex((r) => r.anchor === 2 && r.bubble);
   assert.equal(stickyPromptFor(rows, items, u2Start, 12), undefined);
 });
 
@@ -342,7 +400,7 @@ test('live /outline preview offset resolution and modal drag-select copy in prev
   const off0 = resolveOutlinePreviewOffset(rows, 0, bottom);
   const off2 = resolveOutlinePreviewOffset(rows, 2, bottom);
   assert.equal(off0, 0);
-  assert.ok(off2 !== undefined || rows.findIndex(r => r.anchor === 2) >= bottom);
+  assert.ok(off2 !== undefined || rows.findIndex((r) => r.anchor === 2) >= bottom);
 
   // Modal drag-select in split dashboard preview pane
   const layout = layoutFor(100, 30, 1);
@@ -353,11 +411,23 @@ test('live /outline preview offset resolution and modal drag-select copy in prev
   };
   const metrics = measurePanel(layout, dashPanel, 0);
   const surface = modalDragSurface(metrics, dashPanel, 0);
-  assert.ok(surface && surface.lines.some(l => l.includes('alpha beta gamma')));
+  assert.ok(surface && surface.lines.some((l) => l.includes('alpha beta gamma')));
 
-  const alphaLine = surface.lines.findIndex(l => l.includes('alpha beta gamma'));
-  const startPt = modalTextEndpoint(surface.lines, surface.rect, 0, surface.rect.x + 6, surface.rect.y + alphaLine);
-  const endPt = modalTextEndpoint(surface.lines, surface.rect, 0, surface.rect.x + 9, surface.rect.y + alphaLine);
+  const alphaLine = surface.lines.findIndex((l) => l.includes('alpha beta gamma'));
+  const startPt = modalTextEndpoint(
+    surface.lines,
+    surface.rect,
+    0,
+    surface.rect.x + 6,
+    surface.rect.y + alphaLine,
+  );
+  const endPt = modalTextEndpoint(
+    surface.lines,
+    surface.rect,
+    0,
+    surface.rect.x + 9,
+    surface.rect.y + alphaLine,
+  );
   assert.ok(startPt && endPt);
   const span = range(startPt, endPt);
   assert.equal(modalSelectedText(surface.lines, span), 'beta');
@@ -365,13 +435,27 @@ test('live /outline preview offset resolution and modal drag-select copy in prev
   assert.equal(hl?.selected, 'beta');
 
   // Rendering DialogPanel with modalSelection succeeds cleanly without overflowing
-  const rendered = cleanText(renderToString(
-    createElement(Box, {width: 100, height: 30}, createElement(DialogPanel, {
-      panel: dashPanel, selected: 0, metrics, modalSelection: span, theme: color,
-      onClose() {}, onChoose() {}, onNavigate() {}, onSearch() {}, onField() {},
-    })),
-    {columns: 100},
-  ));
+  const rendered = cleanText(
+    renderToString(
+      createElement(
+        Box,
+        {width: 100, height: 30},
+        createElement(DialogPanel, {
+          panel: dashPanel,
+          selected: 0,
+          metrics,
+          modalSelection: span,
+          theme: color,
+          onClose() {},
+          onChoose() {},
+          onNavigate() {},
+          onSearch() {},
+          onField() {},
+        }),
+      ),
+      {columns: 100},
+    ),
+  );
   assert.ok(rendered.includes('beta'), rendered);
 });
 
@@ -380,7 +464,10 @@ test('reverse drag across Chinese and emoji rows replaces exactly the highlighte
   const selected = {...view.clicked(1, 0), anchor: view.clicked(2, 1).cursor};
   const {start, end} = selectionRange(selected);
   assert.equal(selected.text.slice(start, end), '中文\n🙂');
-  assert.deepEqual(editorView(selected, 12, 5).highlights, [{start: 1, end: 4}, {start: 0, end: 2}]);
+  assert.deepEqual(editorView(selected, 12, 5).highlights, [
+    {start: 1, end: 4},
+    {start: 0, end: 2},
+  ]);
   for (const key of [{delete: true}, {backspace: true}]) {
     assert.deepEqual(edit(selected, '', key, 12), {text: 'ab', cursor: 1});
   }
@@ -401,7 +488,10 @@ test('select all includes hidden rows and the original folded paste', () => {
 });
 
 test('prepending commands preserves the full draft and shifts folds even with a reverse selection', () => {
-  for (const [anchor, cursor] of [[3, 5], [5, 3]]) {
+  for (const [anchor, cursor] of [
+    [3, 5],
+    [5, 3],
+  ]) {
     const selected = {...draft('abcdef'), anchor, cursor, selectionTop: 1};
     assert.deepEqual(prependDraft(selected, '/skill '), {text: '/skill abcdef', cursor: 7});
   }

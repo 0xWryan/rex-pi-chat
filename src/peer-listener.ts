@@ -55,7 +55,8 @@ export async function startPeerListener(chat: Chat, options: Options) {
 
   function snapshot() {
     const server: PeerServer | undefined = active?.server;
-    const status = current === 'off' ? 'disabled' : !server ? 'failed' : current === 'auto' ? 'auto' : 'online';
+    const status =
+      current === 'off' ? 'disabled' : !server ? 'failed' : current === 'auto' ? 'auto' : 'online';
     return {server, status, policy: current, temporary} as const;
   }
 
@@ -69,8 +70,12 @@ export async function startPeerListener(chat: Chat, options: Options) {
     current = policy;
     if (policy === 'off') return;
     const next = createChatPeerServer(chat, {
-      id: options.id, name, cwd: chat.options.cwd, peersDir: options.peersDir,
-      onIncoming: options.onIncoming, confirm: policy === 'confirm',
+      id: options.id,
+      name,
+      cwd: chat.options.cwd,
+      peersDir: options.peersDir,
+      onIncoming: options.onIncoming,
+      confirm: policy === 'confirm',
     });
     try {
       await next.server.start();
@@ -84,7 +89,9 @@ export async function startPeerListener(chat: Chat, options: Options) {
   await apply(override ?? initial.policy);
   let pending = Promise.resolve();
   return {
-    initial, override, snapshot,
+    initial,
+    override,
+    snapshot,
     getName: () => active?.server.getInfo().name ?? name,
     rename(value: string) {
       const clean = oneLine(value).replace(/^@+/, '').trim();

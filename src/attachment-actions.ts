@@ -10,17 +10,19 @@ import {type RefObject} from 'react';
 import {type ActionContext} from './action-context.js';
 
 type AttachmentActions = {
-  showImages: boolean; project: string; picking: RefObject<boolean>;
-  clearFeedback:()=>void;
-  viewPicture:(picture:Picture)=>void;
+  showImages: boolean;
+  project: string;
+  picking: RefObject<boolean>;
+  clearFeedback: () => void;
+  viewPicture: (picture: Picture) => void;
 };
 
-export function createAttachmentActions(context:ActionContext, actions:AttachmentActions) {
-  const {chat,sessionEditor,dialog,viewport,completions,showFeedback,setFocus} = context;
-  const {showImages,project,picking,clearFeedback,viewPicture} = actions;
-  const {liveFileKey,attachmentsRef,setAttachments,setStartupSend,files,fileKey} = sessionEditor;
+export function createAttachmentActions(context: ActionContext, actions: AttachmentActions) {
+  const {chat, sessionEditor, dialog, viewport, completions, showFeedback, setFocus} = context;
+  const {showImages, project, picking, clearFeedback, viewPicture} = actions;
+  const {liveFileKey, attachmentsRef, setAttachments, setStartupSend, files, fileKey} = sessionEditor;
   const {pictures} = viewport;
-  const {menuError,showOptions,setMenu,serial,setQuery,setSelection} = dialog;
+  const {menuError, showOptions, setMenu, serial, setQuery, setSelection} = dialog;
   const {addReference} = completions;
   async function pickAttachment(source: 'disk' | 'clipboard') {
     const currentSession = liveFileKey();
@@ -38,7 +40,7 @@ export function createAttachmentActions(context:ActionContext, actions:Attachmen
       if ([...current, ...added].reduce((n, f) => n + f.size, 0) > maxBytes) {
         throw new Error(tr('附件合计不能超过 16 MiB', 'Attachments exceed 16 MiB'));
       }
-      setAttachments(old => {
+      setAttachments((old) => {
         const latest = old.get(currentSession) ?? [];
         const {files: merged} = mergeAttachments(latest, added, 'append', maxBytes);
         return setBoundedMap(old, currentSession, merged, MAX_ATTACHMENT_SESSIONS);
@@ -65,7 +67,13 @@ export function createAttachmentActions(context:ActionContext, actions:Attachmen
           ? {label: tr('从磁盘选择文件', 'Choose file'), action: () => void pickAttachment('disk')}
           : {label: tr('引用项目路径', 'Reference path'), action: () => pickReference()},
         ...(attachmentTools.clipboard
-          ? [{label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V', action: () => void pickAttachment('clipboard')}]
+          ? [
+              {
+                label: tr('粘贴图片', 'Paste image'),
+                detail: 'Ctrl+V',
+                action: () => void pickAttachment('clipboard'),
+              },
+            ]
           : []),
         ...pictures
           .filter(() => showImages || attachmentTools.preview)
@@ -123,19 +131,25 @@ export function createAttachmentActions(context:ActionContext, actions:Attachmen
     setMenu({id, kind: 'files', folder: relative});
     setSelection(0);
     setQuery(draft());
-    void projectEntries(chat.options.cwd, relative).then(entries => {
-      if (serial.current !== id) return;
-      const options: Choice[] = entries.map(entry => ({
-        label: entry.name + (entry.directory ? '/' : ''),
-        action: () => entry.directory ? pickReference(entry.path) : addReference(entry.path),
-      }));
-      if (relative) options.unshift(
-        {label: tr('‹ 上一级', '‹ Up'), action: () => pickReference(dirname(relative) === '.' ? '' : dirname(relative))},
-        {label: tr('引用此目录', 'Reference directory'), action: () => addReference(relative + '/')},
-      );
-      setMenu({id, kind: 'files', folder: relative, options, description: relative || project});
-    }).catch(error => menuError(error, id, 'files'));
+    void projectEntries(chat.options.cwd, relative)
+      .then((entries) => {
+        if (serial.current !== id) return;
+        const options: Choice[] = entries.map((entry) => ({
+          label: entry.name + (entry.directory ? '/' : ''),
+          action: () => (entry.directory ? pickReference(entry.path) : addReference(entry.path)),
+        }));
+        if (relative)
+          options.unshift(
+            {
+              label: tr('‹ 上一级', '‹ Up'),
+              action: () => pickReference(dirname(relative) === '.' ? '' : dirname(relative)),
+            },
+            {label: tr('引用此目录', 'Reference directory'), action: () => addReference(relative + '/')},
+          );
+        setMenu({id, kind: 'files', folder: relative, options, description: relative || project});
+      })
+      .catch((error) => menuError(error, id, 'files'));
   }
 
-  return {pickAttachment,manageAttachments,pickReference};
+  return {pickAttachment, manageAttachments, pickReference};
 }

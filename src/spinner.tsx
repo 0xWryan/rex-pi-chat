@@ -59,7 +59,13 @@ export const Spinner = memo(function Spinner({
   active?: boolean;
 }) {
   const tick = useSpinnerTick(active);
-  return <Text color={tone}>{prefix}{SPINNER_FRAMES[tick % SPINNER_FRAMES.length]}{suffix}</Text>;
+  return (
+    <Text color={tone}>
+      {prefix}
+      {SPINNER_FRAMES[tick % SPINNER_FRAMES.length]}
+      {suffix}
+    </Text>
+  );
 });
 
 // Pre-render and cache ANSI shimmer frames per (verb, base, peak) so ActivityLine emits a single <Text> node.
@@ -77,18 +83,15 @@ function sweepFramesFor(verb: string, base: string, peak: string): string[] {
     const plain = verb ? `\x1b[3m${verb}\x1b[23m` : '';
     frames = Array.from({length: SWEEP_FRAMES}, () => plain);
   } else {
-    const rgb = (hex: string) => [
-      parseInt(hex.slice(1, 3), 16),
-      parseInt(hex.slice(3, 5), 16),
-      parseInt(hex.slice(5, 7), 16),
-    ] as const;
+    const rgb = (hex: string) =>
+      [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)] as const;
     const [fr, fg, fb] = rgb(base);
     const [tr, tg, tb] = rgb(peak);
     const baseAnsi = fgHex(base);
     const chars = Array.from(verb);
     const length = chars.length;
     frames = Array.from({length: SWEEP_FRAMES}, (_, frameIdx) => {
-      const center = (length + 5) * frameIdx / (SWEEP_FRAMES - 1) - 3;
+      const center = ((length + 5) * frameIdx) / (SWEEP_FRAMES - 1) - 3;
       let out = '\x1b[3m';
       let currentAnsi = baseAnsi;
       for (let i = 0; i < length; i++) {
@@ -97,7 +100,7 @@ function sweepFramesFor(verb: string, base: string, peak: string): string[] {
         if (distance >= 3) {
           nextAnsi = baseAnsi;
         } else {
-          const weight = (1 + Math.cos(Math.PI * distance / 3)) / 2;
+          const weight = (1 + Math.cos((Math.PI * distance) / 3)) / 2;
           const r = Math.round(fr + (tr - fr) * weight);
           const g = Math.round(fg + (tg - fg) * weight);
           const b = Math.round(fb + (tb - fb) * weight);
@@ -153,14 +156,19 @@ export const ActivityLine = memo(function ActivityLine({
   }
   const spinnerWidth = spinner ? 2 : 0;
   const minText = Math.min(widthOf(text), 14);
-  const suffix = throughput && spinnerWidth + widthOf(elapsed + throughput) + minText <= width
-    ? elapsed + throughput
-    : elapsed && spinnerWidth + widthOf(elapsed) + minText <= width
-      ? elapsed
-      : '';
+  const suffix =
+    throughput && spinnerWidth + widthOf(elapsed + throughput) + minText <= width
+      ? elapsed + throughput
+      : elapsed && spinnerWidth + widthOf(elapsed) + minText <= width
+        ? elapsed
+        : '';
   const label = clip(text, width - spinnerWidth - (suffix ? widthOf(suffix) : 0));
-  const verb = animating ? label.match(/^[A-Za-z]+…?/)?.[0] ?? '' : '';
+  const verb = animating ? (label.match(/^[A-Za-z]+…?/)?.[0] ?? '') : '';
   const styledVerb = verb ? sweepFramesFor(verb, tone, theme.text)[tick % SWEEP_FRAMES]! : '';
   const body = verb ? spinner + styledVerb + label.slice(verb.length) + suffix : spinner + label + suffix;
-  return <Text color={tone} wrap="truncate-end">{body}</Text>;
+  return (
+    <Text color={tone} wrap="truncate-end">
+      {body}
+    </Text>
+  );
 });

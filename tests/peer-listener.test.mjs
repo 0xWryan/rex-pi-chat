@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict';
-import {chmodSync, mkdirSync, symlinkSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  symlinkSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {tmpdir} from 'node:os';
 import test from 'node:test';
@@ -28,7 +38,7 @@ function setup(t) {
   return {start, file, chat, meta: join(options.peersDir, 'test.json')};
 }
 
-test('first run asks, persists off across restarts and restores live peer state on enable', async t => {
+test('first run asks, persists off across restarts and restores live peer state on enable', async (t) => {
   const {start, file, meta} = setup(t);
   const first = await start();
   assert.deepEqual(first.initial, {policy: 'off', firstRun: true});
@@ -60,7 +70,7 @@ test('first run asks, persists off across restarts and restores live peer state 
   assert.deepEqual((await start()).initial, {policy: 'confirm'});
 });
 
-test('CLI overrides do not silently change stored policy and auto requires no approval', async t => {
+test('CLI overrides do not silently change stored policy and auto requires no approval', async (t) => {
   const {start, file, chat} = setup(t);
   const disabled = await start({override: 'off'});
   assert.equal(existsSync(file), false);
@@ -83,7 +93,7 @@ test('CLI overrides do not silently change stored policy and auto requires no ap
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).policy, 'off');
 });
 
-test('invalid preferences keep discovery off, and failed writes cannot enable auto', async t => {
+test('invalid preferences keep discovery off, and failed writes cannot enable auto', async (t) => {
   const {start, file, meta} = setup(t);
   for (const raw of ['{', '{"policy":"yes"}', 'null']) {
     writeFileSync(file, raw);
@@ -101,12 +111,12 @@ test('invalid preferences keep discovery off, and failed writes cannot enable au
   assert.equal(failed.snapshot().status, 'failed');
 });
 
-test('rapid policy changes serialize listener teardown and never leave duplicate sockets', async t => {
+test('rapid policy changes serialize listener teardown and never leave duplicate sockets', async (t) => {
   const {start, file, meta} = setup(t);
   const listener = await start();
   await listener.save('confirm');
   const socket = listener.snapshot().server.socketPath;
-  await Promise.all(['off', 'auto', 'confirm', 'off'].map(mode => listener.save(mode)));
+  await Promise.all(['off', 'auto', 'confirm', 'off'].map((mode) => listener.save(mode)));
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), {policy: 'off'});
   assert.equal(listener.snapshot().status, 'disabled');
   assert.equal(existsSync(socket), false);
@@ -116,11 +126,17 @@ test('rapid policy changes serialize listener teardown and never leave duplicate
 test('first-run details return to the prompt and enabling auto requires explicit confirmation', () => {
   const saved = [];
   let options;
-  const show = intro => showPeerMenu({
-    intro, current: intro ? 'off' : 'confirm', savedPolicy: intro ? undefined : 'confirm',
-    showOptions: (_, choices) => { options = choices; },
-    save: (policy, scope) => saved.push([policy, scope]), rename() {},
-  });
+  const show = (intro) =>
+    showPeerMenu({
+      intro,
+      current: intro ? 'off' : 'confirm',
+      savedPolicy: intro ? undefined : 'confirm',
+      showOptions: (_, choices) => {
+        options = choices;
+      },
+      save: (policy, scope) => saved.push([policy, scope]),
+      rename() {},
+    });
   show(true);
   assert.equal(options.length, 3);
   options[2].action();
@@ -141,7 +157,7 @@ test('first-run details return to the prompt and enabling auto requires explicit
   assert.deepEqual(saved.at(-1), ['auto', 'default']);
 });
 
-test('window-only auto never writes the default, and stale menu selections cannot apply a changed policy', async t => {
+test('window-only auto never writes the default, and stale menu selections cannot apply a changed policy', async (t) => {
   const {start, file} = setup(t);
   const a = await start();
   await a.save('confirm');
@@ -163,23 +179,31 @@ test('window-only auto never writes the default, and stale menu selections canno
 });
 
 test('settings distinguish current, saved, invalid and command-line policies', () => {
-  const open = patch => {
+  const open = (patch) => {
     let view;
-    showPeerMenu({intro: false, current: 'confirm', savedPolicy: 'off', ...patch,
-      showOptions: (_, options, description) => { view = {options, description}; },
-      save() {}, rename() {}});
+    showPeerMenu({
+      intro: false,
+      current: 'confirm',
+      savedPolicy: 'off',
+      ...patch,
+      showOptions: (_, options, description) => {
+        view = {options, description};
+      },
+      save() {},
+      rename() {},
+    });
     return view;
   };
   const diff = open({});
   assert.match(diff.description, /当前窗口：逐次确认 · 默认：关闭监听/);
-  assert.ok(diff.options.some(o => o.label === '应用最新默认策略'));
-  assert.ok(!open({invalid: true}).options.some(o => o.active || o.detail === '默认'));
+  assert.ok(diff.options.some((o) => o.label === '应用最新默认策略'));
+  assert.ok(!open({invalid: true}).options.some((o) => o.active || o.detail === '默认'));
   const cli = open({override: 'confirm'});
   assert.match(cli.description, /启动参数/);
-  assert.ok(!cli.options.some(o => /仅本窗口|应用最新/.test(o.label)));
+  assert.ok(!cli.options.some((o) => /仅本窗口|应用最新/.test(o.label)));
 });
 
-test('long socket paths use a private uid directory and reject symlinks, open permissions and excessive lengths', async t => {
+test('long socket paths use a private uid directory and reject symlinks, open permissions and excessive lengths', async (t) => {
   const {start, file} = setup(t);
   const previous = process.env.TMPDIR;
   const root = mkdtempSync('/tmp/pc-');

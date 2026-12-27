@@ -110,13 +110,16 @@ type CliTaskResult = TaskResultBase & {
   status: 'done' | 'failed' | 'stopped';
 };
 
-export type OrchestratedTaskResult = CliTaskResult | (TaskResultBase & {
-  target: 'pi';
-  status: CliTaskResult['status'];
-}) | (TaskResultBase & {
-  target: 'peer';
-  status: CliTaskResult['status'] | 'delivered';
-});
+export type OrchestratedTaskResult =
+  | CliTaskResult
+  | (TaskResultBase & {
+      target: 'pi';
+      status: CliTaskResult['status'];
+    })
+  | (TaskResultBase & {
+      target: 'peer';
+      status: CliTaskResult['status'] | 'delivered';
+    });
 
 export type DirectWorkerArgs = {
   task: string;
@@ -223,18 +226,29 @@ function appendTraceLine(traceSink: TraceSink | undefined, entry: unknown): void
 function summarizeToolCall(name: string, input: unknown): string {
   if (!input || typeof input !== 'object') return name;
   const rec = input as Record<string, unknown>;
-  const detail = typeof rec.file_path === 'string' ? rec.file_path
-    : typeof rec.path === 'string' ? rec.path
-    : typeof rec.command === 'string' ? rec.command
-    : typeof rec.pattern === 'string' ? rec.pattern
-    : typeof rec.query === 'string' ? rec.query
-    : '';
+  const detail =
+    typeof rec.file_path === 'string'
+      ? rec.file_path
+      : typeof rec.path === 'string'
+        ? rec.path
+        : typeof rec.command === 'string'
+          ? rec.command
+          : typeof rec.pattern === 'string'
+            ? rec.pattern
+            : typeof rec.query === 'string'
+              ? rec.query
+              : '';
   return detail ? `${name} ${oneLine(detail).slice(0, 60)}` : name;
 }
 
 const toolVerbs = new Map([
-  ['read', 'Reading'], ['edit', 'Editing'], ['write', 'Writing'], ['bash', 'Running'],
-  ['grep', 'Searching'], ['websearch', 'Searching'], ['glob', 'Finding'],
+  ['read', 'Reading'],
+  ['edit', 'Editing'],
+  ['write', 'Writing'],
+  ['bash', 'Running'],
+  ['grep', 'Searching'],
+  ['websearch', 'Searching'],
+  ['glob', 'Finding'],
 ]);
 
 // The panel retains progressText, including model output. The status bar only needs the action.
@@ -305,23 +319,28 @@ export function applyClaudeStreamEvent(
   if (type === 'system') {
     state.stage = 'Waiting';
     if (typeof event.model === 'string' && event.model) state.model = event.model;
-    state.progressText = state.model ? tr(`Claude 已就绪 (${state.model})`, `Claude ready (${state.model})`) : tr('Claude 已就绪', 'Claude ready');
+    state.progressText = state.model
+      ? tr(`Claude 已就绪 (${state.model})`, `Claude ready (${state.model})`)
+      : tr('Claude 已就绪', 'Claude ready');
     return true;
   }
 
   if (type === 'assistant') {
     state.turnCount++;
-    const message = event.message && typeof event.message === 'object'
-      ? event.message as Record<string, unknown>
-      : undefined;
+    const message =
+      event.message && typeof event.message === 'object'
+        ? (event.message as Record<string, unknown>)
+        : undefined;
     if (typeof message?.model === 'string' && message.model) state.model = message.model;
-    const usage = message?.usage && typeof message.usage === 'object'
-      ? message.usage as Record<string, unknown>
-      : undefined;
+    const usage =
+      message?.usage && typeof message.usage === 'object'
+        ? (message.usage as Record<string, unknown>)
+        : undefined;
     if (usage) {
       if (typeof usage.input_tokens === 'number') state.inputTokens += usage.input_tokens;
       if (typeof usage.output_tokens === 'number') state.outputTokens += usage.output_tokens;
-      if (typeof usage.cache_read_input_tokens === 'number') state.cacheReadTokens += usage.cache_read_input_tokens;
+      if (typeof usage.cache_read_input_tokens === 'number')
+        state.cacheReadTokens += usage.cache_read_input_tokens;
     }
     const content = Array.isArray(message?.content) ? message.content : [];
     const traceBlocks: unknown[] = [];
@@ -362,15 +381,17 @@ export function applyClaudeStreamEvent(
   }
 
   if (type === 'user') {
-    const message = event.message && typeof event.message === 'object'
-      ? event.message as Record<string, unknown>
-      : undefined;
+    const message =
+      event.message && typeof event.message === 'object'
+        ? (event.message as Record<string, unknown>)
+        : undefined;
     const content = Array.isArray(message?.content) ? message.content : [];
     for (const block of content) {
       if (!block || typeof block !== 'object') continue;
       const b = block as Record<string, unknown>;
       if (b.type === 'tool_result') {
-        const id = typeof b.tool_use_id === 'string' ? b.tool_use_id : state.activeTools.keys().next().value ?? '';
+        const id =
+          typeof b.tool_use_id === 'string' ? b.tool_use_id : (state.activeTools.keys().next().value ?? '');
         finishTool(state, id);
         appendTraceLine(tracePath, {
           type: 'message',
@@ -393,15 +414,16 @@ export function applyClaudeStreamEvent(
     state.currentTool = undefined;
     if (typeof event.num_turns === 'number' && event.num_turns > 0) state.turnCount = event.num_turns;
     if (typeof event.total_cost_usd === 'number') state.cost = event.total_cost_usd;
-    const usage = event.usage && typeof event.usage === 'object'
-      ? event.usage as Record<string, unknown>
-      : undefined;
+    const usage =
+      event.usage && typeof event.usage === 'object' ? (event.usage as Record<string, unknown>) : undefined;
     if (usage) {
       if (typeof usage.input_tokens === 'number') state.inputTokens = usage.input_tokens;
       if (typeof usage.output_tokens === 'number') state.outputTokens = usage.output_tokens;
-      if (typeof usage.cache_read_input_tokens === 'number') state.cacheReadTokens = usage.cache_read_input_tokens;
+      if (typeof usage.cache_read_input_tokens === 'number')
+        state.cacheReadTokens = usage.cache_read_input_tokens;
     }
-    const isErr = Boolean(event.is_error) || (typeof event.subtype === 'string' && event.subtype.startsWith('error'));
+    const isErr =
+      Boolean(event.is_error) || (typeof event.subtype === 'string' && event.subtype.startsWith('error'));
     state.isError = isErr;
     if (typeof event.result === 'string' && event.result.trim()) {
       if (isErr) state.error = event.result;
@@ -493,35 +515,44 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
   let traceDisabled = false;
   const writeTrace: ((line: string) => void) | undefined = tracePath
     ? (line: string) => {
-      if (traceDisabled || !tracePath) return;
-      if (!traceStream) {
+        if (traceDisabled || !tracePath) return;
+        if (!traceStream) {
+          try {
+            traceStream = createWriteStream(tracePath, {flags: 'a', mode: 0o600});
+            traceStream.on('error', () => {
+              traceDisabled = true;
+            });
+          } catch {
+            traceDisabled = true;
+            return;
+          }
+        }
         try {
-          traceStream = createWriteStream(tracePath, {flags: 'a', mode: 0o600});
-          traceStream.on('error', () => { traceDisabled = true; });
+          traceStream.write(line);
         } catch {
           traceDisabled = true;
-          return;
         }
       }
-      try {
-        traceStream.write(line);
-      } catch {
-        traceDisabled = true;
-      }
-    }
     : undefined;
   const closeTrace = () => {
     const stream = traceStream;
     traceStream = undefined;
     if (!stream || stream.destroyed || stream.writableEnded) return Promise.resolve();
-    return new Promise<void>(resolve => {
-      const done = () => { clearTimeout(guard); resolve(); };
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(guard);
+        resolve();
+      };
       const guard = setTimeout(done, 500);
       guard.unref();
       stream.once('finish', done);
       stream.once('close', done);
       stream.once('error', done);
-      try { stream.end(); } catch { done(); }
+      try {
+        stream.end();
+      } catch {
+        done();
+      }
     });
   };
 
@@ -531,7 +562,7 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
   streamState.model = options.model?.trim() || undefined;
   options.onProgress?.(streamState);
 
-  return new Promise<CliTaskResult>(resolve => {
+  return new Promise<CliTaskResult>((resolve) => {
     const partialChunks: string[] = [];
     let partialLength = 0;
     let overflowError: string | undefined;
@@ -543,11 +574,19 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
     let forceTimer: NodeJS.Timeout | undefined;
     const killChild = () => {
       if (child.killed || child.exitCode !== null) return;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* ignore */
+      }
       clearTimeout(forceTimer);
       forceTimer = setTimeout(() => {
         if (child.exitCode === null) {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            /* ignore */
+          }
         }
       }, 2000);
       forceTimer.unref?.();
@@ -567,10 +606,15 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       if (overflowError) err = overflowError;
       const status: CliTaskResult['status'] = aborted
         ? 'stopped'
-        : (err || streamState.isError || exitCode !== 0 || !streamState.receivedResult)
+        : err || streamState.isError || exitCode !== 0 || !streamState.receivedResult
           ? 'failed'
           : 'done';
-      const errorMsg = err || streamState.error || (status === 'failed' ? (stderrText.trim() || tr(`${label} 退出码 ${exitCode}`, `${label} exited with ${exitCode}`)) : undefined);
+      const errorMsg =
+        err ||
+        streamState.error ||
+        (status === 'failed'
+          ? stderrText.trim() || tr(`${label} 退出码 ${exitCode}`, `${label} exited with ${exitCode}`)
+          : undefined);
       const result: CliTaskResult = {
         runId,
         target,
@@ -583,7 +627,9 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
         output: streamState.output || (status === 'done' ? trailingText.trim() : ''),
         error: errorMsg,
         sessionFile: tracePath,
-        ...(target === 'claude' ? {claudeSessionId: streamState.sessionId} : {codexSessionId: streamState.sessionId}),
+        ...(target === 'claude'
+          ? {claudeSessionId: streamState.sessionId}
+          : {codexSessionId: streamState.sessionId}),
         worktreePath,
         usage: {
           input: streamState.inputTokens,
@@ -600,9 +646,16 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       aborted = true;
       return finish(null, tr('已取消', 'Cancelled'));
     }
-    const spawnError = (error: unknown) => finish(1, (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? tr(`找不到 ${label} CLI (${executable})，请确认已安装并在 PATH 中`, `Cannot find ${label} CLI (${executable}). Check PATH`)
-      : errorText(error));
+    const spawnError = (error: unknown) =>
+      finish(
+        1,
+        (error as NodeJS.ErrnoException).code === 'ENOENT'
+          ? tr(
+              `找不到 ${label} CLI (${executable})，请确认已安装并在 PATH 中`,
+              `Cannot find ${label} CLI (${executable}). Check PATH`,
+            )
+          : errorText(error),
+      );
     const launch = () => spawn(executable, args, {cwd: execCwd, stdio: 'pipe'});
     let child: ReturnType<typeof launch>;
     try {
@@ -616,12 +669,15 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
     const timeoutMs = options.timeoutMs ?? 15 * 60_000;
     if (timeoutMs > 0) {
       timer = setTimeout(() => {
-        streamState.error = tr(`${label} 执行超时 (${Math.round(timeoutMs / 1000)}s)`, `${label} timeout (${Math.round(timeoutMs / 1000)}s)`);
+        streamState.error = tr(
+          `${label} 执行超时 (${Math.round(timeoutMs / 1000)}s)`,
+          `${label} timeout (${Math.round(timeoutMs / 1000)}s)`,
+        );
         onAbort();
       }, timeoutMs);
       timer.unref();
     }
-    child.stdin.on('error', error => {
+    child.stdin.on('error', (error) => {
       if (!aborted && stdin) {
         streamState.isError = true;
         streamState.error = errorText(error);
@@ -635,7 +691,10 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
       if (partialLength + length <= MAX_CLI_LINE_LENGTH) return false;
       partialChunks.length = 0;
       partialLength = 0;
-      overflowError = tr(`${label} 单行事件超过 ${MAX_CLI_LINE_LENGTH} 个字符，已终止任务，输出不完整`, `${label} exceeded ${MAX_CLI_LINE_LENGTH} characters per event. Output truncated`);
+      overflowError = tr(
+        `${label} 单行事件超过 ${MAX_CLI_LINE_LENGTH} 个字符，已终止任务，输出不完整`,
+        `${label} exceeded ${MAX_CLI_LINE_LENGTH} characters per event. Output truncated`,
+      );
       killChild();
       return true;
     }
@@ -696,8 +755,14 @@ async function runCli(target: 'claude' | 'codex', options: CliOptions): Promise<
           trailing = '';
         }
       }
-      const reason = signal ? tr(`${label} 被信号 ${signal} 终止`, `${label} killed by signal ${signal}`)
-        : code === 0 && !streamState.receivedResult ? tr(`${label} 退出时未返回最终 ${target === 'claude' ? 'result' : 'turn.completed'} 事件`, `${label} exited without final ${target === 'claude' ? 'result' : 'turn.completed'} event`) : undefined;
+      const reason = signal
+        ? tr(`${label} 被信号 ${signal} 终止`, `${label} killed by signal ${signal}`)
+        : code === 0 && !streamState.receivedResult
+          ? tr(
+              `${label} 退出时未返回最终 ${target === 'claude' ? 'result' : 'turn.completed'} 事件`,
+              `${label} exited without final ${target === 'claude' ? 'result' : 'turn.completed'} event`,
+            )
+          : undefined;
       finish(code, aborted ? undefined : reason, trailing);
     });
   });
@@ -741,7 +806,9 @@ export function applyCodexStreamEvent(
   if (type === 'thread.started') {
     state.stage = 'Waiting';
     if (typeof event.thread_id === 'string' && event.thread_id) state.sessionId = event.thread_id;
-    state.progressText = state.model ? tr(`Codex 已就绪 (${state.model})`, `Codex ready (${state.model})`) : tr('Codex 已就绪', 'Codex ready');
+    state.progressText = state.model
+      ? tr(`Codex 已就绪 (${state.model})`, `Codex ready (${state.model})`)
+      : tr('Codex 已就绪', 'Codex ready');
     return true;
   }
   if (type === 'turn.started') {
@@ -751,9 +818,8 @@ export function applyCodexStreamEvent(
     return true;
   }
   if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
-    const item = event.item && typeof event.item === 'object'
-      ? event.item as Record<string, unknown>
-      : undefined;
+    const item =
+      event.item && typeof event.item === 'object' ? (event.item as Record<string, unknown>) : undefined;
     if (!item || typeof item.type !== 'string') return false;
     if (item.type === 'reasoning') {
       state.stage = 'Thinking';
@@ -774,15 +840,19 @@ export function applyCodexStreamEvent(
       if (!itemId) {
         // Older streams can omit IDs. Prefer the same summary, then the oldest call of this type.
         const prefix = 'cx-' + item.type + '-';
-        const candidates = type === 'item.started' ? [] : [...state.activeTools].filter(([id]) => id.startsWith(prefix));
-        itemId = candidates.find(([, text]) => text === summary)?.[0] ?? candidates[0]?.[0] ?? prefix + (state.toolCount + 1);
+        const candidates =
+          type === 'item.started' ? [] : [...state.activeTools].filter(([id]) => id.startsWith(prefix));
+        itemId =
+          candidates.find(([, text]) => text === summary)?.[0] ??
+          candidates[0]?.[0] ??
+          prefix + (state.toolCount + 1);
       }
       if (type === 'item.completed') {
         if (!state.activeTools.has(itemId)) state.toolCount++;
         finishTool(state, itemId);
       } else {
         // Status-only updates can omit fields supplied by an earlier event.
-        startTool(state, itemId, hasDetail ? summary : state.activeTools.get(itemId) ?? summary);
+        startTool(state, itemId, hasDetail ? summary : (state.activeTools.get(itemId) ?? summary));
       }
       return itemId;
     };
@@ -793,7 +863,10 @@ export function applyCodexStreamEvent(
       if (type === 'item.started') {
         appendTraceLine(tracePath, {
           type: 'message',
-          message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name: 'Bash', arguments: {command: cmd}}]},
+          message: {
+            role: 'assistant',
+            content: [{type: 'toolCall', id: itemId, name: 'Bash', arguments: {command: cmd}}],
+          },
         });
       } else if (type === 'item.completed') {
         const output = typeof item.aggregated_output === 'string' ? item.aggregated_output : '';
@@ -814,7 +887,11 @@ export function applyCodexStreamEvent(
     if (item.type === 'file_change') {
       const changes = Array.isArray(item.changes) ? item.changes : [];
       const paths = changes
-        .map(c => (c && typeof c === 'object' && typeof (c as {path?: unknown}).path === 'string' ? (c as {path: string}).path : ''))
+        .map((c) =>
+          c && typeof c === 'object' && typeof (c as {path?: unknown}).path === 'string'
+            ? (c as {path: string}).path
+            : '',
+        )
         .filter(Boolean);
       const summary = paths.length ? `Edit ${oneLine(paths.slice(0, 3).join(', ')).slice(0, 60)}` : 'Edit';
       const itemId = trackTool(summary, paths.length > 0);
@@ -822,7 +899,10 @@ export function applyCodexStreamEvent(
         state.progressText = state.currentTool ?? summary;
         appendTraceLine(tracePath, {
           type: 'message',
-          message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name: 'Edit', arguments: {paths}}]},
+          message: {
+            role: 'assistant',
+            content: [{type: 'toolCall', id: itemId, name: 'Edit', arguments: {paths}}],
+          },
         });
         appendTraceLine(tracePath, {
           type: 'message',
@@ -845,13 +925,22 @@ export function applyCodexStreamEvent(
       if (type === 'item.started') {
         appendTraceLine(tracePath, {
           type: 'message',
-          message: {role: 'assistant', content: [{type: 'toolCall', id: itemId, name, arguments: item.arguments ?? {}}]},
+          message: {
+            role: 'assistant',
+            content: [{type: 'toolCall', id: itemId, name, arguments: item.arguments ?? {}}],
+          },
         });
       } else if (type === 'item.completed') {
-        const errObj = item.error && typeof item.error === 'object' ? item.error as {message?: unknown} : undefined;
-        const text = typeof errObj?.message === 'string'
-          ? errObj.message
-          : (typeof item.result === 'string' ? item.result : item.result ? JSON.stringify(item.result) : '');
+        const errObj =
+          item.error && typeof item.error === 'object' ? (item.error as {message?: unknown}) : undefined;
+        const text =
+          typeof errObj?.message === 'string'
+            ? errObj.message
+            : typeof item.result === 'string'
+              ? item.result
+              : item.result
+                ? JSON.stringify(item.result)
+                : '';
         appendTraceLine(tracePath, {
           type: 'message',
           message: {
@@ -903,9 +992,8 @@ export function applyCodexStreamEvent(
     state.receivedResult = true;
     state.activeTools.clear();
     state.currentTool = undefined;
-    const usage = event.usage && typeof event.usage === 'object'
-      ? event.usage as Record<string, unknown>
-      : undefined;
+    const usage =
+      event.usage && typeof event.usage === 'object' ? (event.usage as Record<string, unknown>) : undefined;
     if (usage) {
       if (typeof usage.input_tokens === 'number') state.inputTokens += usage.input_tokens;
       if (typeof usage.output_tokens === 'number') state.outputTokens += usage.output_tokens;
@@ -919,12 +1007,14 @@ export function applyCodexStreamEvent(
     state.isError = true;
     state.activeTools.clear();
     state.currentTool = undefined;
-    const errObj = event.error && typeof event.error === 'object' ? event.error as {message?: unknown} : undefined;
-    const msg = typeof errObj?.message === 'string'
-      ? errObj.message
-      : typeof event.message === 'string'
-        ? event.message
-        : tr('Codex 执行失败', 'Codex failed');
+    const errObj =
+      event.error && typeof event.error === 'object' ? (event.error as {message?: unknown}) : undefined;
+    const msg =
+      typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof event.message === 'string'
+          ? event.message
+          : tr('Codex 执行失败', 'Codex failed');
     state.error = msg;
     state.progressText = oneLine(msg).slice(0, 90);
     return true;
@@ -966,8 +1056,15 @@ export async function runPeerTask(options: {
     peer = await findPeer(options.peerRef, {peersDir: options.peersDir, excludeId: options.excludePeerId});
   } catch (error) {
     return {
-      runId, target: 'peer', agent: `peer · ${oneLine(options.peerRef)}`, task: options.task,
-      status: 'failed', exitCode: 1, durationMs: Date.now() - startedAt, output: '', error: errorText(error),
+      runId,
+      target: 'peer',
+      agent: `peer · ${oneLine(options.peerRef)}`,
+      task: options.task,
+      status: 'failed',
+      exitCode: 1,
+      durationMs: Date.now() - startedAt,
+      output: '',
+      error: errorText(error),
     };
   }
   if (options.signal?.aborted) {
@@ -987,9 +1084,13 @@ export async function runPeerTask(options: {
     };
   }
   if (!peer) {
-    const available = await listPeers({peersDir: options.peersDir, excludeId: options.excludePeerId, verifySocket: true});
+    const available = await listPeers({
+      peersDir: options.peersDir,
+      excludeId: options.excludePeerId,
+      verifySocket: true,
+    });
     const hint = available.length
-      ? `当前在线伙伴：${available.map(p => `@${p.name} (${p.id})`).join(', ')}`
+      ? `当前在线伙伴：${available.map((p) => `@${p.name} (${p.id})`).join(', ')}`
       : tr('当前没有其他在线的 Pi Chat 窗口', 'No peers online');
     return {
       runId,
@@ -1000,21 +1101,29 @@ export async function runPeerTask(options: {
       exitCode: 1,
       durationMs: Date.now() - startedAt,
       output: '',
-      error: tr(`找不到 Pi Chat 伙伴 "${options.peerRef}"。${hint}`, `Peer "${options.peerRef}" not found. ${hint}`),
+      error: tr(
+        `找不到 Pi Chat 伙伴 "${options.peerRef}"。${hint}`,
+        `Peer "${options.peerRef}" not found. ${hint}`,
+      ),
     };
   }
   options.onPeerResolved?.(peer);
   const wait = options.wait !== false;
   const timeoutMs = options.timeoutMs ?? (wait ? 15 * 60_000 : 30_000);
   try {
-    const res = await callPeer(peer.socketPath, {
-      type: 'prompt',
-      message: options.task,
-      from: options.fromName,
-      wait,
-      steerIfBusy: options.steerIfBusy,
-      timeoutMs,
-    }, timeoutMs + 5000, options.signal);
+    const res = await callPeer(
+      peer.socketPath,
+      {
+        type: 'prompt',
+        message: options.task,
+        from: options.fromName,
+        wait,
+        steerIfBusy: options.steerIfBusy,
+        timeoutMs,
+      },
+      timeoutMs + 5000,
+      options.signal,
+    );
     if (!res.ok) {
       return {
         runId,
@@ -1038,9 +1147,11 @@ export async function runPeerTask(options: {
       task: options.task,
       status: wait ? 'done' : 'delivered',
       exitCode: 0,
-      durationMs: res.durationMs ?? (Date.now() - startedAt),
+      durationMs: res.durationMs ?? Date.now() - startedAt,
       model: res.peer?.model ?? peer.model,
-      output: wait ? (res.reply ?? tr('(伙伴已完成但未返回文本)', '(completed with no text)')) : tr(`已投递给 @${peer.name} 异步执行`, `Delivered to @${peer.name} asynchronously`),
+      output: wait
+        ? (res.reply ?? tr('(伙伴已完成但未返回文本)', '(completed with no text)'))
+        : tr(`已投递给 @${peer.name} 异步执行`, `Delivered to @${peer.name} asynchronously`),
       peerId: peer.id,
       peerName: peer.name,
     };
@@ -1084,7 +1195,11 @@ export class OrchestratorWidgetTracker {
     return this.runs.size;
   }
 
-  startRun(runId: string, label: string, children: Array<{id: string; agent: string; kind: OrchestratedTaskSpec['target']; model?: string}>): void {
+  startRun(
+    runId: string,
+    label: string,
+    children: Array<{id: string; agent: string; kind: OrchestratedTaskSpec['target']; model?: string}>,
+  ): void {
     if (!this.runs.has(runId)) {
       while (this.runs.size >= MAX_TRACKED_RUNS) {
         const oldest = this.runs.keys().next().value;
@@ -1100,7 +1215,7 @@ export class OrchestratorWidgetTracker {
       state: 'running',
       startedAt: now,
       updatedAt: now,
-      children: children.map(child => ({
+      children: children.map((child) => ({
         id: child.id,
         kind: child.kind,
         label: child.agent,
@@ -1115,18 +1230,22 @@ export class OrchestratorWidgetTracker {
     });
   }
 
-  updateChild(runId: string, childId: string, patch: {
-    state?: string;
-    model?: string;
-    progressText?: string;
-    currentTool?: string;
-    turnCount?: number;
-    toolCount?: number;
-    endedAt?: number;
-  }): void {
+  updateChild(
+    runId: string,
+    childId: string,
+    patch: {
+      state?: string;
+      model?: string;
+      progressText?: string;
+      currentTool?: string;
+      turnCount?: number;
+      toolCount?: number;
+      endedAt?: number;
+    },
+  ): void {
     const run = this.runs.get(runId);
     if (!run?.children) return;
-    const child = run.children.find(c => c.id === childId);
+    const child = run.children.find((c) => c.id === childId);
     if (!child) return;
     const now = Date.now();
     run.updatedAt = now;
@@ -1147,11 +1266,14 @@ export class OrchestratorWidgetTracker {
     const run = this.runs.get(runId);
     if (!run) return;
     const now = Date.now();
-    const states = run.children?.map(child => child.state) ?? [];
-    run.state = failed ? 'failed'
-      : states.includes('stopped') ? 'stopped'
-      : states.includes('delivered') ? 'delivered'
-      : 'completed';
+    const states = run.children?.map((child) => child.state) ?? [];
+    run.state = failed
+      ? 'failed'
+      : states.includes('stopped')
+        ? 'stopped'
+        : states.includes('delivered')
+          ? 'delivered'
+          : 'completed';
     run.updatedAt = now;
     run.endedAt = now;
   }
@@ -1161,9 +1283,16 @@ export class OrchestratorWidgetTracker {
       kind: 'pi-chat-orchestrator',
       version: 1,
       generatedAt: Date.now(),
-      runs: [...this.runs.values()].slice(-4).map(run => ({
+      runs: [...this.runs.values()].slice(-4).map((run) => ({
         ...run,
-        ...(run.children ? {children: run.children.map(child => ({...child, ...(child.activity ? {activity: {...child.activity}} : {})}))} : {}),
+        ...(run.children
+          ? {
+              children: run.children.map((child) => ({
+                ...child,
+                ...(child.activity ? {activity: {...child.activity}} : {}),
+              })),
+            }
+          : {}),
       })),
     };
   }

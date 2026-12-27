@@ -51,34 +51,154 @@ type RenderContext = {
 };
 
 const KEYWORDS = new Set([
-  'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'defer',
-  'def', 'del', 'do', 'elif', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'fn',
-  'for', 'from', 'func', 'function', 'go', 'if', 'impl', 'import', 'in', 'interface', 'is',
-  'lambda', 'let', 'match', 'mut', 'new', 'nil', 'none', 'None', 'not', 'null', 'of', 'or',
-  'package', 'pass', 'priv', 'pub', 'raise', 'readonly', 'return', 'self', 'Self', 'static',
-  'struct', 'super', 'switch', 'this', 'throw', 'trait', 'true', 'True', 'False', 'try', 'type',
-  'typeof', 'undefined', 'use', 'var', 'void', 'where', 'while', 'with', 'yield',
+  'async',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'default',
+  'defer',
+  'def',
+  'del',
+  'do',
+  'elif',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'fn',
+  'for',
+  'from',
+  'func',
+  'function',
+  'go',
+  'if',
+  'impl',
+  'import',
+  'in',
+  'interface',
+  'is',
+  'lambda',
+  'let',
+  'match',
+  'mut',
+  'new',
+  'nil',
+  'none',
+  'None',
+  'not',
+  'null',
+  'of',
+  'or',
+  'package',
+  'pass',
+  'priv',
+  'pub',
+  'raise',
+  'readonly',
+  'return',
+  'self',
+  'Self',
+  'static',
+  'struct',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'trait',
+  'true',
+  'True',
+  'False',
+  'try',
+  'type',
+  'typeof',
+  'undefined',
+  'use',
+  'var',
+  'void',
+  'where',
+  'while',
+  'with',
+  'yield',
 ]);
 
 const HASH_COMMENT_LANGS = new Set([
-  'py', 'python', 'sh', 'bash', 'zsh', 'shell', 'yaml', 'yml', 'toml', 'ruby', 'rb',
-  'dockerfile', 'perl', 'pl', 'r', 'makefile', 'make', 'ini', 'conf', 'env', 'fish',
-  'nix', 'elixir', 'ex', 'php',
+  'py',
+  'python',
+  'sh',
+  'bash',
+  'zsh',
+  'shell',
+  'yaml',
+  'yml',
+  'toml',
+  'ruby',
+  'rb',
+  'dockerfile',
+  'perl',
+  'pl',
+  'r',
+  'makefile',
+  'make',
+  'ini',
+  'conf',
+  'env',
+  'fish',
+  'nix',
+  'elixir',
+  'ex',
+  'php',
 ]);
 
 const DASH_COMMENT_LANGS = new Set(['sql', 'lua', 'haskell', 'hs', 'elm', 'ada', 'vhdl']);
 
 const SLASH_COMMENT_LANGS = new Set([
-  '', 'js', 'javascript', 'ts', 'typescript', 'tsx', 'jsx', 'mjs', 'cjs', 'java', 'c',
-  'cpp', 'cc', 'cxx', 'h', 'hpp', 'cs', 'csharp', 'go', 'rust', 'rs', 'swift', 'kotlin',
-  'kt', 'scala', 'dart', 'php', 'zig', 'css', 'scss', 'less', 'jsonc', 'proto', 'objc',
+  '',
+  'js',
+  'javascript',
+  'ts',
+  'typescript',
+  'tsx',
+  'jsx',
+  'mjs',
+  'cjs',
+  'java',
+  'c',
+  'cpp',
+  'cc',
+  'cxx',
+  'h',
+  'hpp',
+  'cs',
+  'csharp',
+  'go',
+  'rust',
+  'rs',
+  'swift',
+  'kotlin',
+  'kt',
+  'scala',
+  'dart',
+  'php',
+  'zig',
+  'css',
+  'scss',
+  'less',
+  'jsonc',
+  'proto',
+  'objc',
 ]);
 
 const REGEX_LITERAL_LANGS = new Set(['', 'js', 'javascript', 'ts', 'typescript', 'tsx', 'jsx', 'mjs', 'cjs']);
 
 const NON_ASCII = /[^\x00-\x7f]/;
-const REGEX_BEFORE_CODES = new Set([...'=,:(!&|?{};[]'].map(c => c.charCodeAt(0)));
-const REGEX_FLAGS_CODES = new Set([...'dgimsuvy'].map(c => c.charCodeAt(0)));
+const REGEX_BEFORE_CODES = new Set([...'=,:(!&|?{};[]'].map((c) => c.charCodeAt(0)));
+const REGEX_FLAGS_CODES = new Set([...'dgimsuvy'].map((c) => c.charCodeAt(0)));
 
 function isIdentStart(c: number): boolean {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95; // A-Z a-z _
@@ -98,21 +218,25 @@ function scanRegexLiteralEnd(line: string, start: number): number {
   while (i < len) {
     const c = line.charCodeAt(i);
     if (c === 10) return -1;
-    if (c === 92) { // '\'
+    if (c === 92) {
+      // '\'
       i += 2;
       continue;
     }
-    if (c === 91) { // '['
+    if (c === 91) {
+      // '['
       inClass = true;
       i++;
       continue;
     }
-    if (c === 93) { // ']'
+    if (c === 93) {
+      // ']'
       inClass = false;
       i++;
       continue;
     }
-    if (c === 47 && !inClass) { // closing '/'
+    if (c === 47 && !inClass) {
+      // closing '/'
       i++;
       while (i < len && REGEX_FLAGS_CODES.has(line.charCodeAt(i))) i++;
       return i;
@@ -135,8 +259,10 @@ export function highlightCodeLineStateful(
   if (len === 0) return {text: line, state: initialState};
   const lower = lang.toLowerCase();
   if (lower === 'diff' || lower === 'patch') {
-    if (line.startsWith('+') && !line.startsWith('+++')) return {text: ansi.fgSuccess + line + ansi.fgReset, state: 'normal'};
-    if (line.startsWith('-') && !line.startsWith('---')) return {text: ansi.fgError + line + ansi.fgReset, state: 'normal'};
+    if (line.startsWith('+') && !line.startsWith('+++'))
+      return {text: ansi.fgSuccess + line + ansi.fgReset, state: 'normal'};
+    if (line.startsWith('-') && !line.startsWith('---'))
+      return {text: ansi.fgError + line + ansi.fgReset, state: 'normal'};
     if (line.startsWith('@@')) return {text: ansi.fgBrand + line + ansi.fgReset, state: 'normal'};
     return {text: line, state: 'normal'};
   }
@@ -178,8 +304,15 @@ export function highlightCodeLineStateful(
     let closed = false;
     while (j < len) {
       const sc = line.charCodeAt(j);
-      if (sc === 92) { j += 2; continue; }
-      if (sc === 96) { j++; closed = true; break; }
+      if (sc === 92) {
+        j += 2;
+        continue;
+      }
+      if (sc === 96) {
+        j++;
+        closed = true;
+        break;
+      }
       j++;
     }
     if (!closed) return {text: fgString + line + fgReset, state: 'template'};
@@ -192,8 +325,15 @@ export function highlightCodeLineStateful(
     let j = 0;
     let closed = false;
     while (j < len) {
-      if (line.charCodeAt(j) === 92) { j += 2; continue; }
-      if (line.startsWith(delim, j)) { j += 3; closed = true; break; }
+      if (line.charCodeAt(j) === 92) {
+        j += 2;
+        continue;
+      }
+      if (line.startsWith(delim, j)) {
+        j += 3;
+        closed = true;
+        break;
+      }
       j++;
     }
     if (!closed) return {text: fgString + line + fgReset, state};
@@ -203,7 +343,8 @@ export function highlightCodeLineStateful(
     canStartRegex = false;
   } else {
     let firstNonWs = 0;
-    while (firstNonWs < len && (line.charCodeAt(firstNonWs) === 32 || line.charCodeAt(firstNonWs) === 9)) firstNonWs++;
+    while (firstNonWs < len && (line.charCodeAt(firstNonWs) === 32 || line.charCodeAt(firstNonWs) === 9))
+      firstNonWs++;
     if (firstNonWs === len) return {text: line, state: 'normal'};
     i = firstNonWs;
   }
@@ -256,8 +397,15 @@ export function highlightCodeLineStateful(
       let j = i + 3;
       let closed = false;
       while (j < len) {
-        if (line.charCodeAt(j) === 92) { j += 2; continue; }
-        if (line.startsWith(delim, j)) { j += 3; closed = true; break; }
+        if (line.charCodeAt(j) === 92) {
+          j += 2;
+          continue;
+        }
+        if (line.startsWith(delim, j)) {
+          j += 3;
+          closed = true;
+          break;
+        }
         j++;
       }
       if (closed) {
@@ -276,8 +424,15 @@ export function highlightCodeLineStateful(
       let closed = false;
       while (j < len) {
         const sc = line.charCodeAt(j);
-        if (sc === 92) { j += 2; continue; }
-        if (sc === c) { j++; closed = true; break; }
+        if (sc === 92) {
+          j += 2;
+          continue;
+        }
+        if (sc === c) {
+          j++;
+          closed = true;
+          break;
+        }
         j++;
       }
       if (closed) {
@@ -303,7 +458,12 @@ export function highlightCodeLineStateful(
         if (dc >= 48 && dc <= 57) j++;
         else break;
       }
-      if (j + 1 < len && line.charCodeAt(j) === 46 && line.charCodeAt(j + 1) >= 48 && line.charCodeAt(j + 1) <= 57) {
+      if (
+        j + 1 < len &&
+        line.charCodeAt(j) === 46 &&
+        line.charCodeAt(j + 1) >= 48 &&
+        line.charCodeAt(j + 1) <= 57
+      ) {
         j += 2;
         while (j < len && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57) j++;
       }
@@ -367,23 +527,30 @@ const HTML_ENTITIES: Record<string, string> = {
 
 function decodeEntities(value: string): string {
   if (!value.includes('&')) return value;
-  return value.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g, (full, hex?: string, dec?: string, named?: string) => {
-    if (hex || dec) {
-      const code = parseInt((hex ?? dec)!, hex ? 16 : 10);
-      if (code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
-        return String.fromCodePoint(code);
+  return value.replace(
+    /&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g,
+    (full, hex?: string, dec?: string, named?: string) => {
+      if (hex || dec) {
+        const code = parseInt((hex ?? dec)!, hex ? 16 : 10);
+        if (code >= 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)) {
+          return String.fromCodePoint(code);
+        }
+        return full;
+      }
+      if (named) {
+        const mapped = HTML_ENTITIES[named.toLowerCase()];
+        if (mapped !== undefined) return mapped;
       }
       return full;
-    }
-    if (named) {
-      const mapped = HTML_ENTITIES[named.toLowerCase()];
-      if (mapped !== undefined) return mapped;
-    }
-    return full;
-  });
+    },
+  );
 }
 
-function wrapStyle(outer: InlineStyle, delta: InlineStyle, renderBody: (inner: InlineStyle) => string): string {
+function wrapStyle(
+  outer: InlineStyle,
+  delta: InlineStyle,
+  renderBody: (inner: InlineStyle) => string,
+): string {
   const inner: InlineStyle = {...outer, ...delta};
   let open = '';
   if (!outer.bold && inner.bold) open += ansi.boldOn;
@@ -408,24 +575,47 @@ function wrapStyle(outer: InlineStyle, delta: InlineStyle, renderBody: (inner: I
 const CJK_TEXT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 function sameAddress(label: string, href: string): boolean {
-  const bare = (value: string) => value.trim().toLowerCase()
-    .replace(/^(?:https?:\/\/|mailto:)/, '').replace(/^www\./, '').replace(/\/+$/, '');
+  const bare = (value: string) =>
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^(?:https?:\/\/|mailto:)/, '')
+      .replace(/^www\./, '')
+      .replace(/\/+$/, '');
   return bare(label) === bare(href);
 }
 
 const OSC8_TERM_PROGRAMS = new Set([
-  'iTerm.app', 'WezTerm', 'ghostty', 'vscode', 'Hyper', 'WarpTerminal', 'rio', 'Alacritty', 'Contour',
+  'iTerm.app',
+  'WezTerm',
+  'ghostty',
+  'vscode',
+  'Hyper',
+  'WarpTerminal',
+  'rio',
+  'Alacritty',
+  'Contour',
 ]);
 
-export function resolveOsc8Support(env: NodeJS.ProcessEnv = process.env, isTTY = Boolean(process.stdout.isTTY)): {enabled: boolean; idParam: boolean} {
+export function resolveOsc8Support(
+  env: NodeJS.ProcessEnv = process.env,
+  isTTY = Boolean(process.stdout.isTTY),
+): {enabled: boolean; idParam: boolean} {
   if (env.PI_CHAT_OSC8 === '0' || env.NO_HYPERLINKS === '1') return {enabled: false, idParam: false};
   if (env.PI_CHAT_OSC8 === '1') return {enabled: true, idParam: true};
   if (!isTTY) return {enabled: false, idParam: false};
   if (env.TMUX || env.STY) return {enabled: false, idParam: false};
   if (env.TERM_PROGRAM === 'Apple_Terminal') return {enabled: false, idParam: false};
-  if (env.REX_BLOCK || env.REX_SESSION || env.KITTY_WINDOW_ID || env.WT_SESSION
-    || env.WEZTERM_EXECUTABLE || env.WEZTERM_PANE || env.GHOSTTY_RESOURCES_DIR
-    || (env.TERM_PROGRAM && OSC8_TERM_PROGRAMS.has(env.TERM_PROGRAM))) {
+  if (
+    env.REX_BLOCK ||
+    env.REX_SESSION ||
+    env.KITTY_WINDOW_ID ||
+    env.WT_SESSION ||
+    env.WEZTERM_EXECUTABLE ||
+    env.WEZTERM_PANE ||
+    env.GHOSTTY_RESOURCES_DIR ||
+    (env.TERM_PROGRAM && OSC8_TERM_PROGRAMS.has(env.TERM_PROGRAM))
+  ) {
     return {enabled: true, idParam: true};
   }
   return {enabled: false, idParam: false};
@@ -444,37 +634,146 @@ function isOsc8Enabled(): boolean {
 
 function wrapOsc8(label: string, href: string): string {
   if (!/^(?:https?:\/\/|mailto:)/i.test(href) || /[\x00-\x1f\x7f]/.test(href)) return label;
-  const id = 'pi-' + (++osc8LinkSeq);
+  const id = 'pi-' + ++osc8LinkSeq;
   return `\x1b]8;id=${id};${href}\x1b\\${label}\x1b]8;;\x1b\\`;
 }
 
 const LATEX_SYMBOLS: Record<string, string> = {
-  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', varepsilon: 'ε',
-  zeta: 'ζ', eta: 'η', theta: 'θ', iota: 'ι', kappa: 'κ', lambda: 'λ',
-  mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π', rho: 'ρ', sigma: 'σ', tau: 'τ',
-  upsilon: 'υ', phi: 'φ', varphi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω',
-  Gamma: 'Γ', Delta: 'Δ', Theta: 'Θ', Lambda: 'Λ', Xi: 'Ξ', Pi: 'Π',
-  Sigma: 'Σ', Phi: 'Φ', Psi: 'Ψ', Omega: 'Ω',
-  times: '×', cdot: '·', pm: '±', mp: '∓', div: '÷',
-  le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠',
-  approx: '≈', equiv: '≡', sim: '∼', propto: '∝', infty: '∞',
-  sum: '∑', prod: '∏', int: '∫', partial: '∂', nabla: '∇',
-  in: '∈', notin: '∉', subset: '⊂', subseteq: '⊆', supset: '⊃', cup: '∪', cap: '∩',
-  forall: '∀', exists: '∃', empty: '∅', varnothing: '∅',
-  rightarrow: '→', to: '→', leftarrow: '←', leftrightarrow: '↔',
-  Rightarrow: '⇒', Leftarrow: '⇐', Leftrightarrow: '⇔', mapsto: '↦',
-  dots: '…', cdots: '⋯', ldots: '…', quad: '  ', qquad: '    ',
+  alpha: 'α',
+  beta: 'β',
+  gamma: 'γ',
+  delta: 'δ',
+  epsilon: 'ε',
+  varepsilon: 'ε',
+  zeta: 'ζ',
+  eta: 'η',
+  theta: 'θ',
+  iota: 'ι',
+  kappa: 'κ',
+  lambda: 'λ',
+  mu: 'μ',
+  nu: 'ν',
+  xi: 'ξ',
+  pi: 'π',
+  rho: 'ρ',
+  sigma: 'σ',
+  tau: 'τ',
+  upsilon: 'υ',
+  phi: 'φ',
+  varphi: 'φ',
+  chi: 'χ',
+  psi: 'ψ',
+  omega: 'ω',
+  Gamma: 'Γ',
+  Delta: 'Δ',
+  Theta: 'Θ',
+  Lambda: 'Λ',
+  Xi: 'Ξ',
+  Pi: 'Π',
+  Sigma: 'Σ',
+  Phi: 'Φ',
+  Psi: 'Ψ',
+  Omega: 'Ω',
+  times: '×',
+  cdot: '·',
+  pm: '±',
+  mp: '∓',
+  div: '÷',
+  le: '≤',
+  leq: '≤',
+  ge: '≥',
+  geq: '≥',
+  ne: '≠',
+  neq: '≠',
+  approx: '≈',
+  equiv: '≡',
+  sim: '∼',
+  propto: '∝',
+  infty: '∞',
+  sum: '∑',
+  prod: '∏',
+  int: '∫',
+  partial: '∂',
+  nabla: '∇',
+  in: '∈',
+  notin: '∉',
+  subset: '⊂',
+  subseteq: '⊆',
+  supset: '⊃',
+  cup: '∪',
+  cap: '∩',
+  forall: '∀',
+  exists: '∃',
+  empty: '∅',
+  varnothing: '∅',
+  rightarrow: '→',
+  to: '→',
+  leftarrow: '←',
+  leftrightarrow: '↔',
+  Rightarrow: '⇒',
+  Leftarrow: '⇐',
+  Leftrightarrow: '⇔',
+  mapsto: '↦',
+  dots: '…',
+  cdots: '⋯',
+  ldots: '…',
+  quad: '  ',
+  qquad: '    ',
 };
 
 const SUPERSCRIPTS: Record<string, string> = {
-  '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-  '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', n: 'ⁿ', i: 'ⁱ',
+  '0': '⁰',
+  '1': '¹',
+  '2': '²',
+  '3': '³',
+  '4': '⁴',
+  '5': '⁵',
+  '6': '⁶',
+  '7': '⁷',
+  '8': '⁸',
+  '9': '⁹',
+  '+': '⁺',
+  '-': '⁻',
+  '=': '⁼',
+  '(': '⁽',
+  ')': '⁾',
+  n: 'ⁿ',
+  i: 'ⁱ',
 };
 
 const SUBSCRIPTS: Record<string, string> = {
-  '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-  '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
-  a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ', s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ',
+  '0': '₀',
+  '1': '₁',
+  '2': '₂',
+  '3': '₃',
+  '4': '₄',
+  '5': '₅',
+  '6': '₆',
+  '7': '₇',
+  '8': '₈',
+  '9': '₉',
+  '+': '₊',
+  '-': '₋',
+  '=': '₌',
+  '(': '₍',
+  ')': '₎',
+  a: 'ₐ',
+  e: 'ₑ',
+  h: 'ₕ',
+  i: 'ᵢ',
+  j: 'ⱼ',
+  k: 'ₖ',
+  l: 'ₗ',
+  m: 'ₘ',
+  n: 'ₙ',
+  o: 'ₒ',
+  p: 'ₚ',
+  r: 'ᵣ',
+  s: 'ₛ',
+  t: 'ₜ',
+  u: 'ᵤ',
+  v: 'ᵥ',
+  x: 'ₓ',
 };
 
 function mapScript(raw: string, table: Record<string, string>, fallbackPrefix: string): string {
@@ -520,72 +819,99 @@ function normalizeLatexText(text: string): string {
   out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr: string) => formatLatexMath(expr));
   out = out.replace(/\\\((.+?)\\\)/g, (_, expr: string) => formatLatexMath(expr));
   // Inline $...$: require LaTeX syntax (\, ^, _) and guard against currency (`$100`) or shell vars (`$HOME/$PATH`).
-  out = out.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![0-9A-Za-z_])/g, (full, pre: string, expr: string) => {
-    if (!/[\\^_]/.test(expr)) return full;
-    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return full;
-    return pre + formatLatexMath(expr);
-  });
+  out = out.replace(
+    /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![0-9A-Za-z_])/g,
+    (full, pre: string, expr: string) => {
+      if (!/[\\^_]/.test(expr)) return full;
+      if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return full;
+      return pre + formatLatexMath(expr);
+    },
+  );
   return out;
 }
 
 function inline(tokens?: Token[], style: InlineStyle = {}): string {
   if (!tokens) return '';
   const osc8 = isOsc8Enabled();
-  return tokens.map(token => {
-    switch (token.type) {
-      case 'br':
-        return '\n';
-      case 'html': {
-        const raw = token.raw.trim();
-        if (/^<br\s*\/?>$/i.test(raw)) return '\n';
-        return cleanText(token.raw);
-      }
-      case 'strong':
-        return wrapStyle(style, {bold: true, fg: ansi.fgAccent}, inner => inline((token as Tokens.Strong).tokens, inner));
-      case 'em': {
-        // Terminal fonts rarely slant CJK glyphs, so add an underline there to keep the emphasis visible.
-        const em = token as Tokens.Em;
-        const delta: InlineStyle = {italic: true, fg: ansi.fgText, ...(CJK_TEXT.test(em.text) ? {underline: true} : {})};
-        return wrapStyle(style, delta, inner => inline(em.tokens, inner));
-      }
-      case 'del':
-        return wrapStyle(style, {strike: true, fg: ansi.fgMuted}, inner => inline((token as Tokens.Del).tokens, inner));
-      case 'codespan': {
-        const code = cleanText((token as Tokens.Codespan).text).replace(/ /g, '\u00a0');
-        return wrapStyle(style, {fg: ansi.fgInlineCode}, () => code);
-      }
-      case 'link': {
-        const link = token as Tokens.Link;
-        const label = wrapStyle(style, {underline: true, fg: ansi.fgText}, inner =>
-          inline(link.tokens, inner) || decodeEntities(cleanText(link.text)));
-        const plainLabel = cleanText(label);
-        const target = cleanText(link.href);
-        if (!target) return label;
-        if (osc8 && /^(?:https?:\/\/|mailto:)/i.test(target)) {
-          return wrapOsc8(label, target);
+  return tokens
+    .map((token) => {
+      switch (token.type) {
+        case 'br':
+          return '\n';
+        case 'html': {
+          const raw = token.raw.trim();
+          if (/^<br\s*\/?>$/i.test(raw)) return '\n';
+          return cleanText(token.raw);
         }
-        if (plainLabel === target) return label;
-        // A label that only restates the URL is shown once. Keep the full URL visible so clicks can open it.
-        if (sameAddress(plainLabel, target)) {
-          return /^https?:\/\//i.test(target)
-            ? wrapStyle(style, {underline: true, fg: ansi.fgText}, () => target)
-            : label;
+        case 'strong':
+          return wrapStyle(style, {bold: true, fg: ansi.fgAccent}, (inner) =>
+            inline((token as Tokens.Strong).tokens, inner),
+          );
+        case 'em': {
+          // Terminal fonts rarely slant CJK glyphs, so add an underline there to keep the emphasis visible.
+          const em = token as Tokens.Em;
+          const delta: InlineStyle = {
+            italic: true,
+            fg: ansi.fgText,
+            ...(CJK_TEXT.test(em.text) ? {underline: true} : {}),
+          };
+          return wrapStyle(style, delta, (inner) => inline(em.tokens, inner));
         }
-        return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
+        case 'del':
+          return wrapStyle(style, {strike: true, fg: ansi.fgMuted}, (inner) =>
+            inline((token as Tokens.Del).tokens, inner),
+          );
+        case 'codespan': {
+          const code = cleanText((token as Tokens.Codespan).text).replace(/ /g, '\u00a0');
+          return wrapStyle(style, {fg: ansi.fgInlineCode}, () => code);
+        }
+        case 'link': {
+          const link = token as Tokens.Link;
+          const label = wrapStyle(
+            style,
+            {underline: true, fg: ansi.fgText},
+            (inner) => inline(link.tokens, inner) || decodeEntities(cleanText(link.text)),
+          );
+          const plainLabel = cleanText(label);
+          const target = cleanText(link.href);
+          if (!target) return label;
+          if (osc8 && /^(?:https?:\/\/|mailto:)/i.test(target)) {
+            return wrapOsc8(label, target);
+          }
+          if (plainLabel === target) return label;
+          // A label that only restates the URL is shown once. Keep the full URL visible so clicks can open it.
+          if (sameAddress(plainLabel, target)) {
+            return /^https?:\/\//i.test(target)
+              ? wrapStyle(style, {underline: true, fg: ansi.fgText}, () => target)
+              : label;
+          }
+          return label + wrapStyle(style, {fg: ansi.fgMuted}, () => ' (' + target + ')');
+        }
+        case 'image': {
+          const {href, text} = token as Tokens.Image;
+          const label = decodeEntities(cleanText(text ?? ''));
+          const path =
+            !/^(?:[a-z]+:|\/\/)/i.test(href) && /\.(?:png|jpe?g|webp|gif)$/i.test(href)
+              ? cleanText(href)
+              : '';
+          return wrapStyle(
+            style,
+            {fg: ansi.fgMuted},
+            () => tr('[图片] ', '[Image] ') + [label, path !== label ? path : ''].filter(Boolean).join(' · '),
+          );
+        }
+        case 'escape':
+          return cleanText((token as Tokens.Escape).text);
+        default:
+          if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[], style);
+          return normalizeLatexText(
+            decodeEntities(
+              cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw),
+            ),
+          );
       }
-      case 'image': {
-        const {href, text} = token as Tokens.Image;
-        const label = decodeEntities(cleanText(text ?? ''));
-        const path = !/^(?:[a-z]+:|\/\/)/i.test(href) && /\.(?:png|jpe?g|webp|gif)$/i.test(href) ? cleanText(href) : '';
-        return wrapStyle(style, {fg: ansi.fgMuted}, () => tr('[图片] ', '[Image] ') + [label, path !== label ? path : ''].filter(Boolean).join(' · '));
-      }
-      case 'escape':
-        return cleanText((token as Tokens.Escape).text);
-      default:
-        if ('tokens' in token && Array.isArray(token.tokens)) return inline(token.tokens as Token[], style);
-        return normalizeLatexText(decodeEntities(cleanText('text' in token && typeof token.text === 'string' ? token.text : token.raw)));
-    }
-  }).join('');
+    })
+    .join('');
 }
 
 function padCell(text: string, width: number, align?: 'left' | 'center' | 'right' | null): string {
@@ -648,7 +974,8 @@ function maxCellWordWidth(plain: string, isHeader: boolean): number {
       const isAlnum = isDigit || isAlpha;
       const isBreak = !isAlnum;
       if (afterBreak) {
-        const shouldBreak = isAlpha || (isDigit && digitBeforeBreak && lastBreak !== ',' && lastBreak !== '.');
+        const shouldBreak =
+          isAlpha || (isDigit && digitBeforeBreak && lastBreak !== ',' && lastBreak !== '.');
         if (shouldBreak) flush();
       }
       token += ch;
@@ -676,8 +1003,14 @@ function widestCellGrapheme(plain: string): number {
   return widest;
 }
 
-function formatTableBorder(widths: number[], padding: number, left: string, mid: string, right: string): string {
-  return left + widths.map(w => '─'.repeat(w + padding * 2)).join(mid) + right;
+function formatTableBorder(
+  widths: number[],
+  padding: number,
+  left: string,
+  mid: string,
+  right: string,
+): string {
+  return left + widths.map((w) => '─'.repeat(w + padding * 2)).join(mid) + right;
 }
 
 type TableRowCacheEntry = {
@@ -705,17 +1038,19 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
   const cacheKey = ctx?.messageId ? 'table:' + ctx.messageId + ':' + blockIdx : '';
   const padding = 1;
   const headerStyle: InlineStyle = {bold: true, fg: ansi.fgText};
-  const headers = table.header.map(cell =>
-    wrapStyle({}, headerStyle, inner => inline(cell.tokens, inner) || decodeEntities(cleanText(cell.text))),
+  const headers = table.header.map((cell) =>
+    wrapStyle({}, headerStyle, (inner) => inline(cell.tokens, inner) || decodeEntities(cleanText(cell.text))),
   );
-  const body = table.rows.map(row => row.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text))));
+  const body = table.rows.map((row) =>
+    row.map((cell) => inline(cell.tokens) || decodeEntities(cleanText(cell.text))),
+  );
 
   // Grok Build CLI Box Table overhead: `│` + cols * (padding + col + padding + `│`)
   const overhead = cols * (2 * padding + 1) + 1;
   const contentBudget = maxWidth - overhead;
 
   const natural = Array.from({length: cols}, (_, c) => {
-    let w = Math.max(...(headers[c] ?? '').split('\n').map(line => widthOf(line)), 0);
+    let w = Math.max(...(headers[c] ?? '').split('\n').map((line) => widthOf(line)), 0);
     for (const row of body) {
       const cell = row[c] ?? '';
       if (!cell.includes('\n')) w = Math.max(w, widthOf(cell));
@@ -727,8 +1062,8 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
   const totalNatural = natural.reduce((a, b) => a + b, 0);
   let widths = natural;
   if (totalNatural > contentBudget) {
-    const plainHeaders = headers.map(cell => cleanText(cell));
-    const plainBody = body.map(row => row.map(cell => cleanText(cell)));
+    const plainHeaders = headers.map((cell) => cleanText(cell));
+    const plainBody = body.map((row) => row.map((cell) => cleanText(cell)));
     // Per-column word minimums and grapheme hard floors (minimum 2 for wrappable columns to match wrap()).
     const minColWidths = Array.from({length: cols}, () => 1);
     const hardFloors = Array.from({length: cols}, () => 1);
@@ -753,12 +1088,15 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
 
     const hardTotal = hardFloors.reduce((a, b) => a + b, 0);
     if (contentBudget < hardTotal) {
-      const fallbackHeaders = table.header.map(cell => inline(cell.tokens) || decodeEntities(cleanText(cell.text)));
-      if (!body.length) return [
-        ...fallbackHeaders.flatMap(h => wrap(h, maxWidth).map(text => ({text, bold: true}))),
-      ];
+      const fallbackHeaders = table.header.map(
+        (cell) => inline(cell.tokens) || decodeEntities(cleanText(cell.text)),
+      );
+      if (!body.length)
+        return [...fallbackHeaders.flatMap((h) => wrap(h, maxWidth).map((text) => ({text, bold: true})))];
       return body.flatMap((row, rowIndex) => [
-        ...row.flatMap((cell, c) => wrap((fallbackHeaders[c] ?? '') + '  ' + cell, maxWidth).map(text => ({text}))),
+        ...row.flatMap((cell, c) =>
+          wrap((fallbackHeaders[c] ?? '') + '  ' + cell, maxWidth).map((text) => ({text})),
+        ),
         ...(rowIndex < body.length - 1 ? [{text: ''}] : []),
       ]);
     }
@@ -781,8 +1119,9 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
       }
       let remaining = contentBudget - widths.reduce((a, b) => a + b, 0);
       if (remaining > 0) {
-        const order = Array.from({length: cols}, (_, i) => i)
-          .sort((a, b) => (targetWidths[b]! - widths[b]!) - (targetWidths[a]! - widths[a]!));
+        const order = Array.from({length: cols}, (_, i) => i).sort(
+          (a, b) => targetWidths[b]! - widths[b]! - (targetWidths[a]! - widths[a]!),
+        );
         for (const idx of order) {
           if (remaining <= 0) break;
           if (widths[idx]! < targetWidths[idx]!) {
@@ -806,16 +1145,17 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
   const formatRow = (cells: string[], rowIndex: number): RenderedRow[] => {
     const wrapped = widths.map((colWidth, c) => {
       const cell = cells[c] ?? '';
-      const rawRows = !cell.includes('\n') && widthOf(cell) <= colWidth
-        ? [{text: cell, continued: false, joiner: ''}]
-        : wrapRows(cell, colWidth);
-      return rawRows.map(row => ({
+      const rawRows =
+        !cell.includes('\n') && widthOf(cell) <= colWidth
+          ? [{text: cell, continued: false, joiner: ''}]
+          : wrapRows(cell, colWidth);
+      return rawRows.map((row) => ({
         text: widthOf(row.text) > colWidth ? clip(row.text, colWidth) : row.text,
         continued: row.continued,
         joiner: row.joiner ?? '',
       }));
     });
-    const height = Math.max(1, ...wrapped.map(lines => lines.length));
+    const height = Math.max(1, ...wrapped.map((lines) => lines.length));
     const out: RenderedRow[] = [];
     for (let r = 0; r < height; r++) {
       const cellTexts: string[] = [];
@@ -835,21 +1175,34 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
     return out;
   };
 
-  const alignKey = table.align.map(a => a ?? '').join(',');
+  const alignKey = table.align.map((a) => a ?? '').join(',');
   const headerKey = headers.join('\0');
   const prev = cacheKey ? tableRowCache.get(cacheKey) : undefined;
-  const reuse = prev
-    && prev.maxWidth === maxWidth
-    && prev.palette === color
-    && prev.align === alignKey
-    && prev.widths.length === widths.length
-    && prev.widths.every((w, i) => w === widths[i])
-    ? prev
-    : undefined;
+  const reuse =
+    prev &&
+    prev.maxWidth === maxWidth &&
+    prev.palette === color &&
+    prev.align === alignKey &&
+    prev.widths.length === widths.length &&
+    prev.widths.every((w, i) => w === widths[i])
+      ? prev
+      : undefined;
 
-  const topBorder = reuse?.topBorder ?? {text: formatTableBorder(widths, padding, '┌', '┬', '┐'), tone: color.border, skipSelection: true};
-  const divider = reuse?.divider ?? {text: formatTableBorder(widths, padding, '├', '┼', '┤'), tone: color.border, skipSelection: true};
-  const bottomBorder = reuse?.bottomBorder ?? {text: formatTableBorder(widths, padding, '└', '┴', '┘'), tone: color.border, skipSelection: true};
+  const topBorder = reuse?.topBorder ?? {
+    text: formatTableBorder(widths, padding, '┌', '┬', '┐'),
+    tone: color.border,
+    skipSelection: true,
+  };
+  const divider = reuse?.divider ?? {
+    text: formatTableBorder(widths, padding, '├', '┼', '┤'),
+    tone: color.border,
+    skipSelection: true,
+  };
+  const bottomBorder = reuse?.bottomBorder ?? {
+    text: formatTableBorder(widths, padding, '└', '┴', '┘'),
+    tone: color.border,
+    skipSelection: true,
+  };
   const headerRows = reuse && reuse.headerKey === headerKey ? reuse.headerRows : formatRow(headers, 0);
 
   const bodyKeys: string[] = [];
@@ -857,9 +1210,10 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
   for (let i = 0; i < body.length; i++) {
     const key = body[i]!.join('\0');
     bodyKeys.push(key);
-    const rendered = reuse && i < reuse.bodyKeys.length && reuse.bodyKeys[i] === key
-      ? reuse.bodyRows[i]!
-      : formatRow(body[i]!, i + 1);
+    const rendered =
+      reuse && i < reuse.bodyKeys.length && reuse.bodyKeys[i] === key
+        ? reuse.bodyRows[i]!
+        : formatRow(body[i]!, i + 1);
     bodyRows.push(rendered);
   }
 
@@ -870,8 +1224,17 @@ function renderTable(table: Tokens.Table, maxWidth: number, ctx?: RenderContext)
       if (oldest !== undefined) tableRowCache.delete(oldest);
     }
     tableRowCache.set(cacheKey, {
-      maxWidth, palette: color, widths: widths.slice(), align: alignKey, headerKey,
-      topBorder, divider, bottomBorder, headerRows, bodyKeys, bodyRows,
+      maxWidth,
+      palette: color,
+      widths: widths.slice(),
+      align: alignKey,
+      headerKey,
+      topBorder,
+      divider,
+      bottomBorder,
+      headerRows,
+      bodyKeys,
+      bodyRows,
     });
   }
 
@@ -904,7 +1267,10 @@ function parseMermaidNode(raw: string): MermaidNode | undefined {
 // Lightweight terminal box-drawing renderer for simple Mermaid flowcharts (TD/TB/LR).
 // Returns undefined for unsupported/complex syntax so renderCodeBlock cleanly falls back to source code.
 export function renderMermaidFlowchart(source: string, maxWidth: number): string[] | undefined {
-  const rawLines = source.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  const rawLines = source
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('%%'));
   if (rawLines.length < 2) return undefined;
   const header = /^(?:flowchart|graph)\s+(TD|TB|LR)$/i.exec(rawLines[0]!);
   if (!header) return undefined;
@@ -919,7 +1285,9 @@ export function renderMermaidFlowchart(source: string, maxWidth: number): string
     const line = rawLines[i]!.replace(/;$/, '').trim();
     if (/^(?:subgraph|end|classDef|class|style|linkStyle|click)\b/i.test(line)) return undefined;
     // Match `A --> |label| B`, `A -- label --> B`, `A --> B`, `A -.-> B`, `A ==> B`
-    const edgeMatch = /^(.+?)\s+(?:--\s*([^->]+?)\s*-->|(?:-->|-.->|==>)(?:\s*\|([^|]+)\|)?)\s+(.+)$/.exec(line);
+    const edgeMatch = /^(.+?)\s+(?:--\s*([^->]+?)\s*-->|(?:-->|-.->|==>)(?:\s*\|([^|]+)\|)?)\s+(.+)$/.exec(
+      line,
+    );
     if (!edgeMatch) return undefined;
     const from = parseMermaidNode(edgeMatch[1]!);
     const to = parseMermaidNode(edgeMatch[4]!);
@@ -934,25 +1302,26 @@ export function renderMermaidFlowchart(source: string, maxWidth: number): string
     const text = node.shape === 'diamond' ? `◇ ${node.label} ◇` : node.label;
     const w = widthOf(text);
     const [tl, trCorner, bl, br] = node.shape === 'round' ? ['╭', '╮', '╰', '╯'] : ['┌', '┐', '└', '┘'];
-    return [
-      tl + '─'.repeat(w + 2) + trCorner,
-      '│ ' + text + ' │',
-      bl + '─'.repeat(w + 2) + br,
-    ];
+    return [tl + '─'.repeat(w + 2) + trCorner, '│ ' + text + ' │', bl + '─'.repeat(w + 2) + br];
   };
 
   // Linear chains render compactly in LR or TD; branching graphs render layered edges clearly.
   const outMap = new Map<string, MermaidEdge[]>();
   const inDeg = new Map<string, number>();
-  for (const id of nodes.keys()) { outMap.set(id, []); inDeg.set(id, 0); }
+  for (const id of nodes.keys()) {
+    outMap.set(id, []);
+    inDeg.set(id, 0);
+  }
   for (const e of edges) {
     outMap.get(e.from)!.push(e);
     inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
   }
 
-  const isSimpleChain = [...nodes.keys()].every(id => (inDeg.get(id) ?? 0) <= 1 && (outMap.get(id)?.length ?? 0) <= 1);
+  const isSimpleChain = [...nodes.keys()].every(
+    (id) => (inDeg.get(id) ?? 0) <= 1 && (outMap.get(id)?.length ?? 0) <= 1,
+  );
   if (isSimpleChain) {
-    const start = [...nodes.keys()].find(id => (inDeg.get(id) ?? 0) === 0);
+    const start = [...nodes.keys()].find((id) => (inDeg.get(id) ?? 0) === 0);
     if (!start) return undefined;
     const chain: MermaidNode[] = [];
     const chainEdges: MermaidEdge[] = [];
@@ -991,11 +1360,11 @@ export function renderMermaidFlowchart(source: string, maxWidth: number): string
         }
       }
       const lines = [topParts.join(''), midParts.join(''), botParts.join('')];
-      if (lines.every(l => widthOf(l) <= maxWidth)) return lines;
+      if (lines.every((l) => widthOf(l) <= maxWidth)) return lines;
     }
     // Vertical TD/TB (or LR fallback when horizontal exceeds width)
     const boxes = chain.map(boxOf);
-    const maxBoxW = Math.max(...boxes.map(b => widthOf(b[0]!)));
+    const maxBoxW = Math.max(...boxes.map((b) => widthOf(b[0]!)));
     if (maxBoxW > maxWidth) return undefined;
     const centerX = Math.floor(maxBoxW / 2);
     const lines: string[] = [];
@@ -1011,7 +1380,7 @@ export function renderMermaidFlowchart(source: string, maxWidth: number): string
         lines.push(stem + '▼');
       }
     }
-    return lines.every(l => widthOf(l) <= maxWidth) ? lines : undefined;
+    return lines.every((l) => widthOf(l) <= maxWidth) ? lines : undefined;
   }
 
   // Branching graph: render indented tree/flow edges with boxed labels when every line fits maxWidth.
@@ -1048,15 +1417,17 @@ function renderCodeLine(
   inState: CodeHighlightState,
 ): {rows: RenderedRow[]; state: CodeHighlightState} {
   const {text: highlighted, state} = highlightCodeLineStateful(rawLine, rawLang, inState);
-  const parts = widthOf(rawLine) <= innerWidth
-    ? [NON_ASCII.test(highlighted) ? highlighted.normalize() : highlighted]
-    : wrap(highlighted, innerWidth, true);
+  const parts =
+    widthOf(rawLine) <= innerWidth
+      ? [NON_ASCII.test(highlighted) ? highlighted.normalize() : highlighted]
+      : wrap(highlighted, innerWidth, true);
   return {
     state,
     rows: parts.map((wrapped, index) => ({
       // Mark soft-wrapped continuations so they are not mistaken for new source lines.
       text: (index > 0 ? ansi.fgMuted + '↪' + ansi.fgReset + ' ' : '  ') + wrapped,
-      codeLine: cleanText(wrapped), continued: index > 0,
+      codeLine: cleanText(wrapped),
+      continued: index > 0,
     })),
   };
 }
@@ -1069,7 +1440,8 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
   const lines = code.text.split('\n');
   const innerWidth = Math.max(2, width - 6);
   output.push({
-    text: explicitLang, skipSelection: true,
+    text: explicitLang,
+    skipSelection: true,
     code: {source: code.text, language: explicitLang, id, lines: lines.length},
   });
   if (rawLang.toLowerCase() === 'mermaid') {
@@ -1086,7 +1458,10 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
   const visible = long && !open ? lines.slice(0, 6) : lines;
   const prev = ctx.messageId ? codeLineCache.get(id) : undefined;
-  const reuse = prev && prev.lang === rawLang && prev.innerWidth === innerWidth && prev.palette === color ? prev : undefined;
+  const reuse =
+    prev && prev.lang === rawLang && prev.innerWidth === innerWidth && prev.palette === color
+      ? prev
+      : undefined;
   const rendered: RenderedRow[][] = [];
   const states: CodeHighlightState[] = [];
   let state: CodeHighlightState = 'normal';
@@ -1114,15 +1489,27 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
     }
     codeLineCache.set(id, {lang: rawLang, innerWidth, palette: color, lines: visible, states, rendered});
   }
-  if (long && !ctx.expanded?.has('search:code')) output.push({
-    text: open ? tr('收起代码', 'Collapse code') : tr('展开其余 ', 'Show remaining ') + (lines.length - 6) + tr(' 行', ' lines'),
-    tool: id, marker: open ? '▾' : '▸', codeEnd: true, skipSelection: true,
-  });
+  if (long && !ctx.expanded?.has('search:code'))
+    output.push({
+      text: open
+        ? tr('收起代码', 'Collapse code')
+        : tr('展开其余 ', 'Show remaining ') + (lines.length - 6) + tr(' 行', ' lines'),
+      tool: id,
+      marker: open ? '▾' : '▸',
+      codeEnd: true,
+      skipSelection: true,
+    });
   else output.push({text: '', codeEnd: true, skipSelection: true});
   return output;
 }
 
-function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth = 0, baseStyle: InlineStyle = {}): RenderedRow[] {
+function renderList(
+  list: Tokens.List,
+  width: number,
+  ctx: RenderContext,
+  depth = 0,
+  baseStyle: InlineStyle = {},
+): RenderedRow[] {
   const output: RenderedRow[] = [];
   const startNum = list.ordered ? (list.start === '' || list.start == null ? 1 : Number(list.start)) : 1;
   // Pad numbers to the widest one so hanging indents stay aligned past item 9.
@@ -1135,7 +1522,11 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
         ? wrapStyle(baseStyle, {fg: ansi.fgSuccess}, () => '☑ ')
         : wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => '☐ ');
     } else if (list.ordered) {
-      bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => String(startNum + index).padStart(numberWidth) + '. ');
+      bullet = wrapStyle(
+        baseStyle,
+        {fg: ansi.fgMuted},
+        () => String(startNum + index).padStart(numberWidth) + '. ',
+      );
     } else {
       bullet = wrapStyle(baseStyle, {fg: ansi.fgMuted}, () => (depth === 0 ? '• ' : '◦ '));
     }
@@ -1146,14 +1537,15 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
     const bodyWidth = Math.max(2, width - prefixWidth);
     const pad = ' '.repeat(prefixWidth);
 
-    const children = (item.tokens ?? []).filter(child => child.type !== 'checkbox');
+    const children = (item.tokens ?? []).filter((child) => child.type !== 'checkbox');
     const itemRows: RenderedRow[] = [];
     let usedBullet = false;
 
     const pushParagraphText = (rawText: string) => {
       const cleaned = item.task && !usedBullet ? rawText.replace(/^\[[ xX]\]\s*/, '') : rawText;
       const wrapped = wrapRows(cleaned, bodyWidth);
-      if (usedBullet && itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd)) itemRows.push({text: ''});
+      if (usedBullet && itemRows.length > 0 && (itemRows.at(-1)?.text !== '' || itemRows.at(-1)?.codeEnd))
+        itemRows.push({text: ''});
       wrapped.forEach((line, lineIndex) => {
         const isFirst = !usedBullet && lineIndex === 0;
         const lead = isFirst ? indent + bullet : pad;
@@ -1171,8 +1563,13 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
             break;
           case 'text':
           case 'paragraph': {
-            const subTokens = 'tokens' in child && Array.isArray(child.tokens) ? (child.tokens as Token[]) : undefined;
-            const body = subTokens ? inline(subTokens, baseStyle) : decodeEntities(cleanText('text' in child && typeof child.text === 'string' ? child.text : child.raw));
+            const subTokens =
+              'tokens' in child && Array.isArray(child.tokens) ? (child.tokens as Token[]) : undefined;
+            const body = subTokens
+              ? inline(subTokens, baseStyle)
+              : decodeEntities(
+                  cleanText('text' in child && typeof child.text === 'string' ? child.text : child.raw),
+                );
             pushParagraphText(body);
             break;
           }
@@ -1206,8 +1603,15 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
               if (sub.marker || sub.code || sub.codeLine !== undefined || sub.codeEnd) {
                 itemRows.push(sub);
               } else {
-                const table = sub.table ? {...sub.table, colStarts: sub.table.colStarts.map(x => x + prefixWidth)} : undefined;
-                itemRows.push({...sub, table, text: sub.text ? pad + sub.text : '', indent: sub.continued ? prefixWidth : 0});
+                const table = sub.table
+                  ? {...sub.table, colStarts: sub.table.colStarts.map((x) => x + prefixWidth)}
+                  : undefined;
+                itemRows.push({
+                  ...sub,
+                  table,
+                  text: sub.text ? pad + sub.text : '',
+                  indent: sub.continued ? prefixWidth : 0,
+                });
               }
             }
             break;
@@ -1227,9 +1631,7 @@ function renderList(list: Tokens.List, width: number, ctx: RenderContext, depth 
 function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderContext): RenderedRow[] {
   const quoteWidth = Math.max(2, width - 3);
   const quoteStyle: InlineStyle = {italic: true, fg: ansi.fgSecondary};
-  const innerTokens = token.tokens?.length
-    ? token.tokens
-    : marked.lexer(token.text.trim());
+  const innerTokens = token.tokens?.length ? token.tokens : marked.lexer(token.text.trim());
   const rawRows = renderTokens(innerTokens, quoteWidth, ctx, quoteStyle);
   const out: RenderedRow[] = [];
   for (const row of rawRows) {
@@ -1255,9 +1657,14 @@ function renderBlockquote(token: Tokens.Blockquote, width: number, ctx: RenderCo
   return out;
 }
 
-function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseStyle: InlineStyle = {}): RenderedRow[] {
+function renderBlockToken(
+  token: Token,
+  width: number,
+  ctx: RenderContext,
+  baseStyle: InlineStyle = {},
+): RenderedRow[] {
   const add = (value: string, tone?: string, bold?: boolean, italic?: boolean): RenderedRow[] =>
-    wrapRows(value, width).map(row => ({...row, tone, bold, italic}));
+    wrapRows(value, width).map((row) => ({...row, tone, bold, italic}));
 
   switch (token.type) {
     case 'code':
@@ -1268,11 +1675,18 @@ function renderBlockToken(token: Token, width: number, ctx: RenderContext, baseS
       const fg = level <= 2 ? ansi.fgAccent : level === 3 ? ansi.fgText : ansi.fgSecondary;
       const tone = level <= 2 ? color.accent : level === 3 ? color.text : color.secondary;
       const headingStyle: InlineStyle = {...baseStyle, bold: true, fg};
-      const rows: RenderedRow[] = add(inline(heading.tokens, headingStyle), tone, true)
-        .map(row => ({...row, heading: level}));
+      const rows: RenderedRow[] = add(inline(heading.tokens, headingStyle), tone, true).map((row) => ({
+        ...row,
+        heading: level,
+      }));
       if (level === 1) {
-        const ruleWidth = Math.min(width, Math.max(...rows.map(row => widthOf(row.text)), 1));
-        rows.push({text: '─'.repeat(ruleWidth), tone: color.borderActive, skipSelection: true, heading: level});
+        const ruleWidth = Math.min(width, Math.max(...rows.map((row) => widthOf(row.text)), 1));
+        rows.push({
+          text: '─'.repeat(ruleWidth),
+          tone: color.borderActive,
+          skipSelection: true,
+          heading: level,
+        });
       }
       return rows;
     }
@@ -1319,7 +1733,8 @@ function renderTokens(
     if (token.type === 'heading' && (token as Tokens.Heading).depth <= 2) {
       const last = output.at(-1);
       const beforeLast = output.at(-2);
-      if (isSpacer(last) && beforeLast && !beforeLast.heading && !isSpacer(beforeLast)) output.push({text: ''});
+      if (isSpacer(last) && beforeLast && !beforeLast.heading && !isSpacer(beforeLast))
+        output.push({text: ''});
     }
     output.push(...renderBlockToken(token, width, ctx, baseStyle));
   }
@@ -1376,7 +1791,11 @@ function canFreezePrefix(tokens: Token[]): number {
 // Immutable history can be reflowed at another width without lexing it again.
 // Weak keys let a closed session release its parse trees.
 const parsedMessages = new WeakMap<object, Token[]>();
-export function renderHistoryMarkdown(message: {text: string; id: string}, width: number, expanded: ReadonlySet<string>) {
+export function renderHistoryMarkdown(
+  message: {text: string; id: string},
+  width: number,
+  expanded: ReadonlySet<string>,
+) {
   let tokens = parsedMessages.get(message);
   if (!tokens) {
     tokens = marked.lexer(cleanText(message.text));
@@ -1385,23 +1804,34 @@ export function renderHistoryMarkdown(message: {text: string; id: string}, width
   return renderTokens(tokens, width, {messageId: message.id, expanded, block: 0});
 }
 
-export function renderMarkdown(source: string, width: number, messageId = '', expanded?: ReadonlySet<string>): RenderedRow[] {
+export function renderMarkdown(
+  source: string,
+  width: number,
+  messageId = '',
+  expanded?: ReadonlySet<string>,
+): RenderedRow[] {
   const clean = cleanText(source);
   const expKey = expandedSignature(messageId, expanded);
   const osc8 = isOsc8Enabled();
   const cached = messageId ? streamCache.get(messageId) : undefined;
 
-  if (cached && cached.width === width && cached.palette === color && cached.osc8 === osc8 && cached.expandedKey === expKey) {
+  if (
+    cached &&
+    cached.width === width &&
+    cached.palette === color &&
+    cached.osc8 === osc8 &&
+    cached.expandedKey === expKey
+  ) {
     if (cached.lastSource === clean) return cached.lastRows;
     if (cached.stablePrefix && clean.startsWith(cached.stablePrefix)) {
       const tailSource = clean.slice(cached.stablePrefix.length);
       const tailTokens = marked.lexer(tailSource);
-      if (!tailTokens.some(t => t.type === 'def')) {
+      if (!tailTokens.some((t) => t.type === 'def')) {
         const ctx: RenderContext = {messageId, expanded, block: cached.stableBlocks};
         const freezeCount = canFreezePrefix(tailTokens);
         if (freezeCount > 0) {
           const frozenTokens = tailTokens.slice(0, freezeCount);
-          const frozenRaw = frozenTokens.map(t => t.raw).join('');
+          const frozenRaw = frozenTokens.map((t) => t.raw).join('');
           if (tailSource.startsWith(frozenRaw)) {
             const frozenRows = renderTokens(frozenTokens, width, ctx, {}, cached.stableRows);
             const frozenBlocks = ctx.block;
@@ -1425,7 +1855,7 @@ export function renderMarkdown(source: string, width: number, messageId = '', ex
 
   const tokens = marked.lexer(clean);
   const ctx: RenderContext = {messageId, expanded, block: 0};
-  const hasDef = tokens.some(t => t.type === 'def');
+  const hasDef = tokens.some((t) => t.type === 'def');
   const freezeCount = messageId && !hasDef ? canFreezePrefix(tokens) : 0;
 
   let stablePrefix = '';
@@ -1435,7 +1865,7 @@ export function renderMarkdown(source: string, width: number, messageId = '', ex
 
   if (freezeCount > 0) {
     const frozenTokens = tokens.slice(0, freezeCount);
-    const frozenRaw = frozenTokens.map(t => t.raw).join('');
+    const frozenRaw = frozenTokens.map((t) => t.raw).join('');
     if (clean.startsWith(frozenRaw)) {
       stablePrefix = frozenRaw;
       stableRows = renderTokens(frozenTokens, width, ctx);
@@ -1454,15 +1884,26 @@ export function renderMarkdown(source: string, width: number, messageId = '', ex
       if (oldest !== undefined) streamCache.delete(oldest);
     }
     streamCache.set(messageId, {
-      width, palette: color, osc8, expandedKey: expKey,
-      stablePrefix, stableRows, stableBlocks,
-      lastSource: clean, lastRows: allRows,
+      width,
+      palette: color,
+      osc8,
+      expandedKey: expKey,
+      stablePrefix,
+      stableRows,
+      stableBlocks,
+      lastSource: clean,
+      lastRows: allRows,
     });
   }
   return allRows;
 }
 
-export function renderDiffLines(text: string, width: number, maxLines?: number, classify = createDiffClassifier()): RenderedRow[] {
+export function renderDiffLines(
+  text: string,
+  width: number,
+  maxLines?: number,
+  classify = createDiffClassifier(),
+): RenderedRow[] {
   const rows: RenderedRow[] = [];
   const allLines = text.split('\n');
   const capped = maxLines !== undefined && maxLines > 0 && allLines.length > maxLines;
@@ -1482,7 +1923,10 @@ export function renderDiffLines(text: string, width: number, maxLines?: number, 
   }
   if (capped) {
     rows.push({
-      text: tr(`… 已省略其余 ${allLines.length - maxLines} 行变更`, `… ${allLines.length - maxLines} more lines omitted`),
+      text: tr(
+        `… 已省略其余 ${allLines.length - maxLines} 行变更`,
+        `… ${allLines.length - maxLines} more lines omitted`,
+      ),
       tone: color.muted,
       surface: color.tool,
       marker: '│',

@@ -34,17 +34,62 @@ export function chatActivity(items: readonly Item[]) {
       }
     }
   }
-  return {pendingSupervisorByRun: pending ?? EMPTY_SUPERVISOR_MAP, latestUnresolvedSupervisor,
-    hasRunningTool, hasActiveTool, lastToolIndex};
+  return {
+    pendingSupervisorByRun: pending ?? EMPTY_SUPERVISOR_MAP,
+    latestUnresolvedSupervisor,
+    hasRunningTool,
+    hasActiveTool,
+    lastToolIndex,
+  };
 }
 
 export type MenuKind =
   | 'draft'
-  | 'taskLog' | 'tasks' | 'keys' | 'history' | 'tools' | 'diff' | 'queue' | 'related' | 'message' | 'retry' | 'models' | 'levels'
-  | 'branches' | 'sessions' | 'dashboard' | 'fork' | 'rewind' | 'tree' | 'outline' | 'peers' | 'peerMessage' | 'handoff' | 'collab'
-  | 'help' | 'archive' | 'actions' | 'rename'
-  | 'language' | 'peerPolicy' | 'peerName' | 'context' | 'settings' | 'inspect' | 'inspectList' | 'inspectDetail' | 'worktree' | 'worktreeAdd' | 'plan'
-  | 'files' | 'commands' | 'code' | 'attachments' | 'changelog' | 'subagent' | 'supervisor';
+  | 'taskLog'
+  | 'tasks'
+  | 'keys'
+  | 'history'
+  | 'tools'
+  | 'diff'
+  | 'queue'
+  | 'related'
+  | 'message'
+  | 'retry'
+  | 'models'
+  | 'levels'
+  | 'branches'
+  | 'sessions'
+  | 'dashboard'
+  | 'fork'
+  | 'rewind'
+  | 'tree'
+  | 'outline'
+  | 'peers'
+  | 'peerMessage'
+  | 'handoff'
+  | 'collab'
+  | 'help'
+  | 'archive'
+  | 'actions'
+  | 'rename'
+  | 'language'
+  | 'peerPolicy'
+  | 'peerName'
+  | 'context'
+  | 'settings'
+  | 'inspect'
+  | 'inspectList'
+  | 'inspectDetail'
+  | 'worktree'
+  | 'worktreeAdd'
+  | 'plan'
+  | 'files'
+  | 'commands'
+  | 'code'
+  | 'attachments'
+  | 'changelog'
+  | 'subagent'
+  | 'supervisor';
 
 export type Menu = {
   id: number;
@@ -55,8 +100,8 @@ export type Menu = {
   inspectTitle?: string;
   collabRunId?: string;
   renameTarget?: import('./sessions.js').Session;
-  patch?: {path: string; lines: string[]; first: number; page: (delta:number)=>void};
-  step?: (delta:number)=>void;
+  patch?: {path: string; lines: string[]; first: number; page: (delta: number) => void};
+  step?: (delta: number) => void;
   folder?: string;
   kind: MenuKind;
   options?: Choice[];
@@ -67,22 +112,60 @@ export type Menu = {
 
 export const MENU_NAMES: Record<MenuKind, string> = {
   draft: tr('输入框', 'Input'),
-  taskLog: tr('后台日志','Job output'), tasks: tr('后台任务','Background jobs'), keys: tr('快捷键','Function keys'), history: tr('输入历史','Prompt history'), tools: tr('工具记录','Tool log'),
+  taskLog: tr('后台日志', 'Job output'),
+  tasks: tr('后台任务', 'Background jobs'),
+  keys: tr('快捷键', 'Function keys'),
+  history: tr('输入历史', 'Prompt history'),
+  tools: tr('工具记录', 'Tool log'),
   changelog: tr('更新日志', 'Release notes'),
-  diff: tr('工作区 Diff', 'Workspace diff'), queue: tr('等待发送', 'Queue'), related: tr('关联会话', 'Related sessions'), message: tr('消息操作', 'Message actions'), retry: tr('重新发送提问', 'Retry prompt'), attachments: tr('管理附件', 'Attachments'),
-  actions: tr('更多操作', 'More actions'), archive: tr('已归档', 'Archived'), rename: tr('重命名会话', 'Rename session'), context: 'Context',
+  diff: tr('工作区 Diff', 'Workspace diff'),
+  queue: tr('等待发送', 'Queue'),
+  related: tr('关联会话', 'Related sessions'),
+  message: tr('消息操作', 'Message actions'),
+  retry: tr('重新发送提问', 'Retry prompt'),
+  attachments: tr('管理附件', 'Attachments'),
+  actions: tr('更多操作', 'More actions'),
+  archive: tr('已归档', 'Archived'),
+  rename: tr('重命名会话', 'Rename session'),
+  context: 'Context',
   language: tr('界面语言', 'Interface language'),
-  peerPolicy: tr('本机窗口协作', 'Local window collaboration'), peerName: tr('本窗口名称', 'Window name'),
-  settings: tr('设置', 'Settings'), inspect: tr('会话详情', 'Session details'), inspectList: tr('列表','List'), inspectDetail: tr('详情','Details'), worktree: 'Git Worktrees', worktreeAdd: tr('新建 Worktree', 'New worktree'), plan: tr('审阅计划', 'Review plan'),
-  files: tr('引用项目路径', 'Reference path'), commands: tr('命令面板', 'Commands'), code: tr('代码', 'Code'), subagent: tr('子代理', 'Agents'), supervisor: tr('子代理决策', 'Agent decision'),
-  models: tr('选择模型', 'Choose model'), levels: tr('推理级别', 'Reasoning'), branches: tr('切换分支', 'Switch branch'), sessions: tr('会话中心', 'Session hub'), dashboard: tr('会话中心', 'Session hub'),
-  fork: tr('分叉会话', 'Fork session'), rewind: tr('Rewind 检查点', 'Rewind'), tree: tr('会话分支树', 'Session tree'), outline: tr('对话大纲', 'Outline'),
-  peers: tr('窗口管理', 'Manage windows'), peerMessage: tr('向窗口发送任务', 'Send task'), handoff: tr('任务交接 Handoff', 'Handoff'), collab: tr('协作中心', 'Collaboration'), help: tr('快捷键与用量', 'Shortcuts and usage'),
+  peerPolicy: tr('本机窗口协作', 'Local window collaboration'),
+  peerName: tr('本窗口名称', 'Window name'),
+  settings: tr('设置', 'Settings'),
+  inspect: tr('会话详情', 'Session details'),
+  inspectList: tr('列表', 'List'),
+  inspectDetail: tr('详情', 'Details'),
+  worktree: 'Git Worktrees',
+  worktreeAdd: tr('新建 Worktree', 'New worktree'),
+  plan: tr('审阅计划', 'Review plan'),
+  files: tr('引用项目路径', 'Reference path'),
+  commands: tr('命令面板', 'Commands'),
+  code: tr('代码', 'Code'),
+  subagent: tr('子代理', 'Agents'),
+  supervisor: tr('子代理决策', 'Agent decision'),
+  models: tr('选择模型', 'Choose model'),
+  levels: tr('推理级别', 'Reasoning'),
+  branches: tr('切换分支', 'Switch branch'),
+  sessions: tr('会话中心', 'Session hub'),
+  dashboard: tr('会话中心', 'Session hub'),
+  fork: tr('分叉会话', 'Fork session'),
+  rewind: tr('Rewind 检查点', 'Rewind'),
+  tree: tr('会话分支树', 'Session tree'),
+  outline: tr('对话大纲', 'Outline'),
+  peers: tr('窗口管理', 'Manage windows'),
+  peerMessage: tr('向窗口发送任务', 'Send task'),
+  handoff: tr('任务交接 Handoff', 'Handoff'),
+  collab: tr('协作中心', 'Collaboration'),
+  help: tr('快捷键与用量', 'Shortcuts and usage'),
 };
 
 export const SEARCH_LABELS: Partial<Record<MenuKind, string>> = {
   inspectList: tr('搜索名称或描述…', 'Search names or descriptions…'),
-  taskLog: tr('搜索日志…','Search output…'), tasks: tr('搜索命令与日志','Search commands or logs'), settings: tr('搜索设置…','Search settings…'), tools: tr('搜索工具或参数…','Search tools or arguments…'), history: tr('搜索本次输入…','Search recent prompts…'),
+  taskLog: tr('搜索日志…', 'Search output…'),
+  tasks: tr('搜索命令与日志', 'Search commands or logs'),
+  settings: tr('搜索设置…', 'Search settings…'),
+  tools: tr('搜索工具或参数…', 'Search tools or arguments…'),
+  history: tr('搜索本次输入…', 'Search recent prompts…'),
   diff: tr('搜索改动文件…', 'Find changes…'),
   archive: tr('搜索已归档会话…', 'Find archived sessions…'),
   files: tr('搜索项目文件，可附加行号（再按 @ 输入字符）…', 'Find files or specify lines (@ for literal @)…'),
@@ -104,30 +187,126 @@ let cachedHelpChoices: Choice[] | undefined;
 export function helpChoices(): Choice[] {
   cachedHelpChoices ??= [
     {group: tr('编辑与发送', 'Compose'), label: tr('发送 / 运行中引导', 'Send / steer'), detail: 'Enter'},
-    {group: tr('编辑与发送', 'Compose'), label: tr('换行 / 运行中排队跟进', 'New line / queue'), detail: 'Shift+Enter / Alt+Enter'},
-    {group: tr('编辑与发送', 'Compose'), label: tr('双击清空草稿 / 空草稿打开 Rewind', 'Clear draft / rewind when empty'), detail: 'Esc Esc'},
-    {group: tr('编辑与发送', 'Compose'), label: tr('删除至行首 / 删除前词 / 行首行尾', 'Delete to start / word / home / end'), detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E'},
-    {group: tr('编辑与发送', 'Compose'), label: tr('外置 $EDITOR 编辑长草稿', 'Edit draft in $EDITOR'), detail: 'Ctrl+X / /edit'},
-    {group: tr('编辑与发送', 'Compose'), label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'), detail: '!cmd / !!cmd'},
-    {group: tr('编辑与发送', 'Compose'), label: attachmentTools.disk ? tr('添加或管理附件', 'Manage attachments') : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'), detail: 'Ctrl+G'},
-    ...(attachmentTools.clipboard ? [{group: tr('编辑与发送', 'Compose'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V'}] : []),
-    {group: tr('导航与查找', 'Navigate'), label: tr('命令面板 / 行内 @ 窗口与文件模糊补全', 'Commands / inline completion'), detail: 'Ctrl+K / @pi · @file'},
-    {group: tr('导航与查找', 'Navigate'), label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'), detail: 'Ctrl+F · /outline · Ctrl+↑↓'},
-    {group: tr('导航与查找', 'Navigate'), label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'), detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y')},
-    {group: tr('导航与查找', 'Navigate'), label: tr('滚动 / 跟随最新', 'Scroll / latest'), detail: 'PgUp · PgDn / Ctrl+End'},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'), detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents')},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('委派任务与窗口管理', 'Delegation and windows'), detail: '@claude · @codex · @pi · /window'},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'), detail: 's / c / o / Enter'},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'), detail: 'Ctrl+O'},
-    {group: tr('子代理与工具', 'Agents and tools'), label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'), detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('多会话总览 / 分支树 / 检查点回退', 'Dashboard / tree / rewind'), detail: '/dashboard · /tree · /rewind'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('本轮变更中查看差异 / 打开文件', 'Inspect change / open file'), detail: 'Enter / O'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('克隆会话 / 重载配置 / 双栏 Diff', 'Clone / reload / diff'), detail: '/clone · /reload · /diff'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('Plan 规划模式 / 主题色板 / 任务清单', 'Plan / theme / tasks'), detail: '/plan · /theme · /todos'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('设置面板 / 会话详情 / Worktree', 'Settings / session details / worktree'), detail: 'F2 · /settings · /inspect · /worktree'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('会话中心 / 新建 / 搜索会话', 'Sessions / new / resume'), detail: 'Ctrl+B / Ctrl+N / Ctrl+R'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('压缩上下文 / Rex 分屏', 'Compact / Rex split'), detail: '/compact / /split'},
-    {group: tr('会话与 Git', 'Sessions and Git'), label: tr('停止生成 / 安全退出', 'Stop / quit'), detail: 'Esc · Ctrl+C / Ctrl+Q'},
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: tr('换行 / 运行中排队跟进', 'New line / queue'),
+      detail: 'Shift+Enter / Alt+Enter',
+    },
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: tr('双击清空草稿 / 空草稿打开 Rewind', 'Clear draft / rewind when empty'),
+      detail: 'Esc Esc',
+    },
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: tr('删除至行首 / 删除前词 / 行首行尾', 'Delete to start / word / home / end'),
+      detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E',
+    },
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: tr('外置 $EDITOR 编辑长草稿', 'Edit draft in $EDITOR'),
+      detail: 'Ctrl+X / /edit',
+    },
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'),
+      detail: '!cmd / !!cmd',
+    },
+    {
+      group: tr('编辑与发送', 'Compose'),
+      label: attachmentTools.disk
+        ? tr('添加或管理附件', 'Manage attachments')
+        : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'),
+      detail: 'Ctrl+G',
+    },
+    ...(attachmentTools.clipboard
+      ? [{group: tr('编辑与发送', 'Compose'), label: tr('粘贴图片', 'Paste image'), detail: 'Ctrl+V'}]
+      : []),
+    {
+      group: tr('导航与查找', 'Navigate'),
+      label: tr('命令面板 / 行内 @ 窗口与文件模糊补全', 'Commands / inline completion'),
+      detail: 'Ctrl+K / @pi · @file',
+    },
+    {
+      group: tr('导航与查找', 'Navigate'),
+      label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'),
+      detail: 'Ctrl+F · /outline · Ctrl+↑↓',
+    },
+    {
+      group: tr('导航与查找', 'Navigate'),
+      label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'),
+      detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y'),
+    },
+    {
+      group: tr('导航与查找', 'Navigate'),
+      label: tr('滚动 / 跟随最新', 'Scroll / latest'),
+      detail: 'PgUp · PgDn / Ctrl+End',
+    },
+    {
+      group: tr('子代理与工具', 'Agents and tools'),
+      label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'),
+      detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents'),
+    },
+    {
+      group: tr('子代理与工具', 'Agents and tools'),
+      label: tr('委派任务与窗口管理', 'Delegation and windows'),
+      detail: '@claude · @codex · @pi · /window',
+    },
+    {
+      group: tr('子代理与工具', 'Agents and tools'),
+      label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'),
+      detail: 's / c / o / Enter',
+    },
+    {
+      group: tr('子代理与工具', 'Agents and tools'),
+      label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'),
+      detail: 'Ctrl+O',
+    },
+    {
+      group: tr('子代理与工具', 'Agents and tools'),
+      label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'),
+      detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('多会话总览 / 分支树 / 检查点回退', 'Dashboard / tree / rewind'),
+      detail: '/dashboard · /tree · /rewind',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('本轮变更中查看差异 / 打开文件', 'Inspect change / open file'),
+      detail: 'Enter / O',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('克隆会话 / 重载配置 / 双栏 Diff', 'Clone / reload / diff'),
+      detail: '/clone · /reload · /diff',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('Plan 规划模式 / 主题色板 / 任务清单', 'Plan / theme / tasks'),
+      detail: '/plan · /theme · /todos',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('设置面板 / 会话详情 / Worktree', 'Settings / session details / worktree'),
+      detail: 'F2 · /settings · /inspect · /worktree',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('会话中心 / 新建 / 搜索会话', 'Sessions / new / resume'),
+      detail: 'Ctrl+B / Ctrl+N / Ctrl+R',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('压缩上下文 / Rex 分屏', 'Compact / Rex split'),
+      detail: '/compact / /split',
+    },
+    {
+      group: tr('会话与 Git', 'Sessions and Git'),
+      label: tr('停止生成 / 安全退出', 'Stop / quit'),
+      detail: 'Esc · Ctrl+C / Ctrl+Q',
+    },
   ];
   return cachedHelpChoices;
 }
@@ -142,7 +321,13 @@ export const MAX_HISTORY = 200;
 export const MAX_CACHED_SESSIONS = 30;
 export const MAX_ATTACHMENT_SESSIONS = 8;
 
-export {BUILTIN_COMMANDS, BUSY_SAFE_COMMANDS, builtinSlashItems, splitCommand, isBuiltinOrBash} from './commands.js';
+export {
+  BUILTIN_COMMANDS,
+  BUSY_SAFE_COMMANDS,
+  builtinSlashItems,
+  splitCommand,
+  isBuiltinOrBash,
+} from './commands.js';
 
 export const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high));
 
@@ -151,9 +336,13 @@ export function normalizeOffset(next: number | undefined, bottom: number): numbe
   return Math.max(0, next);
 }
 
-export function resolveOutlinePreviewOffset(content: readonly ChatRow[], anchor: number | undefined, bottom: number): number | undefined {
+export function resolveOutlinePreviewOffset(
+  content: readonly ChatRow[],
+  anchor: number | undefined,
+  bottom: number,
+): number | undefined {
   if (anchor === undefined) return undefined;
-  const rowIdx = content.findIndex(row => row.anchor === anchor);
+  const rowIdx = content.findIndex((row) => row.anchor === anchor);
   if (rowIdx < 0) return undefined;
   return normalizeOffset(clamp(rowIdx, 0, bottom), bottom);
 }
@@ -164,7 +353,7 @@ export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, b
   while (start < before.length && before[start]?.anchor === undefined) start++;
   const anchor = before[start]?.anchor;
   if (anchor === undefined) return clamp(top, 0, bottom);
-  const next = after.findIndex(row => row.anchor === anchor);
+  const next = after.findIndex((row) => row.anchor === anchor);
   if (next < 0) return clamp(top, 0, bottom);
   if (start > top) return clamp(next - (start - top), 0, bottom);
   while (start > 0 && before[start - 1]?.anchor === anchor) start--;
@@ -174,7 +363,7 @@ export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, b
     return end - i;
   };
   const size = length(after, next);
-  const relative = Math.round((top - start) * size / length(before, start));
+  const relative = Math.round(((top - start) * size) / length(before, start));
   return clamp(next + Math.min(size - 1, relative), 0, bottom);
 }
 
@@ -212,11 +401,12 @@ export function mergeAttachments(
   mode: 'replace' | 'prepend' | 'append',
   limitBytes: number,
 ): {files: Attachment[]; overflow: boolean} {
-  const ordered = mode === 'replace'
-    ? [...incoming]
-    : mode === 'prepend'
-      ? [...incoming, ...existing]
-      : [...existing, ...incoming];
+  const ordered =
+    mode === 'replace'
+      ? [...incoming]
+      : mode === 'prepend'
+        ? [...incoming, ...existing]
+        : [...existing, ...incoming];
   const files: Attachment[] = [];
   let total = 0;
   let overflow = false;
@@ -233,7 +423,7 @@ export function mergeAttachments(
 
 export function extensionChoices(chat: Chat, dialog: Dialog): Choice[] {
   if (dialog.method === 'select') {
-    return dialog.options.map(value => ({label: oneLine(value), action: () => chat.reply({value})}));
+    return dialog.options.map((value) => ({label: oneLine(value), action: () => chat.reply({value})}));
   }
   if (dialog.method === 'confirm') {
     return [
@@ -264,7 +454,10 @@ export type FlatTreeRow = {
   canFork: boolean;
 };
 
-export function flattenSessionTree(roots: readonly TreeNodeLike[], leafId: string | null | undefined): FlatTreeRow[] {
+export function flattenSessionTree(
+  roots: readonly TreeNodeLike[],
+  leafId: string | null | undefined,
+): FlatTreeRow[] {
   const activeIds = new Set<string>();
   const markActive = (node: TreeNodeLike): boolean => {
     let hit = Boolean(leafId && node.entry.id === leafId);
@@ -293,40 +486,50 @@ export function flattenSessionTree(roots: readonly TreeNodeLike[], leafId: strin
     const isLeaf = Boolean(leafId && node.entry.id === leafId);
     if (!isUser) {
       if (isLeaf && childDisplays.length === 0 && node.label?.trim()) {
-        return [{
-          entryId: node.entry.id,
-          text: oneLine(node.label),
-          timestamp: node.entry.timestamp,
-          active: true,
-          isLeaf: true,
-          canFork: false,
-          children: [],
-        }];
+        return [
+          {
+            entryId: node.entry.id,
+            text: oneLine(node.label),
+            timestamp: node.entry.timestamp,
+            active: true,
+            isLeaf: true,
+            canFork: false,
+            children: [],
+          },
+        ];
       }
       return childDisplays;
     }
     const raw = userText(node.entry.message?.content as Parameters<typeof userText>[0]);
     const text = oneLine(node.label || raw) || tr('(空消息)', '(empty)');
-    return [{
-      entryId: node.entry.id,
-      text,
-      timestamp: node.entry.timestamp,
-      active: activeIds.has(node.entry.id),
-      isLeaf: isLeaf || (activeIds.has(node.entry.id) && childDisplays.every(c => !c.active)),
-      canFork: true,
-      children: childDisplays,
-    }];
+    return [
+      {
+        entryId: node.entry.id,
+        text,
+        timestamp: node.entry.timestamp,
+        active: activeIds.has(node.entry.id),
+        isLeaf: isLeaf || (activeIds.has(node.entry.id) && childDisplays.every((c) => !c.active)),
+        canFork: true,
+        children: childDisplays,
+      },
+    ];
   };
 
   const displayRoots = roots.flatMap(collectDisplay);
   const rows: FlatTreeRow[] = [];
 
   const render = (node: DisplayNode, prefix: string, isLast: boolean, isRoot: boolean) => {
-    const branch = isRoot ? '' : (isLast ? '└─ ' : '├─ ');
+    const branch = isRoot ? '' : isLast ? '└─ ' : '├─ ';
     const dot = node.active ? '● ' : '○ ';
     const parsedTime = node.timestamp ? new Date(node.timestamp) : undefined;
-    const time = parsedTime && Number.isFinite(parsedTime.getTime()) ? parsedTime.toTimeString().slice(0, 5) : '';
-    const detail = [time, node.isLeaf ? tr('当前', 'Current') : node.active ? tr('主路径', 'Main') : tr('分支', 'Branch')].filter(Boolean).join(' · ');
+    const time =
+      parsedTime && Number.isFinite(parsedTime.getTime()) ? parsedTime.toTimeString().slice(0, 5) : '';
+    const detail = [
+      time,
+      node.isLeaf ? tr('当前', 'Current') : node.active ? tr('主路径', 'Main') : tr('分支', 'Branch'),
+    ]
+      .filter(Boolean)
+      .join(' · ');
     rows.push({
       entryId: node.entryId,
       label: prefix + branch + dot + node.text,
@@ -353,10 +556,30 @@ export type MentionCandidate = {
   item: SlashItem;
 };
 
-const BUILTIN_WORKER_MENTIONS: ReadonlyArray<{id: string; name: string; description: string; keywords: readonly string[]}> = [
-  {id: 'worker:pi', name: 'pi', description: tr('Pi · 独立只读分析', 'Pi · independent read-only analysis'), keywords: ['pi']},
-  {id: 'worker:claude', name: 'claude', description: tr('Claude Code CLI · 主模型编排委派', 'Delegate to Claude Code'), keywords: ['claude', 'anthropic', 'cli']},
-  {id: 'worker:codex', name: 'codex', description: tr('OpenAI Codex CLI · 主模型编排委派', 'Delegate to Codex'), keywords: ['codex', 'openai', 'cli']},
+const BUILTIN_WORKER_MENTIONS: ReadonlyArray<{
+  id: string;
+  name: string;
+  description: string;
+  keywords: readonly string[];
+}> = [
+  {
+    id: 'worker:pi',
+    name: 'pi',
+    description: tr('Pi · 独立只读分析', 'Pi · independent read-only analysis'),
+    keywords: ['pi'],
+  },
+  {
+    id: 'worker:claude',
+    name: 'claude',
+    description: tr('Claude Code CLI · 主模型编排委派', 'Delegate to Claude Code'),
+    keywords: ['claude', 'anthropic', 'cli'],
+  },
+  {
+    id: 'worker:codex',
+    name: 'codex',
+    description: tr('OpenAI Codex CLI · 主模型编排委派', 'Delegate to Codex'),
+    keywords: ['codex', 'openai', 'cli'],
+  },
 ];
 
 // Detect commands like `/peer-to-peer @...` where `@` should only complete online Pi Chat peers.
@@ -382,7 +605,7 @@ export function filterPeersForMention(peers: readonly PeerInfo[], query: string)
     if (rank >= 0) scored.push({peer, rank});
   }
   scored.sort((a, b) => a.rank - b.rank || b.peer.updatedAt - a.peer.updatedAt);
-  return scored.map(entry => entry.peer);
+  return scored.map((entry) => entry.peer);
 }
 
 export function buildMentionCandidates(
@@ -398,22 +621,20 @@ export function buildMentionCandidates(
     nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
   }
 
-  const peerCandidates: MentionCandidate[] = matchedPeers.map(peer => {
+  const peerCandidates: MentionCandidate[] = matchedPeers.map((peer) => {
     const duplicate = (nameCounts.get(peer.name.toLowerCase()) ?? 0) > 1;
     const hasSpace = /\s/.test(peer.name);
-    const reserved = BUILTIN_WORKER_MENTIONS.some(w => w.name === peer.name.toLowerCase());
+    const reserved = BUILTIN_WORKER_MENTIONS.some((w) => w.name === peer.name.toLowerCase());
     const insertToken = duplicate || hasSpace || reserved ? peer.id : peer.name;
-    const badge = peer.phase === 'working'
-      ? tr('窗口·运行中', 'Window · busy')
-      : peer.phase === 'stopping'
-        ? tr('窗口·停止中', 'Window · stopping')
-        : tr('窗口·空闲', 'Window · idle');
-    const meta = [
-      duplicate ? peer.id : '',
-      peer.branch,
-      peer.model,
-      basename(peer.cwd),
-    ].filter(Boolean).join(' · ');
+    const badge =
+      peer.phase === 'working'
+        ? tr('窗口·运行中', 'Window · busy')
+        : peer.phase === 'stopping'
+          ? tr('窗口·停止中', 'Window · stopping')
+          : tr('窗口·空闲', 'Window · idle');
+    const meta = [duplicate ? peer.id : '', peer.branch, peer.model, basename(peer.cwd)]
+      .filter(Boolean)
+      .join(' · ');
     return {
       kind: 'peer',
       value: insertToken,
@@ -429,20 +650,20 @@ export function buildMentionCandidates(
   if (peerOnly) return peerCandidates;
 
   const cleanQuery = query.trim().toLowerCase();
-  const workerCandidates: MentionCandidate[] = BUILTIN_WORKER_MENTIONS
-    .filter(w => !cleanQuery || w.name.includes(cleanQuery) || w.keywords.some(k => k.includes(cleanQuery)))
-    .map(w => ({
-      kind: 'worker',
-      value: w.name,
-      item: {
-        id: w.id,
-        command: '@' + w.name,
-        description: w.description,
-        badge: w.name === 'pi' ? 'Pi' : 'CLI',
-      },
-    }));
+  const workerCandidates: MentionCandidate[] = BUILTIN_WORKER_MENTIONS.filter(
+    (w) => !cleanQuery || w.name.includes(cleanQuery) || w.keywords.some((k) => k.includes(cleanQuery)),
+  ).map((w) => ({
+    kind: 'worker',
+    value: w.name,
+    item: {
+      id: w.id,
+      command: '@' + w.name,
+      description: w.description,
+      badge: w.name === 'pi' ? 'Pi' : 'CLI',
+    },
+  }));
 
-  const fileCandidates: MentionCandidate[] = filePaths.map(rawPath => {
+  const fileCandidates: MentionCandidate[] = filePaths.map((rawPath) => {
     const suffix = rawPath.match(/:\d+(?:-\d+)?$/)?.[0] ?? '';
     const cleanPath = suffix ? rawPath.slice(0, rawPath.length - suffix.length) : rawPath;
     const dir = dirname(cleanPath);
@@ -458,7 +679,7 @@ export function buildMentionCandidates(
     };
   });
 
-  const exact = workerCandidates.find(w => w.value === cleanQuery);
+  const exact = workerCandidates.find((w) => w.value === cleanQuery);
   return exact
     ? [exact, ...peerCandidates, ...fileCandidates]
     : [...peerCandidates, ...workerCandidates, ...fileCandidates];

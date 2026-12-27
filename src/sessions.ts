@@ -11,7 +11,19 @@ import {agentDir} from './settings.js';
 import {contentText, oneLine, promptTitle, userText} from './text.js';
 
 export type PiMessage = Data<'get_messages'>['messages'][number];
-export type Session = {id: string; path: string; title: string; customName?: string; modified: number; messages?: number; archived?: boolean; pinned?: boolean; parent?: string; firstPrompt?: string; preview?: string};
+export type Session = {
+  id: string;
+  path: string;
+  title: string;
+  customName?: string;
+  modified: number;
+  messages?: number;
+  archived?: boolean;
+  pinned?: boolean;
+  parent?: string;
+  firstPrompt?: string;
+  preview?: string;
+};
 export type ForkOrigin = {parent: string; at?: number};
 
 export async function readSessionOrigin(file?: string): Promise<ForkOrigin | undefined> {
@@ -98,7 +110,13 @@ export function claimScratch(cwd: string) {
         if ((err as NodeJS.ErrnoException).code === 'ESRCH') rmSync(lock);
       }
       writeFileSync(lock, String(process.pid), {flag: 'wx', mode: 0o600});
-      process.once('exit', () => { try { rmSync(lock); } catch { /* already released */ } });
+      process.once('exit', () => {
+        try {
+          rmSync(lock);
+        } catch {
+          /* already released */
+        }
+      });
       return key;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') break;
@@ -113,11 +131,15 @@ function localFile(key: string) {
 export async function readLocalAsync(key: string, signal: AbortSignal) {
   const path = localFile(key);
   await localWriteQueues.get(path);
-  return readFile(path,{encoding:'utf8',signal}).catch(()=>'');
+  return readFile(path, {encoding: 'utf8', signal}).catch(() => '');
 }
 
 export function readLocal(key: string): string {
-  try { return readFileSync(localFile(key), 'utf8'); } catch { return ''; }
+  try {
+    return readFileSync(localFile(key), 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 export function writeLocal(key: string, value: string): boolean {
@@ -133,7 +155,11 @@ export function writeLocal(key: string, value: string): boolean {
     }
     return true;
   } catch {
-    try { rmSync(tmp, {force: true}); } catch { /* ignore */ }
+    try {
+      rmSync(tmp, {force: true});
+    } catch {
+      /* ignore */
+    }
     return false;
   }
 }
@@ -144,7 +170,7 @@ export function writeLocalAsync(key: string, value: string): Promise<boolean> {
   const prev = localWriteQueues.get(file) ?? Promise.resolve();
   const run = async (): Promise<boolean> => {
     if (localWriteEpochs.get(file) !== epoch) return true;
-    const tmp = file + '.' + process.pid + '.' + (++asyncTempSeq);
+    const tmp = file + '.' + process.pid + '.' + ++asyncTempSeq;
     try {
       if (!value) {
         if (localWriteEpochs.get(file) !== epoch) return true;
@@ -184,11 +210,17 @@ export async function archiveSession(id: string, archived: boolean): Promise<voi
 export function sessionGroup(modified: number, now = new Date()): string {
   const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   const age = (day(now) - day(new Date(modified))) / 86400000;
-  return age <= 0 ? tr('今天', 'Today') : age === 1 ? tr('昨天', 'Yesterday') : age < 7 ? tr('最近 7 天', 'Last 7 days') : tr('更早', 'Earlier');
+  return age <= 0
+    ? tr('今天', 'Today')
+    : age === 1
+      ? tr('昨天', 'Yesterday')
+      : age < 7
+        ? tr('最近 7 天', 'Last 7 days')
+        : tr('更早', 'Earlier');
 }
 
 export function activeEntries(history: Data<'get_entries'>) {
-  const byId = new Map(history.entries.map(entry => [entry.id, entry]));
+  const byId = new Map(history.entries.map((entry) => [entry.id, entry]));
   const entries: typeof history.entries = [];
   let id = history.leafId;
   while (id) {
@@ -207,8 +239,11 @@ export function activeMessages(history: Data<'get_entries'>): PiMessage[] {
     if (entry.type === 'message') messages.push(entry.message);
     if (entry.type === 'custom_message') {
       messages.push({
-        role: 'custom', customType: entry.customType, content: entry.content,
-        display: entry.display, timestamp: Date.parse(entry.timestamp),
+        role: 'custom',
+        customType: entry.customType,
+        content: entry.content,
+        display: entry.display,
+        timestamp: Date.parse(entry.timestamp),
       });
     }
   }
@@ -332,7 +367,7 @@ function sliceChars(value: string, maxUnits: number): string {
 }
 
 function activeRawEntries(entries: MetaEntry[]): MetaEntry[] {
-  if (!entries.length || !entries.every(entry => typeof entry.id === 'string')) return entries;
+  if (!entries.length || !entries.every((entry) => typeof entry.id === 'string')) return entries;
   if (entries.every((entry, i) => i === 0 || entry.parentId === entries[i - 1]!.id)) return entries;
   const byId = new Map<string, MetaEntry>();
   for (const entry of entries) byId.set(entry.id as string, entry);
@@ -362,25 +397,31 @@ const historyBudget = 32 * 1024 * 1024;
 
 // Keep the most recent sessions resident throughout a scan. Cycling the LRU
 // on every miss evicts precisely the files the next keystroke will need.
-async function searchFile(path: string, signal: AbortSignal, needle: string, priority: Map<string,number>, eviction: string[]) {
+async function searchFile(
+  path: string,
+  signal: AbortSignal,
+  needle: string,
+  priority: Map<string, number>,
+  eviction: string[],
+) {
   const info = await stat(path);
   if (signal.aborted) return;
   const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/');
   const cache = process.env.PI_CHAT_HISTORY_INDEX !== '0';
   const previous = indexes.get(path);
   const tail = needle.at(-1)!;
-  const match = ({id,text}: IndexedMessage) => {
+  const match = ({id, text}: IndexedMessage) => {
     const lower = text.toLowerCase();
     // Avoid a full substring scan for repetitive logs with a missing suffix.
     if (needle.length > 1 && !lower.includes(tail)) return;
     const pos = lower.indexOf(needle);
-    if (pos >= 0) return {id, snippet:oneLine(text.slice(Math.max(0,pos-30),pos+needle.length+65))};
+    if (pos >= 0) return {id, snippet: oneLine(text.slice(Math.max(0, pos - 30), pos + needle.length + 65))};
   };
   if (cache && previous?.stamp === stamp) {
     let deadline = performance.now() + 4;
-    for (let i=0; i<previous.rows.length; i++) {
-      if (i%128 === 0 && performance.now() >= deadline) {
-        await new Promise<void>(resolve=>setImmediate(resolve));
+    for (let i = 0; i < previous.rows.length; i++) {
+      if (i % 128 === 0 && performance.now() >= deadline) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
         if (signal.aborted) return;
         deadline = performance.now() + 4;
       }
@@ -402,29 +443,41 @@ async function searchFile(path: string, signal: AbortSignal, needle: string, pri
   let size = 128;
   let keep = cache && capacity() >= size;
   let hit: ReturnType<typeof match>;
-  const input = createReadStream(path,{signal});
+  const input = createReadStream(path, {signal});
   try {
-    for await (const line of createInterface({input, crlfDelay:Infinity})) {
+    for await (const line of createInterface({input, crlfDelay: Infinity})) {
       if (signal.aborted) return;
       if (!line.includes('"message"')) continue;
       try {
         const entry = JSON.parse(line);
         if (entry?.type !== 'message') continue;
         const msg = entry.message;
-        const text = msg?.role === 'user' ? userText(msg.content) : msg?.role === 'assistant' ? contentText(msg.content) : '';
+        const text =
+          msg?.role === 'user'
+            ? userText(msg.content)
+            : msg?.role === 'assistant'
+              ? contentText(msg.content)
+              : '';
         if (!text) continue;
-        const row = {id:entry.id,text};
+        const row = {id: entry.id, text};
         hit ??= match(row);
         if (keep) {
           // V8 uses one-byte storage for Latin-1 strings. Account for row metadata too.
           size += text.length * (/[^\x00-\xff]/.test(text) ? 2 : 1) + 128;
           if (size <= capacity()) rows.push(row);
-          else { keep = false; rows.length = 0; }
+          else {
+            keep = false;
+            rows.length = 0;
+          }
         }
         if (!keep && hit) return hit;
-      } catch { /* partial or malformed JSONL */ }
+      } catch {
+        /* partial or malformed JSONL */
+      }
     }
-  } finally { input.destroy(); }
+  } finally {
+    input.destroy();
+  }
   if (keep && !signal.aborted && !indexes.has(path)) {
     while (indexSize + size > historyBudget && eviction.length) {
       const key = eviction.at(-1)!;
@@ -434,26 +487,32 @@ async function searchFile(path: string, signal: AbortSignal, needle: string, pri
       indexes.delete(key);
     }
     if (indexSize + size <= historyBudget) {
-      indexes.set(path,{stamp,rows,size});
+      indexes.set(path, {stamp, rows, size});
       indexSize += size;
     }
   }
   return hit;
 }
 
-export async function searchHistory(sessions: Session[], query: string, signal: AbortSignal,
-  snippets?: Map<string,{id?:string; snippet:string}>): Promise<Set<string>> {
+export async function searchHistory(
+  sessions: Session[],
+  query: string,
+  signal: AbortSignal,
+  snippets?: Map<string, {id?: string; snippet: string}>,
+): Promise<Set<string>> {
   const hits = new Set<string>();
   const needle = query.trim().toLowerCase();
   if (!needle || signal.aborted) return hits;
-  const priority = new Map(sessions.map((s,i)=>[s.path,i]));
-  const eviction = [...indexes.keys()].sort((a,b)=>(priority.get(a) ?? Infinity)-(priority.get(b) ?? Infinity));
-  await mapLimit(sessions, 2, async session => {
+  const priority = new Map(sessions.map((s, i) => [s.path, i]));
+  const eviction = [...indexes.keys()].sort(
+    (a, b) => (priority.get(a) ?? Infinity) - (priority.get(b) ?? Infinity),
+  );
+  await mapLimit(sessions, 2, async (session) => {
     if (signal.aborted || !session.path) return;
-    const hit = await searchFile(session.path,signal,needle,priority,eviction).catch(()=>undefined);
+    const hit = await searchFile(session.path, signal, needle, priority, eviction).catch(() => undefined);
     if (!hit || signal.aborted) return;
     hits.add(session.id);
-    snippets?.set(session.id,hit);
+    snippets?.set(session.id, hit);
   });
   return hits;
 }
@@ -568,7 +627,7 @@ async function loadMetadata(
       preview,
       messages,
       title: customName || firstTitle || tr('新会话', 'New session'),
-      incomplete: base.incomplete || incomplete || entries.some(e => typeof e.id !== 'string' || !e.id),
+      incomplete: base.incomplete || incomplete || entries.some((e) => typeof e.id !== 'string' || !e.id),
       leaf: entries.at(-1)?.id ?? base.leaf,
       tail: stamp.size >= CHUNK ? tail : undefined,
     };
@@ -599,10 +658,9 @@ async function scanSessions(cwd: string, file: string | undefined, forNaming: bo
   const slug = project.replace(/^[/\\]+/, '').replace(/[/\\:]/g, '-');
   const agent = agentDir();
   // A name lookup covers all sessions regardless of pin or archive markers.
-  const [pinsList, archivedList] = forNaming ? [[], []] : await Promise.all([
-    readdir(pinDir()).catch(() => []),
-    readdir(archiveDir()).catch(() => []),
-  ]);
+  const [pinsList, archivedList] = forNaming
+    ? [[], []]
+    : await Promise.all([readdir(pinDir()).catch(() => []), readdir(archiveDir()).catch(() => [])]);
   const pins = new Set(pinsList);
   const archived = new Set(archivedList);
   const directory = file ? dirname(resolve(cwd, file)) : join(agent, 'sessions', '--' + slug + '--');
@@ -610,9 +668,11 @@ async function scanSessions(cwd: string, file: string | undefined, forNaming: bo
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  const candidates = files.filter(item => (item.isFile() || item.isSymbolicLink()) && item.name.endsWith('.jsonl'));
+  const candidates = files.filter(
+    (item) => (item.isFile() || item.isSymbolicLink()) && item.name.endsWith('.jsonl'),
+  );
   const cache = directoryCache(directory);
-  const present = new Set(candidates.map(item=>item.name));
+  const present = new Set(candidates.map((item) => item.name));
   for (const key of cache.keys()) if (!present.has(key)) cache.delete(key);
   const parsed = await mapLimit(candidates, 8, async (item): Promise<Session | undefined> => {
     // Avoid parsing a potentially large, just-cloned transcript before naming it.
@@ -621,14 +681,21 @@ async function scanSessions(cwd: string, file: string | undefined, forNaming: bo
     const info = await stat(path).catch(() => undefined);
     if (!info || !info.isFile()) return undefined;
     let meta = cache.get(item.name);
-    const {mtimeMs,ctimeMs,size,ino} = info;
-    if (!meta || meta.mtimeMs !== mtimeMs || meta.ctimeMs !== ctimeMs || meta.size !== size || meta.ino !== ino) {
+    const {mtimeMs, ctimeMs, size, ino} = info;
+    if (
+      !meta ||
+      meta.mtimeMs !== mtimeMs ||
+      meta.ctimeMs !== ctimeMs ||
+      meta.size !== size ||
+      meta.ino !== ino
+    ) {
       const previous = meta;
       const key = JSON.stringify([path, mtimeMs, ctimeMs, size, ino]);
       let pending = pendingMetadata.get(key);
       if (!pending) {
-        pending = loadMetadata(path, project, {mtimeMs, ctimeMs, size, ino}, previous)
-          .finally(() => pendingMetadata.delete(key));
+        pending = loadMetadata(path, project, {mtimeMs, ctimeMs, size, ino}, previous).finally(() =>
+          pendingMetadata.delete(key),
+        );
         pendingMetadata.set(key, pending);
       }
       meta = await pending.catch(() => undefined);
@@ -663,7 +730,10 @@ const branchPattern = /^(fork|copy)(?:\(([1-9]\d*)\))?-(.+)$/;
 // Pi can keep an empty branch in memory until its first message. Reserve the
 // number atomically across windows, even when there is no JSONL file yet.
 export async function reserveBranchName(
-  cwd: string, kind: BranchKind, source: {id: string; title: string}, child: {id: string; file?: string},
+  cwd: string,
+  kind: BranchKind,
+  source: {id: string; title: string},
+  child: {id: string; file?: string},
 ) {
   const project = await canonical(cwd);
   const series = (prefix: string, title: string) =>
@@ -709,16 +779,36 @@ export async function renameStoredSession(session: Session, value: string) {
   const path = resolve(session.path);
   const meta = directories.get(dirname(path))?.get(basename(path));
   const changed = () => new Error(tr('会话已变化，请刷新后重试', 'Session changed. Refresh and retry.'));
-  if (!name || !meta?.valid || meta.incomplete || meta.id !== session.id || !meta.size || meta.mtimeMs !== session.modified) throw changed();
+  if (
+    !name ||
+    !meta?.valid ||
+    meta.incomplete ||
+    meta.id !== session.id ||
+    !meta.size ||
+    meta.mtimeMs !== session.modified
+  )
+    throw changed();
   const handle = await open(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
   try {
     const last = Buffer.alloc(1);
     await handle.read(last, 0, 1, meta.size - 1);
     const info = await handle.stat();
-    if (!info.isFile() || last[0] !== 10 || info.ino !== meta.ino || info.size !== meta.size ||
-        info.ctimeMs !== meta.ctimeMs || info.mtimeMs !== meta.mtimeMs) throw changed();
-    const entry = {type: 'session_info', id: randomUUID(), parentId: meta.leaf ?? null,
-      timestamp: new Date().toISOString(), name};
+    if (
+      !info.isFile() ||
+      last[0] !== 10 ||
+      info.ino !== meta.ino ||
+      info.size !== meta.size ||
+      info.ctimeMs !== meta.ctimeMs ||
+      info.mtimeMs !== meta.mtimeMs
+    )
+      throw changed();
+    const entry = {
+      type: 'session_info',
+      id: randomUUID(),
+      parentId: meta.leaf ?? null,
+      timestamp: new Date().toISOString(),
+      name,
+    };
     await handle.appendFile(JSON.stringify(entry) + '\n');
   } finally {
     await handle.close();

@@ -6,16 +6,16 @@ import {type RefObject} from 'react';
 import {type ActionContext} from './action-context.js';
 
 type PlanActions = {
-  pendingPlanReviewRef:RefObject<boolean>;
-  setPlanMode:(enabled:boolean)=>void;
-  copyText:(text:string, success:()=>void)=>void;
+  pendingPlanReviewRef: RefObject<boolean>;
+  setPlanMode: (enabled: boolean) => void;
+  copyText: (text: string, success: () => void) => void;
 };
 
-export function createPlanReview(context:ActionContext, actions:PlanActions) {
-  const {chat,sessionEditor,dialog,showFeedback,guardReady,setFocus} = context;
+export function createPlanReview(context: ActionContext, actions: PlanActions) {
+  const {chat, sessionEditor, dialog, showFeedback, guardReady, setFocus} = context;
   const {setValue} = sessionEditor;
-  const {setCodeOffset,setSelection,setMenu,serial,showOptions} = dialog;
-  const {pendingPlanReviewRef,setPlanMode,copyText} = actions;
+  const {setCodeOffset, setSelection, setMenu, serial, showOptions} = dialog;
+  const {pendingPlanReviewRef, setPlanMode, copyText} = actions;
   const sessionId = context.state.state?.sessionId;
   function inReviewSession() {
     if (sessionId && chat.snapshot().state?.sessionId === sessionId) return true;
@@ -31,7 +31,10 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
     }
     const preview = [
       tr('实施计划预览', 'Plan preview'),
-      tr('a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出', 'a Approve · s Edit · v View · c Copy · Esc Exit'),
+      tr(
+        'a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出',
+        'a Approve · s Edit · v View · c Copy · Esc Exit',
+      ),
       '',
       ...clean.split('\n').slice(0, 120),
     ];
@@ -45,7 +48,12 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
           if (!guardReady(tr('执行计划', 'Execute plan'))) return;
           setPlanMode(false);
           pendingPlanReviewRef.current = false;
-          void chat.prompt(tr('方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。', 'Approved. Implement the plan and run the relevant tests.'));
+          void chat.prompt(
+            tr(
+              '方案已批准，请按上述计划开始实施，并在完成后运行相关测试验证。',
+              'Approved. Implement the plan and run the relevant tests.',
+            ),
+          );
         },
       },
       {
@@ -70,13 +78,18 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
           setMenu({
             id: ++serial.current,
             kind: 'code',
-            description: tr('完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅', 'Plan · ↑↓ Scroll · ←→ Pan · Esc Back'),
+            description: tr(
+              '完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅',
+              'Plan · ↑↓ Scroll · ←→ Pan · Esc Back',
+            ),
             back: () => openPlanReview(clean),
-            options: clean.split('\n').map<Choice>(line => ({
+            options: clean.split('\n').map<Choice>((line) => ({
               label: cleanText(line),
-              tone: /^#{1,6}\s/.test(line) ? 'accent'
-                : /^\s*[-*]\s+\[[ xX]\]/.test(line) ? 'inlineCode'
-                : 'text',
+              tone: /^#{1,6}\s/.test(line)
+                ? 'accent'
+                : /^\s*[-*]\s+\[[ xX]\]/.test(line)
+                  ? 'inlineCode'
+                  : 'text',
             })),
           });
         },
@@ -100,10 +113,20 @@ export function createPlanReview(context:ActionContext, actions:PlanActions) {
         },
       },
     ];
-    const scoped = options.map(option => ({...option, action: () => {
-      if (inReviewSession()) option.action?.();
-    }}));
-    showOptions('plan', scoped, tr('审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议', 'a Approve · v View · s Suggest changes'));
+    const scoped = options.map((option) => ({
+      ...option,
+      action: () => {
+        if (inReviewSession()) option.action?.();
+      },
+    }));
+    showOptions(
+      'plan',
+      scoped,
+      tr(
+        '审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议',
+        'a Approve · v View · s Suggest changes',
+      ),
+    );
   }
 
   return openPlanReview;

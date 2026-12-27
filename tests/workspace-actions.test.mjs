@@ -8,22 +8,34 @@ function reviewFixture() {
   let live = state;
   const changes = [];
   let options;
-  const review = createPlanReview({
-    state,
-    chat: {snapshot: () => live, prompt: () => changes.push('send')},
-    sessionEditor: {setValue: () => changes.push('draft')},
-    dialog: {showOptions: (_, rows) => { options = rows; }},
-    guardReady: () => live.phase === 'ready',
-    setFocus: () => {},
-    showFeedback: () => {},
-  }, {
-    setPlanMode: on => changes.push(on ? 'plan' : 'execute'),
-    pendingPlanReviewRef: {current: true},
-    copyText: () => changes.push('copy'),
-  });
+  const review = createPlanReview(
+    {
+      state,
+      chat: {snapshot: () => live, prompt: () => changes.push('send')},
+      sessionEditor: {setValue: () => changes.push('draft')},
+      dialog: {
+        showOptions: (_, rows) => {
+          options = rows;
+        },
+      },
+      guardReady: () => live.phase === 'ready',
+      setFocus: () => {},
+      showFeedback: () => {},
+    },
+    {
+      setPlanMode: (on) => changes.push(on ? 'plan' : 'execute'),
+      pendingPlanReviewRef: {current: true},
+      copyText: () => changes.push('copy'),
+    },
+  );
   review('Review current changes');
-  return {changes, choose: key => options.find(row => row.detail === key).action(),
-    update: patch => { live = {...live, ...patch}; }};
+  return {
+    changes,
+    choose: (key) => options.find((row) => row.detail === key).action(),
+    update: (patch) => {
+      live = {...live, ...patch};
+    },
+  };
 }
 
 test('plan approval cannot switch out of read-only mode when no longer ready', () => {
@@ -49,14 +61,21 @@ test('approving a current plan leaves planning before sending the prompt', () =>
 test('window discovery cannot overwrite a newer menu, including when requests finish backwards', async () => {
   const requests = [];
   const menus = [];
-  const open = createMenuActions({
-    chat: {}, sessionEditor: {}, queue: {}, viewport: {}, completions: {},
-    dialog: {serial: {current: 0}, setMenu: menu => menus.push(menu), setQuery() {}, setSelection() {}},
-    peerName: () => 'self',
-  }, {
-    readPeers: () => new Promise(resolve => requests.push(resolve)),
-    peerActions: peers => peers,
-  });
+  const open = createMenuActions(
+    {
+      chat: {},
+      sessionEditor: {},
+      queue: {},
+      viewport: {},
+      completions: {},
+      dialog: {serial: {current: 0}, setMenu: (menu) => menus.push(menu), setQuery() {}, setSelection() {}},
+      peerName: () => 'self',
+    },
+    {
+      readPeers: () => new Promise((resolve) => requests.push(resolve)),
+      peerActions: (peers) => peers,
+    },
+  );
   open('peers');
   open('peers');
   requests[1]([{label: 'latest'}]);

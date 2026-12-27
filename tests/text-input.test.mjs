@@ -9,7 +9,14 @@ import test from 'node:test';
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
 import {createEditorLayout, draft, edit, editorView, insert, pasteDraft} from '../dist/editor.js';
 import {highlightCodeLine, renderDiffLines, renderHistoryMarkdown, renderMarkdown} from '../dist/markdown.js';
-import {hasTarget, matchPaths, openProjectFile, projectEntries, projectFiles, targetAt} from '../dist/references.js';
+import {
+  hasTarget,
+  matchPaths,
+  openProjectFile,
+  projectEntries,
+  projectFiles,
+  targetAt,
+} from '../dist/references.js';
 import {MAX_OSC52_BYTES, osc52Sequence, TerminalInput} from '../dist/terminal.js';
 import * as textMod from '../dist/text.js';
 
@@ -31,7 +38,7 @@ test('plain and styled text use identical breaks for mixed-width paths and punct
   const plain = '中文（路径） src/editor.ts …… café—测试。';
   const styled = plain.replace('路径） src/editor.ts', '\x1b[31m路径） src/editor.ts\x1b[0m');
   for (let width = 3; width < 40; width++) {
-    const rows = textMod.wrapRows(styled, width).map(row => ({...row, text: textMod.cleanText(row.text)}));
+    const rows = textMod.wrapRows(styled, width).map((row) => ({...row, text: textMod.cleanText(row.text)}));
     assert.deepEqual(rows, textMod.wrapRows(plain, width));
   }
 });
@@ -60,11 +67,19 @@ test('incremental typing, deletion, folds and resizing match fresh grapheme layo
 });
 
 test('cached history and streaming markdown agree on wide tables and wrapped code', () => {
-  const message = {id: 'history', text: '| 名称 | 说明 |\n|---|---|\n| 中文 | **测试** |\n\n~~~ts\n' +
-    'const x = "👩‍💻"; // 一行代码\n'.repeat(70) + '~~~'};
+  const message = {
+    id: 'history',
+    text:
+      '| 名称 | 说明 |\n|---|---|\n| 中文 | **测试** |\n\n~~~ts\n' +
+      'const x = "👩‍💻"; // 一行代码\n'.repeat(70) +
+      '~~~',
+  };
   for (const width of [10, 40, 88, 16]) {
     for (const expanded of [new Set(), new Set(['search:code'])]) {
-      assert.deepEqual(renderHistoryMarkdown(message, width, expanded), renderMarkdown(message.text, width, message.id, expanded));
+      assert.deepEqual(
+        renderHistoryMarkdown(message, width, expanded),
+        renderMarkdown(message.text, width, message.id, expanded),
+      );
     }
   }
 });
@@ -110,7 +125,9 @@ test('wrap tracks 16-color/dim SGR across soft wraps and keeps Unicode words int
 });
 
 test('parseError unwraps JSON array errors, formatDuration carries rounding, and dead export is removed', () => {
-  const geminiErr = JSON.stringify([{error: {code: 429, message: 'Resource exhausted', status: 'RESOURCE_EXHAUSTED'}}]);
+  const geminiErr = JSON.stringify([
+    {error: {code: 429, message: 'Resource exhausted', status: 'RESOURCE_EXHAUSTED'}},
+  ]);
   const parsed = parseError(geminiErr);
   assert.equal(parsed.title, '请求失败 · 429 RESOURCE_EXHAUSTED');
   assert.equal(parsed.message, 'Resource exhausted');
@@ -158,13 +175,17 @@ test('editor handles soft-wrapped End, UpArrow, click, and exposes activeLine', 
 
   // Full-line end cursor sits at column `width` (after the last char) instead of clamping onto `width - 1`,
   // and continuing to type wraps cleanly onto the next row in both fresh and incremental layouts.
-  const fullLine = '目前的诉求是降低转人工率，下面这些场景都是转人工的场景，包括让你核实的怎么将触发追问后，工单照样触发AI';
+  const fullLine =
+    '目前的诉求是降低转人工率，下面这些场景都是转人工的场景，包括让你核实的怎么将触发追问后，工单照样触发AI';
   assert.equal(widthOf(fullLine), 102);
   const incLayout = createEditorLayout();
   const atEnd = draft(fullLine);
   assert.deepEqual(editorView(atEnd, 102, 5).cursor, {x: 102, y: 0});
   assert.deepEqual(incLayout(atEnd, 102, 5).cursor, {x: 102, y: 0});
-  assert.deepEqual(editorView({text: fullLine + '\n', cursor: fullLine.length}, 102, 5).cursor, {x: 102, y: 0});
+  assert.deepEqual(editorView({text: fullLine + '\n', cursor: fullLine.length}, 102, 5).cursor, {
+    x: 102,
+    y: 0,
+  });
   const afterAscii = insert(atEnd, '!');
   assert.deepEqual(editorView(afterAscii, 102, 5).cursor, {x: 1, y: 1});
   assert.deepEqual(incLayout(afterAscii, 102, 5).cursor, {x: 1, y: 1});
@@ -241,44 +262,46 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
   // Code block + nested list inside list item keep order and code frame
   const listWithCode = '- item 1\n  - nested\n  ```js\n  const x = 1;\n  ```\n- item 2';
   const listRows = renderMarkdown(listWithCode, 60);
-  const plainList = listRows.map(r => cleanText(r.text));
-  const itemIdx = plainList.findIndex(l => l.includes('• item 1'));
-  const nestedIdx = plainList.findIndex(l => l.includes('◦ nested'));
-  const codeHeaderIdx = listRows.findIndex(r => r.code?.language === 'js');
-  const codeLineIdx = listRows.findIndex(r => r.codeLine === 'const x = 1;');
+  const plainList = listRows.map((r) => cleanText(r.text));
+  const itemIdx = plainList.findIndex((l) => l.includes('• item 1'));
+  const nestedIdx = plainList.findIndex((l) => l.includes('◦ nested'));
+  const codeHeaderIdx = listRows.findIndex((r) => r.code?.language === 'js');
+  const codeLineIdx = listRows.findIndex((r) => r.codeLine === 'const x = 1;');
   assert.ok(itemIdx >= 0 && nestedIdx > itemIdx && codeHeaderIdx > nestedIdx && codeLineIdx > codeHeaderIdx);
   assert.ok(!plainList[itemIdx].includes('const x'));
 
   // Blockquote containing fenced code, nested list, and nested blockquote
   const quoteMd = '> intro\n>\n> - bullet\n>\n> > deeper\n>\n> ```ts\n> const n = 2;\n> ```';
   const quoteRows = renderMarkdown(quoteMd, 60);
-  assert.ok(quoteRows.some(r => r.marker === '│' && cleanText(r.text).includes('bullet')));
-  assert.ok(quoteRows.some(r => r.marker === '│' && cleanText(r.text).includes('│ deeper')));
-  assert.ok(quoteRows.some(r => r.code?.language === 'ts'));
-  assert.ok(quoteRows.some(r => r.codeLine === 'const n = 2;'));
+  assert.ok(quoteRows.some((r) => r.marker === '│' && cleanText(r.text).includes('bullet')));
+  assert.ok(quoteRows.some((r) => r.marker === '│' && cleanText(r.text).includes('│ deeper')));
+  assert.ok(quoteRows.some((r) => r.code?.language === 'ts'));
+  assert.ok(quoteRows.some((r) => r.codeLine === 'const n = 2;'));
 
   // List item containing a blockquote and a table
   const listBlocks = '- Item\n  > Quoted text\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |';
-  const lbPlain = renderMarkdown(listBlocks, 60).map(r => cleanText(r.text));
-  assert.ok(lbPlain.some(l => l === '• Item'));
-  assert.ok(lbPlain.some(l => l.includes('Quoted text')));
-  assert.ok(lbPlain.some(l => /├─+┼─+┤/.test(l)));
+  const lbPlain = renderMarkdown(listBlocks, 60).map((r) => cleanText(r.text));
+  assert.ok(lbPlain.some((l) => l === '• Item'));
+  assert.ok(lbPlain.some((l) => l.includes('Quoted text')));
+  assert.ok(lbPlain.some((l) => /├─+┼─+┤/.test(l)));
 
   // Deeply nested list never overflows narrow width
-  const deep = '- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n              - hhhhhhhh';
+  const deep =
+    '- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n              - hhhhhhhh';
   const deepRows = renderMarkdown(deep, 20);
-  assert.ok(deepRows.every(r => widthOf(r.text) <= 20));
+  assert.ok(deepRows.every((r) => widthOf(r.text) <= 20));
 
   // Ordered list starting at 0
-  const zeroList = renderMarkdown('0. zero\n1. one', 40).map(r => cleanText(r.text));
+  const zeroList = renderMarkdown('0. zero\n1. one', 40).map((r) => cleanText(r.text));
   assert.deepEqual(zeroList, ['0. zero', '1. one']);
 
   // Entities decoded in prose/tables, preserved in code; <br> splits table cell
-  const entityMd = 'A &amp; B &lt;C&gt; &quot;D&quot; &nbsp;E and `&amp;`.\n\n| H1 | H2 |\n| --- | --- |\n| r1<br>r2 | x &amp; y |';
-  const entityRows = renderMarkdown(entityMd, 60).map(r => cleanText(r.text));
+  const entityMd =
+    'A &amp; B &lt;C&gt; &quot;D&quot; &nbsp;E and `&amp;`.\n\n| H1 | H2 |\n| --- | --- |\n| r1<br>r2 | x &amp; y |';
+  const entityRows = renderMarkdown(entityMd, 60).map((r) => cleanText(r.text));
   assert.ok(entityRows[0].includes('A & B <C> "D"  E and &amp;.'));
-  assert.ok(entityRows.some(r => r.includes('r1') && r.includes('x & y')));
-  assert.ok(entityRows.some(r => r.includes('r2') && !r.includes('<br>')));
+  assert.ok(entityRows.some((r) => r.includes('r1') && r.includes('x & y')));
+  assert.ok(entityRows.some((r) => r.includes('r2') && !r.includes('<br>')));
 
   // Nested inline style restoration
   const headingRow = renderMarkdown('## Heading **bold** rest', 60)[0];
@@ -298,13 +321,19 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
     '| `failed`（无知识兜底 / `MarkFailedOnly`，IM 引导分支最常见的路径，`eino/node_summary.go:545` `markIMNoKnowledgeIfNeeded` + `service/ai_chat_bot/v3_failure_semantics.go:90`） | 否 | 同 `failed`，**再次触发 AI** |',
     '| `success` 且输出不含指路话术（IM 分支：Console 判 `need_guidance` 但精排有弱相关知识，`hasKBResults=true` 不打 `failed` 标，`node_summary.go:459`） | 是 | **直接转人工**，`manual_reason_code=user_ai_assistant_interacted`，文案「N 小时内玩家已在AI客服咨询过，转人工处理」 |',
   ].join('\n');
-  const tableRows = renderMarkdown(wideTableMd, 104).map(r => cleanText(r.text));
+  const tableRows = renderMarkdown(wideTableMd, 104).map((r) => cleanText(r.text));
   assert.ok(tableRows[0].startsWith('┌') && tableRows[0].endsWith('┐'));
   assert.ok(tableRows.at(-1).startsWith('└') && tableRows.at(-1).endsWith('┘'));
-  assert.ok(tableRows.some(l => l.includes('│ 是否算触达 │')), tableRows.join('\n'));
+  assert.ok(
+    tableRows.some((l) => l.includes('│ 是否算触达 │')),
+    tableRows.join('\n'),
+  );
   const expectedW = widthOf(tableRows[0]);
   assert.ok(expectedW <= 104, `expected <= 104, got ${expectedW}`);
-  assert.ok(tableRows.every(l => widthOf(l) === expectedW), tableRows.map(l => `${widthOf(l)}: ${l}`).join('\n'));
+  assert.ok(
+    tableRows.every((l) => widthOf(l) === expectedW),
+    tableRows.map((l) => `${widthOf(l)}: ${l}`).join('\n'),
+  );
 
   // Table alignments (left/center/right), row dividers only between body rows, and header-only tables.
   const alignedMd = [
@@ -314,17 +343,22 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
     '| c | d | 22 |',
   ].join('\n');
   const alignedRows = renderMarkdown(alignedMd, 60);
-  const alignedPlain = alignedRows.map(r => cleanText(r.text));
-  const dividerCount = alignedPlain.filter(l => /^├─+┼─+┼─+┤$/.test(l)).length;
+  const alignedPlain = alignedRows.map((r) => cleanText(r.text));
+  const dividerCount = alignedPlain.filter((l) => /^├─+┼─+┼─+┤$/.test(l)).length;
   assert.equal(dividerCount, 2); // 1 after header + 1 between 2 body rows, none after last row
-  assert.ok(alignedPlain.some(l => l.includes('│ a    │   bb   │     1 │')), alignedPlain.join('\n'));
-  assert.ok(alignedRows.filter(r => /^[┌├└]/.test(cleanText(r.text))).every(r => r.skipSelection === true));
+  assert.ok(
+    alignedPlain.some((l) => l.includes('│ a    │   bb   │     1 │')),
+    alignedPlain.join('\n'),
+  );
+  assert.ok(
+    alignedRows.filter((r) => /^[┌├└]/.test(cleanText(r.text))).every((r) => r.skipSelection === true),
+  );
 
   const headerOnlyMd = '| H1 | H2 |\n| --- | --- |';
-  const headerOnlyPlain = renderMarkdown(headerOnlyMd, 40).map(r => cleanText(r.text));
+  const headerOnlyPlain = renderMarkdown(headerOnlyMd, 40).map((r) => cleanText(r.text));
   assert.equal(headerOnlyPlain.length, 3);
   assert.ok(headerOnlyPlain[0].startsWith('┌') && headerOnlyPlain[2].startsWith('└'));
-  assert.ok(!headerOnlyPlain.some(l => l.startsWith('├')));
+  assert.ok(!headerOnlyPlain.some((l) => l.startsWith('├')));
 
   // Stage-2 hard-floor allocation (minTotal > contentBudget >= hardTotal) stays aligned and within maxWidth.
   const hardFloorMd = [
@@ -332,25 +366,43 @@ test('markdown renders block children in lists/blockquotes, preserves outer styl
     '| --- | --- | --- |',
     '| alpha_long_identifier | beta_long_identifier | gamma_long_identifier |',
   ].join('\n');
-  const hardFloorPlain = renderMarkdown(hardFloorMd, 36).map(r => cleanText(r.text));
+  const hardFloorPlain = renderMarkdown(hardFloorMd, 36).map((r) => cleanText(r.text));
   assert.ok(hardFloorPlain[0].startsWith('┌') && hardFloorPlain.at(-1).startsWith('└'));
   const hfWidth = widthOf(hardFloorPlain[0]);
   assert.ok(hfWidth <= 36, `expected <= 36, got ${hfWidth}`);
-  assert.ok(hardFloorPlain.every(l => widthOf(l) === hfWidth), hardFloorPlain.join('\n'));
+  assert.ok(
+    hardFloorPlain.every((l) => widthOf(l) === hfWidth),
+    hardFloorPlain.join('\n'),
+  );
 
   // Ultra-narrow fallback (contentBudget < hardTotal) switches to stacked cards without overflowing.
-  const cardPlain = renderMarkdown(hardFloorMd, 12).map(r => cleanText(r.text));
-  assert.ok(cardPlain.every(l => !/[┌├└│]/.test(l)), cardPlain.join('\n'));
-  assert.ok(cardPlain.every(l => widthOf(l) <= 12), cardPlain.map(l => `${widthOf(l)}: ${l}`).join('\n'));
+  const cardPlain = renderMarkdown(hardFloorMd, 12).map((r) => cleanText(r.text));
+  assert.ok(
+    cardPlain.every((l) => !/[┌├└│]/.test(l)),
+    cardPlain.join('\n'),
+  );
+  assert.ok(
+    cardPlain.every((l) => widthOf(l) <= 12),
+    cardPlain.map((l) => `${widthOf(l)}: ${l}`).join('\n'),
+  );
   assert.ok(cardPlain.join('').includes('alpha_long_identifier'));
 
   // Leading/trailing non-breaking spaces from codespans or &nbsp; are measured accurately and never spuriously clipped.
   const nbspMd = '| Key | Value |\n| --- | --- |\n| ` foo ` | &nbsp;bar&nbsp; |';
-  const nbspPlain = renderMarkdown(nbspMd, 60).map(r => cleanText(r.text));
-  assert.ok(nbspPlain.every(l => !l.includes('…')), nbspPlain.join('\n'));
-  assert.ok(nbspPlain.some(l => l.includes('foo') && l.includes('bar')), nbspPlain.join('\n'));
+  const nbspPlain = renderMarkdown(nbspMd, 60).map((r) => cleanText(r.text));
+  assert.ok(
+    nbspPlain.every((l) => !l.includes('…')),
+    nbspPlain.join('\n'),
+  );
+  assert.ok(
+    nbspPlain.some((l) => l.includes('foo') && l.includes('bar')),
+    nbspPlain.join('\n'),
+  );
   const nbspW = widthOf(nbspPlain[0]);
-  assert.ok(nbspPlain.every(l => widthOf(l) === nbspW), nbspPlain.join('\n'));
+  assert.ok(
+    nbspPlain.every((l) => widthOf(l) === nbspW),
+    nbspPlain.join('\n'),
+  );
 });
 
 test('highlightCodeLine scopes comment syntax per language and handles JS regex literals', () => {
@@ -373,7 +425,7 @@ test('highlightCodeLine scopes comment syntax per language and handles JS regex 
   assert.ok(sqlComment.includes('-- note\x1b[39m'));
 });
 
-test('markdown streaming block cache matches fresh render across increments and theme switches', t => {
+test('markdown streaming block cache matches fresh render across increments and theme switches', (t) => {
   t.after(() => applyScheme('dark'));
   const doc = [
     '# Overview',
@@ -400,8 +452,9 @@ test('markdown streaming block cache matches fresh render across increments and 
   for (let cut = 10; cut <= doc.length; cut += 17) {
     const prefix = doc.slice(0, cut);
     const streamed = renderMarkdown(prefix, 48, id, expanded);
-    const fresh = renderMarkdown(prefix, 48, 'fresh-' + cut, expanded)
-      .map(r => r.code ? {...r, code: {...r.code, id: r.code.id.replace('fresh-' + cut, id)}} : r);
+    const fresh = renderMarkdown(prefix, 48, 'fresh-' + cut, expanded).map((r) =>
+      r.code ? {...r, code: {...r.code, id: r.code.id.replace('fresh-' + cut, id)}} : r,
+    );
     assert.deepEqual(streamed, fresh, 'mismatch at cut ' + cut);
   }
   const darkRows = renderMarkdown(doc, 48, id, expanded);
@@ -444,12 +497,15 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
   });
 
   const live = transcript.snapshot();
-  assert.deepEqual(live.map(i => [i.kind, i.id]), [
-    ['user', 'message-1'],
-    ['thinking', 'thinking-2'],
-    ['assistant', 'stream'],
-    ['tool', 'tc-1'],
-  ]);
+  assert.deepEqual(
+    live.map((i) => [i.kind, i.id]),
+    [
+      ['user', 'message-1'],
+      ['thinking', 'thinking-2'],
+      ['assistant', 'stream'],
+      ['tool', 'tc-1'],
+    ],
+  );
   assert.equal(live[1].text, 'plan\nstep');
 
   transcript.message({
@@ -462,12 +518,15 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
     stopReason: 'stop',
   });
   const done = transcript.snapshot();
-  assert.deepEqual(done.map(i => i.kind), ['user', 'thinking', 'assistant', 'tool']);
+  assert.deepEqual(
+    done.map((i) => i.kind),
+    ['user', 'thinking', 'assistant', 'tool'],
+  );
   assert.equal(done[2].reply.turnIndex, 0);
 
   // Tool output capping and preserving args when undefined is passed
   transcript.tool('tc-1', {args: undefined, output: 'x'.repeat(200 * 1024), status: 'done'});
-  const updatedTool = transcript.snapshot().find(i => i.id === 'tc-1');
+  const updatedTool = transcript.snapshot().find((i) => i.id === 'tc-1');
   assert.deepEqual(updatedTool.args, {path: 'a.ts'});
   assert.ok(updatedTool.output.length < 135 * 1024);
   assert.match(updatedTool.output, /输出已截断/);
@@ -476,15 +535,15 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
 test('TerminalInput handles fragmented Kitty F1, rejects F1 release and mouse back button, preserves order, and cleans up on throw', () => {
   const makeTerm = (throwOnDisable = false) => {
     const raw = new EventEmitter();
-    raw.setRawMode = enabled => {
+    raw.setRawMode = (enabled) => {
       if (!enabled && throwOnDisable) throw new Error('EIO');
       return raw;
     };
     raw.ref = raw.unref = raw.pause = () => raw;
     const input = new TerminalInput(raw);
     const log = [];
-    input.listen(e => log.push(e));
-    input.on('data', d => log.push(d.toString()));
+    input.listen((e) => log.push(e));
+    input.on('data', (d) => log.push(d.toString()));
     input.setRawMode(true);
     return {raw, input, log};
   };
@@ -496,7 +555,10 @@ test('TerminalInput handles fragmented Kitty F1, rejects F1 release and mouse ba
       raw.emit('data', Buffer.from(char));
     }
     input.setRawMode(false);
-    assert.deepEqual(log, [3,4,5,6,7,8,9,10,3,10].map(number => ({kind:'functionKey', number})));
+    assert.deepEqual(
+      log,
+      [3, 4, 5, 6, 7, 8, 9, 10, 3, 10].map((number) => ({kind: 'functionKey', number})),
+    );
   }
 
   // Split Kitty F1 across arbitrary digit boundaries
@@ -506,9 +568,12 @@ test('TerminalInput handles fragmented Kitty F1, rejects F1 release and mouse ba
     raw.emit('data', Buffer.from('73'));
     raw.emit('data', Buffer.from('64;1:1u'));
     raw.emit('data', Buffer.from('\x1b[57364;1:3u')); // release: ignored
-    raw.emit('data', Buffer.from('\x1b[57364;5u'));   // Ctrl+F1: not help
+    raw.emit('data', Buffer.from('\x1b[57364;5u')); // Ctrl+F1: not help
     input.setRawMode(false);
-    assert.deepEqual(log.filter(x => typeof x === 'object'), [{kind: 'help'}]);
+    assert.deepEqual(
+      log.filter((x) => typeof x === 'object'),
+      [{kind: 'help'}],
+    );
     assert.ok(log.includes('\x1b[57364;5u'));
   }
 
@@ -548,7 +613,10 @@ test('TerminalInput handles fragmented Kitty F1, rejects F1 release and mouse ba
 
   // OSC 52 helper: standard, tmux DCS passthrough, and size cap
   assert.equal(osc52Sequence('hi', {}), '\x1b]52;c;aGk=\x1b\\');
-  assert.equal(osc52Sequence('hi', {TMUX: '/tmp/tmux-1000/default,1,0'}), '\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\');
+  assert.equal(
+    osc52Sequence('hi', {TMUX: '/tmp/tmux-1000/default,1,0'}),
+    '\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\',
+  );
   assert.equal(osc52Sequence('a'.repeat(MAX_OSC52_BYTES + 1), {}), undefined);
 });
 
@@ -558,30 +626,30 @@ test('TerminalInput flushes bare ESC at 25ms, holds split CSIs briefly, and flus
   const input = new TerminalInput(raw);
   const out = [];
   const events = [];
-  input.on('data', d => out.push(d.toString()));
-  input.listen(e => events.push(e));
+  input.on('data', (d) => out.push(d.toString()));
+  input.listen((e) => events.push(e));
   input.setRawMode(true);
 
   raw.emit('data', Buffer.from('\x1b'));
-  await new Promise(resolve => setTimeout(resolve, 45));
+  await new Promise((resolve) => setTimeout(resolve, 45));
   assert.deepEqual(out, ['\x1b']);
 
   raw.emit('data', Buffer.from('\x1b[<0;2;'));
-  await new Promise(resolve => setTimeout(resolve, 45));
+  await new Promise((resolve) => setTimeout(resolve, 45));
   assert.deepEqual(out, ['\x1b']); // Did not prematurely leak 45ms split CSI
   raw.emit('data', Buffer.from('3M'));
   assert.deepEqual(events, [{kind: 'click', x: 1, y: 2}]);
 
   // Alt+[ or Shift+Alt+O flushes after safety timeout and does not merge into subsequent keys
   raw.emit('data', Buffer.from('\x1bO'));
-  await new Promise(resolve => setTimeout(resolve, 180));
+  await new Promise((resolve) => setTimeout(resolve, 180));
   raw.emit('data', Buffer.from('P'));
   assert.deepEqual(events, [{kind: 'click', x: 1, y: 2}]); // Did NOT trigger F1 (\x1bOP)
   assert.deepEqual(out, ['\x1b', '\x1bO', 'P']);
   input.setRawMode(false);
 });
 
-test('attachments recover trailing text blocks, handle BOM-only files, and reject FIFOs without blocking', async t => {
+test('attachments recover trailing text blocks, handle BOM-only files, and reject FIFOs without blocking', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pi-attach-'));
   t.after(() => rm(root, {recursive: true, force: true}));
 
@@ -624,7 +692,7 @@ test('attachments recover trailing text blocks, handle BOM-only files, and rejec
   }
 });
 
-test('references keep special-space filenames, match empty needles, parse rich targets, and guard traversal', async t => {
+test('references keep special-space filenames, match empty needles, parse rich targets, and guard traversal', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'pi-refs-'));
   t.after(() => rm(root, {recursive: true, force: true}));
 
@@ -640,7 +708,7 @@ test('references keep special-space filenames, match empty needles, parse rich t
   await symlink(join(root, 'src', 'app.tsx'), join(root, 'link.tsx'));
 
   const entries = await projectEntries(root, '');
-  const names = entries.map(e => e.name);
+  const names = entries.map((e) => e.name);
   assert.ok(names.includes(macShot));
   assert.ok(names.includes(twoSpaces));
   assert.ok(!names.includes('.hidden'));
@@ -649,7 +717,7 @@ test('references keep special-space filenames, match empty needles, parse rich t
   // Non-git BFS skips dist/
   const bfsFiles = await projectFiles(root, '', new AbortController().signal);
   assert.ok(bfsFiles.includes(join('src', 'app.tsx')));
-  assert.ok(!bfsFiles.some(p => p.startsWith('dist')));
+  assert.ok(!bfsFiles.some((p) => p.startsWith('dist')));
 
   // matchPaths with empty needle and line suffix
   assert.deepEqual(matchPaths(['src/app.tsx', 'src/text.ts'], ':10'), ['src/app.tsx:10', 'src/text.ts:10']);
@@ -660,7 +728,10 @@ test('references keep special-space filenames, match empty needles, parse rich t
   assert.equal(targetAt('edit app/[id]/page.tsx', 10), 'app/[id]/page.tsx');
   assert.equal(targetAt('edit app/(marketing)/page.tsx', 10), 'app/(marketing)/page.tsx');
   assert.equal(targetAt('see src/app.tsx:10-20 here', 19), 'src/app.tsx:10-20');
-  assert.equal(targetAt('see (https://en.wikipedia.org/wiki/Foo_(bar))', 10), 'https://en.wikipedia.org/wiki/Foo_(bar)');
+  assert.equal(
+    targetAt('see (https://en.wikipedia.org/wiki/Foo_(bar))', 10),
+    'https://en.wikipedia.org/wiki/Foo_(bar)',
+  );
   assert.equal(targetAt('[https://example.com/a]', 5), 'https://example.com/a');
 
   // Git repo projectFiles uses git ls-files and respects .gitignore
@@ -689,26 +760,53 @@ test('references keep special-space filenames, match empty needles, parse rich t
 });
 
 test('typography: full lane width, heading hierarchy, kinsoku and ordered list alignment', () => {
-  const plain = rows => rows.map(r => textMod.cleanText(r.text));
+  const plain = (rows) => rows.map((r) => textMod.cleanText(r.text));
 
   // Prose and code blocks share the full lane width.
   const long = '中文'.repeat(80);
   const proseRows = renderMarkdown(long + '\n\n```txt\n' + 'x'.repeat(100) + '\n```', 108);
-  assert.ok(proseRows.some(r => r.codeLine === undefined && textMod.widthOf(r.text) > 84 && textMod.widthOf(r.text) <= 108));
-  assert.ok(proseRows.some(r => r.codeLine !== undefined && textMod.widthOf(r.text) > 84));
+  assert.ok(
+    proseRows.some(
+      (r) => r.codeLine === undefined && textMod.widthOf(r.text) > 84 && textMod.widthOf(r.text) <= 108,
+    ),
+  );
+  assert.ok(proseRows.some((r) => r.codeLine !== undefined && textMod.widthOf(r.text) > 84));
 
   // h1 gets a rule; headings bind to the next block; h1/h2 open with an extra blank line.
   const doc = plain(renderMarkdown('Intro\n\n# Title\n\nBody\n\n## Section\n\nMore\n\n### Sub\n\nEnd', 60));
-  assert.deepEqual(doc, ['Intro', '', '', 'Title', '─────', 'Body', '', '', 'Section', 'More', '', 'Sub', 'End']);
+  assert.deepEqual(doc, [
+    'Intro',
+    '',
+    '',
+    'Title',
+    '─────',
+    'Body',
+    '',
+    '',
+    'Section',
+    'More',
+    '',
+    'Sub',
+    'End',
+  ]);
   const h2 = renderMarkdown('## A', 60)[0];
   const h4 = renderMarkdown('#### A', 60)[0];
   assert.notEqual(h2.tone, h4.tone);
 
   // No line may begin with closing punctuation, ASCII or full-width; ellipses never split.
   for (const width of [6, 7, 8, 9, 10, 11]) {
-    for (const source of ['abcde, fghij; klmno!', '中文中文中文，中文。', '这是50%的数据', '等等……然后', '前——后面的字']) {
+    for (const source of [
+      'abcde, fghij; klmno!',
+      '中文中文中文，中文。',
+      '这是50%的数据',
+      '等等……然后',
+      '前——后面的字',
+    ]) {
       const lines = textMod.wrap(source, width);
-      assert.ok(lines.slice(1).every(l => !/^[,;!，。%]/.test(l)), JSON.stringify(lines));
+      assert.ok(
+        lines.slice(1).every((l) => !/^[,;!，。%]/.test(l)),
+        JSON.stringify(lines),
+      );
       assert.ok(!/…\n…|—\n—/.test(lines.join('\n')), JSON.stringify(lines));
     }
   }

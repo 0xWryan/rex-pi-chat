@@ -28,22 +28,27 @@ export async function runInteractive(options: InteractiveOptions): Promise<void>
     peerId;
   const orchestratorExt = fileURLToPath(new URL('./orchestrator-extension.js', import.meta.url));
   const timings = new Map<string, number>();
-  const mark = options.profile ? (stage: string) => {
-    if (!timings.has(stage)) timings.set(stage, Math.round(performance.now()));
-  } : undefined;
-  const chat = new Chat({
-    cwd,
-    executable,
-    session,
-    extensions: [orchestratorExt],
-    env: {
-      PI_CHAT_LANG: language,
-      PI_CHAT_PI_EXECUTABLE: executable,
-      PI_CHAT_PEER_ID: peerId,
-      PI_CHAT_PEER_NAME: peerName,
-      PI_CHAT_PEERS_DIR: peersDir(),
+  const mark = options.profile
+    ? (stage: string) => {
+        if (!timings.has(stage)) timings.set(stage, Math.round(performance.now()));
+      }
+    : undefined;
+  const chat = new Chat(
+    {
+      cwd,
+      executable,
+      session,
+      extensions: [orchestratorExt],
+      env: {
+        PI_CHAT_LANG: language,
+        PI_CHAT_PI_EXECUTABLE: executable,
+        PI_CHAT_PEER_ID: peerId,
+        PI_CHAT_PEER_NAME: peerName,
+        PI_CHAT_PEERS_DIR: peersDir(),
+      },
     },
-  }, mark);
+    mark,
+  );
   try {
     // Start Pi before loading React, Ink and the rest of the terminal UI.
     void chat.start();

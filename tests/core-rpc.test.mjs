@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {access, constants, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises';
+import {
+  access,
+  constants,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import test from 'node:test';
@@ -16,7 +26,7 @@ const REPO_ROOT = resolve(import.meta.dirname, '..');
 
 async function makeFixture(dir, name, lines) {
   const path = join(dir, name);
-  await writeFile(path, ['#!'+process.execPath, ...lines].join('\n') + '\n', {mode: 0o700});
+  await writeFile(path, ['#!' + process.execPath, ...lines].join('\n') + '\n', {mode: 0o700});
   return path;
 }
 
@@ -24,7 +34,7 @@ async function waitFor(predicate, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
-    await new Promise(r => setTimeout(r, 15));
+    await new Promise((r) => setTimeout(r, 15));
   }
   assert.fail('Timed out waiting for condition');
 }
@@ -33,7 +43,7 @@ async function waitFor(predicate, timeoutMs = 2000) {
 // PiProcess (src/rpc.ts)
 // ============================================================================
 
-test('PiProcess.close() resolves promptly even when a grandchild keeps stdout/stderr open', async t => {
+test('PiProcess.close() resolves promptly even when a grandchild keeps stdout/stderr open', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-rpc-grandchild-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const script = await makeFixture(dir, 'pi-grandchild', [
@@ -43,16 +53,20 @@ test('PiProcess.close() resolves promptly even when a grandchild keeps stdout/st
     'process.on("SIGTERM", () => { try { g.kill("SIGKILL"); } catch {} process.exit(0); });',
     'process.stdin.resume();',
   ]);
-  const rpc = new PiProcess({cwd: dir, executable: script}, () => {}, () => {});
+  const rpc = new PiProcess(
+    {cwd: dir, executable: script},
+    () => {},
+    () => {},
+  );
   t.after(() => rpc.close());
   rpc.start();
-  await new Promise(r => setTimeout(r, 80));
+  await new Promise((r) => setTimeout(r, 80));
   const t0 = Date.now();
   await rpc.close();
   assert.ok(Date.now() - t0 < 2500, 'close() must resolve promptly via SIGTERM/exit');
 });
 
-test('PiProcess detects crash via exit even when a grandchild keeps pipes open', async t => {
+test('PiProcess detects crash via exit even when a grandchild keeps pipes open', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-rpc-crash-grandchild-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const script = await makeFixture(dir, 'pi-crash-gc', [
@@ -63,7 +77,11 @@ test('PiProcess detects crash via exit even when a grandchild keeps pipes open',
     'setTimeout(() => process.exit(42), 30);',
   ]);
   const exits = [];
-  const rpc = new PiProcess({cwd: dir, executable: script}, () => {}, err => exits.push(err));
+  const rpc = new PiProcess(
+    {cwd: dir, executable: script},
+    () => {},
+    (err) => exits.push(err),
+  );
   t.after(() => rpc.close());
   rpc.start();
   await waitFor(() => exits.length === 1, 1500);
@@ -71,7 +89,7 @@ test('PiProcess detects crash via exit even when a grandchild keeps pipes open',
   assert.match(exits[0].message, /boom from child/);
 });
 
-test('PiProcess stdin EPIPE does not suppress actual exit code and stderr diagnostics', async t => {
+test('PiProcess stdin EPIPE does not suppress actual exit code and stderr diagnostics', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-rpc-epipe-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const script = await makeFixture(dir, 'pi-epipe', [
@@ -79,7 +97,11 @@ test('PiProcess stdin EPIPE does not suppress actual exit code and stderr diagno
     'process.exit(1);',
   ]);
   const exits = [];
-  const rpc = new PiProcess({cwd: dir, executable: script}, () => {}, err => exits.push(err));
+  const rpc = new PiProcess(
+    {cwd: dir, executable: script},
+    () => {},
+    (err) => exits.push(err),
+  );
   t.after(() => rpc.close());
   rpc.start();
   // Immediately send a large payload to trigger stdin EPIPE while the child exits.
@@ -89,7 +111,7 @@ test('PiProcess stdin EPIPE does not suppress actual exit code and stderr diagno
   assert.match(exits[0].message, /1/);
 });
 
-test('PiProcess isolates throwing onEvent callbacks, handles chunked large lines, and flushes final partial line on end', async t => {
+test('PiProcess isolates throwing onEvent callbacks, handles chunked large lines, and flushes final partial line on end', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-rpc-chunked-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const script = await makeFixture(dir, 'pi-chunked', [
@@ -114,10 +136,14 @@ test('PiProcess isolates throwing onEvent callbacks, handles chunked large lines
     '});',
   ]);
   const events = [];
-  const rpc = new PiProcess({cwd: dir, executable: script}, ev => {
-    events.push(ev.type);
-    throw new Error('listener boom');
-  }, () => {});
+  const rpc = new PiProcess(
+    {cwd: dir, executable: script},
+    (ev) => {
+      events.push(ev.type);
+      throw new Error('listener boom');
+    },
+    () => {},
+  );
   t.after(() => rpc.close());
   rpc.start();
   const state = await rpc.call({type: 'get_state'});
@@ -141,25 +167,28 @@ test('late RPC statistics cannot replace a newer refresh', async () => {
   let release;
   let cost = 1;
   chat.rpc.call = async ({type}) => {
-    if (type === 'get_state') return {sessionId:'one'};
-    if (cost === 1) return new Promise(resolve => { release = () => resolve({cost:1}); });
+    if (type === 'get_state') return {sessionId: 'one'};
+    if (cost === 1)
+      return new Promise((resolve) => {
+        release = () => resolve({cost: 1});
+      });
     return {cost};
   };
   const earlier = chat.refreshState();
-  chat.event({type:'queue_update',steering:[],followUp:[]});
+  chat.event({type: 'queue_update', steering: [], followUp: []});
   cost = 2;
   await chat.refreshState();
   release();
   await earlier;
-  assert.equal(chat.snapshot().stats.cost,2);
+  assert.equal(chat.snapshot().stats.cost, 2);
 });
 
-test('empty startup defers model and session lists, shares requests and resets metadata on reload', async t => {
+test('empty startup defers model and session lists, shares requests and resets metadata on reload', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-chat-lazy-'));
-  t.after(() => rm(cwd, {recursive:true, force:true}));
-  const file = join(cwd,'one.jsonl');
-  await writeFile(file, JSON.stringify({type:'session',id:'one'}) + '\n');
-  const log = join(cwd,'calls');
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const file = join(cwd, 'one.jsonl');
+  await writeFile(file, JSON.stringify({type: 'session', id: 'one'}) + '\n');
+  const log = join(cwd, 'calls');
   const executable = await makeFixture(cwd, 'pi-mock', [
     'const file = ' + JSON.stringify(file) + ';',
     'const log = ' + JSON.stringify(log) + ';',
@@ -172,41 +201,41 @@ test('empty startup defers model and session lists, shares requests and resets m
     '  console.log(JSON.stringify({type:"response",command,id,success:true,data}));',
     '});',
   ]);
-  const chat = new Chat({cwd,executable});
+  const chat = new Chat({cwd, executable});
   t.after(() => chat.close());
-  const calls = async () => (await readFile(log,'utf8')).trim().split('\n');
+  const calls = async () => (await readFile(log, 'utf8')).trim().split('\n');
   await chat.start();
-  await waitFor(()=>chat.snapshot().commands.length);
-  assert.deepEqual(await calls(), ['get_state','get_entries','get_session_stats','get_commands']);
-  assert.equal(chat.snapshot().state.model.id,'current');
-  assert.deepEqual(chat.snapshot().sessions,[]);
-  assert.equal((await chat.sessionCommands())[0].name,'custom');
+  await waitFor(() => chat.snapshot().commands.length);
+  assert.deepEqual(await calls(), ['get_state', 'get_entries', 'get_session_stats', 'get_commands']);
+  assert.equal(chat.snapshot().state.model.id, 'current');
+  assert.deepEqual(chat.snapshot().sessions, []);
+  assert.equal((await chat.sessionCommands())[0].name, 'custom');
   const scan = chat.refreshSessions();
-  assert.equal(chat.refreshSessions(),scan);
+  assert.equal(chat.refreshSessions(), scan);
   await scan;
-  assert.equal(chat.snapshot().sessions[0].id,'one');
+  assert.equal(chat.snapshot().sessions[0].id, 'one');
   const git = chat.refreshGit();
-  assert.equal(chat.refreshGit(),git);
+  assert.equal(chat.refreshGit(), git);
   await git;
-  await Promise.all([chat.models(),chat.models()]);
-  assert.equal((await chat.models())[0].id,'other');
+  await Promise.all([chat.models(), chat.models()]);
+  assert.equal((await chat.models())[0].id, 'other');
   assert.ok(await chat.switchSession());
-  await waitFor(()=>chat.snapshot().stats);
+  await waitFor(() => chat.snapshot().stats);
   const before = await calls();
-  assert.equal(before.filter(c=>c==='get_commands').length,1);
-  assert.equal(before.filter(c=>c==='get_available_models').length,1);
+  assert.equal(before.filter((c) => c === 'get_commands').length, 1);
+  assert.equal(before.filter((c) => c === 'get_available_models').length, 1);
   assert.ok(await chat.reload());
   await chat.models();
   const after = await calls();
-  assert.equal(after.filter(c=>c==='get_commands').length,2);
-  assert.equal(after.filter(c=>c==='get_available_models').length,2);
+  assert.equal(after.filter((c) => c === 'get_commands').length, 2);
+  assert.equal(after.filter((c) => c === 'get_available_models').length, 2);
 });
 
-test('rename updates the active title and list together even without a Pi change event', async t => {
+test('rename updates the active title and list together even without a Pi change event', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-rename-'));
-  t.after(() => rm(dir, {recursive:true, force:true}));
+  t.after(() => rm(dir, {recursive: true, force: true}));
   const session = join(dir, 'history.jsonl');
-  await writeFile(session, JSON.stringify({type:'session',id:'s1',cwd:dir}) + '\n');
+  await writeFile(session, JSON.stringify({type: 'session', id: 's1', cwd: dir}) + '\n');
   const fixture = await makeFixture(dir, 'pi-mock', [
     'const file = ' + JSON.stringify(session) + ';',
     'require("node:readline").createInterface({input:process.stdin}).on("line", line=>{',
@@ -219,20 +248,20 @@ test('rename updates the active title and list together even without a Pi change
     '  console.log(JSON.stringify({type:"response",id:req.id,command:req.type,success:true,data}));',
     '});',
   ]);
-  const chat = new Chat({cwd:dir,executable:fixture});
-  t.after(()=>chat.close());
+  const chat = new Chat({cwd: dir, executable: fixture});
+  t.after(() => chat.close());
   await chat.start();
   await chat.refreshSessions();
-  for (const title of ['第一版','第二版 🚀']) {
+  for (const title of ['第一版', '第二版 🚀']) {
     assert.ok(await chat.renameSession(title));
-    assert.equal(chat.snapshot().state.sessionName,title);
-    assert.equal(chat.snapshot().sessions[0].title,title);
+    assert.equal(chat.snapshot().state.sessionName, title);
+    assert.equal(chat.snapshot().sessions[0].title, title);
     await chat.refreshSessions();
-    assert.equal(chat.snapshot().sessions[0].customName,title);
+    assert.equal(chat.snapshot().sessions[0].customName, title);
   }
 });
 
-test('Chat state machine: prompt boolean return, streaming coalescing, stop abort failure, bash streaming & steer guards, queue recovery, handled session switch, setPinned', async t => {
+test('Chat state machine: prompt boolean return, streaming coalescing, stop abort failure, bash streaming & steer guards, queue recovery, handled session switch, setPinned', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-state-'));
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -370,17 +399,22 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
 
   // 2. Streaming coalescing: 20 rapid text_delta events should trigger far fewer than 40 notifications.
   let notifications = 0;
-  const unsub = chat.subscribe(() => { notifications++; });
+  const unsub = chat.subscribe(() => {
+    notifications++;
+  });
   assert.equal(await chat.prompt('stream-many'), true);
   await waitFor(() => chat.snapshot().phase === 'ready');
   unsub();
   assert.ok(notifications < 20, `expected coalesced notifications (<20), got ${notifications}`);
-  assert.ok(chat.snapshot().items.some(i => i.kind === 'assistant' && i.text === 'final reply'));
+  assert.ok(chat.snapshot().items.some((i) => i.kind === 'assistant' && i.text === 'final reply'));
 
   // 3. Extension slash command returning 'handled' that switches session reloads transcript.
   assert.equal(await chat.prompt('/ext-switch'), true);
   await waitFor(() => chat.snapshot().state?.sessionId === 's2');
-  assert.deepEqual(chat.snapshot().items.map(i => i.text), ['new session msg']);
+  assert.deepEqual(
+    chat.snapshot().items.map((i) => i.text),
+    ['new session msg'],
+  );
 
   // 4. Steer/followUp rejected during runBash + live bash_execution_update streaming + late bash vs stop/switch race.
   const bashPromise = chat.runBash('slow-cmd');
@@ -389,17 +423,20 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
   assert.equal(await chat.steer('should be rejected'), false);
   assert.equal(await chat.followUp('also rejected'), false);
   assert.match(chat.snapshot().notice?.text ?? '', /Shell 命令执行期间/);
-  await waitFor(() => chat.snapshot().items.some(i => i.kind === 'tool' && i.output.includes('line1')));
+  await waitFor(() => chat.snapshot().items.some((i) => i.kind === 'tool' && i.output.includes('line1')));
   // Stop bash -> phase becomes ready immediately, then switch session BEFORE late bash response arrives.
   await chat.stop();
   assert.equal(chat.snapshot().phase, 'ready');
   assert.equal(await chat.switchSession(join(dir, 's3.jsonl')), true);
   await bashPromise;
   // Wait past the 50ms late bash response and verify s3 transcript & phase were NOT corrupted!
-  await new Promise(r => setTimeout(r, 90));
+  await new Promise((r) => setTimeout(r, 90));
   assert.equal(chat.snapshot().state?.sessionId, 's3');
   assert.equal(chat.snapshot().phase, 'ready');
-  assert.deepEqual(chat.snapshot().items.map(i => i.text), ['switched session']);
+  assert.deepEqual(
+    chat.snapshot().items.map((i) => i.text),
+    ['switched session'],
+  );
 
   // 5. stop() abort failure does NOT falsely settle to 'ready', AND queue withdrawal recovers text attachments intact.
   assert.equal(await chat.prompt('hang-abort'), true);
@@ -422,18 +459,18 @@ test('Chat state machine: prompt boolean return, streaming coalescing, stop abor
   await chat.refreshSessions();
   const pin = chat.setPinned('s1', true);
   const unpin = chat.setPinned('s1', false);
-  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
+  assert.equal(chat.snapshot().sessions.find((s) => s.id === 's1')?.pinned, false);
   await Promise.all([pin, unpin, chat.refreshSessions()]);
-  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
+  assert.equal(chat.snapshot().sessions.find((s) => s.id === 's1')?.pinned, false);
   await chat.refreshSessions();
-  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, false);
+  assert.equal(chat.snapshot().sessions.find((s) => s.id === 's1')?.pinned, false);
   await chat.setPinned({id: 's1', path: join(dir, 's1.jsonl'), title: 's1', modified: 0}, true);
-  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, true);
+  assert.equal(chat.snapshot().sessions.find((s) => s.id === 's1')?.pinned, true);
   await chat.refreshSessions();
-  assert.equal(chat.snapshot().sessions.find(s => s.id === 's1')?.pinned, true);
+  assert.equal(chat.snapshot().sessions.find((s) => s.id === 's1')?.pinned, true);
 });
 
-test('Chat handles compaction steer guard, aborted compaction_end without transcript error, preflight stop, and preserves queuedCount on get_state failure', async t => {
+test('Chat handles compaction steer guard, aborted compaction_end without transcript error, preflight stop, and preserves queuedCount on get_state failure', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-edge-'));
   const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -460,7 +497,9 @@ test('Chat handles compaction steer guard, aborted compaction_end without transc
     '    switch (req.type) {',
     '      case "get_state":',
     '        if (failState) { err("temporary state error"); break; }',
-    '        ok({sessionId: "e1", sessionFile: ' + JSON.stringify(join(dir, 'e1.jsonl')) + ', thinkingLevel: "medium", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0});',
+    '        ok({sessionId: "e1", sessionFile: ' +
+      JSON.stringify(join(dir, 'e1.jsonl')) +
+      ', thinkingLevel: "medium", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0});',
     '        break;',
     '      case "get_entries": ok({entries: [], leafId: null}); break;',
     '      case "get_session_stats": ok({sessionId: "e1", userMessages: 0, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 0, tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}); break;',
@@ -510,8 +549,12 @@ test('Chat handles compaction steer guard, aborted compaction_end without transc
   assert.equal(await chat.steer('blocked during compact'), false);
   assert.match(chat.snapshot().notice?.text ?? '', /上下文压缩期间/);
   assert.equal(await compactPromise, false);
-  await new Promise(r => setTimeout(r, 40));
-  assert.equal(chat.snapshot().items.some(i => i.kind === 'error'), false, 'aborted compaction must not add transcript error item');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(
+    chat.snapshot().items.some((i) => i.kind === 'error'),
+    false,
+    'aborted compaction must not add transcript error item',
+  );
   assert.equal(chat.snapshot().queuedCount, 1, 'failed get_state must not reset queuedCount to 0');
 
   // 2. Stopping during prompt preflight holds stopping until preflight resolves and aborts the started run cleanly.
@@ -531,7 +574,7 @@ test('Chat handles compaction steer guard, aborted compaction_end without transc
 // sessions (src/sessions.ts)
 // ============================================================================
 
-test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, surrogate-safe preview, caching, writeLocalAsync, searchHistory', async t => {
+test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, surrogate-safe preview, caching, writeLocalAsync, searchHistory', async (t) => {
   const fakeHome = await mkdtemp(join(tmpdir(), 'pi-home-'));
   const project = await mkdtemp(join(tmpdir(), 'pi-proj-'));
   const oldHome = process.env.HOME;
@@ -571,7 +614,7 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
     {type: 'message', id: 'e5', parentId: 'e4', message: {role: 'user', content: emojiPreview}},
   ];
   const realFile = join(project, 'external-session.jsonl');
-  await writeFile(realFile, treeLines.map(x => JSON.stringify(x)).join('\n') + '\n');
+  await writeFile(realFile, treeLines.map((x) => JSON.stringify(x)).join('\n') + '\n');
   // Symlinked .jsonl inside session dir must be discovered
   await symlink(realFile, join(sessDir, 'linked.jsonl'));
 
@@ -585,11 +628,11 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
   // Second call hits cache and matches identically
   const list2 = await listSessions(project);
   assert.deepEqual(list2, list1);
-  const clear = {type:'session_info',id:'e6',parentId:'e5',name:''};
-  await writeFile(realFile, JSON.stringify(clear) + '\n', {flag:'a'});
+  const clear = {type: 'session_info', id: 'e6', parentId: 'e5', name: ''};
+  await writeFile(realFile, JSON.stringify(clear) + '\n', {flag: 'a'});
   const [cleared] = await listSessions(project);
-  assert.equal(cleared.title,'Root question');
-  assert.equal(cleared.customName,undefined);
+  assert.equal(cleared.title, 'Root question');
+  assert.equal(cleared.customName, undefined);
 
   // searchHistory finds active text & handles quotes/special chars cleanly
   const ctrl = new AbortController();
@@ -597,7 +640,7 @@ test('sessions: tilde PI_CODING_AGENT_DIR, symlinks, active branch filtering, su
   assert.ok(hits.has('tree-1'));
 });
 
-test('sessions: relative PI_CODING_AGENT_DIR resolves consistently against process.cwd(), and writeLocalAsync never clobbers newer sync/async writes', async t => {
+test('sessions: relative PI_CODING_AGENT_DIR resolves consistently against process.cwd(), and writeLocalAsync never clobbers newer sync/async writes', async (t) => {
   const work = await mkdtemp(join(tmpdir(), 'pi-rel-work-'));
   const otherCwd = await mkdtemp(join(tmpdir(), 'pi-rel-cwd-'));
   const oldCwd = process.cwd();
@@ -617,7 +660,10 @@ test('sessions: relative PI_CODING_AGENT_DIR resolves consistently against proce
   const slug = realOther.replace(/^[/\\]+/, '').replace(/[/\\:]/g, '-');
   const sessDir = join(work, 'rel-agent', 'sessions', '--' + slug + '--');
   await mkdir(sessDir, {recursive: true});
-  await writeFile(join(sessDir, 'rel.jsonl'), JSON.stringify({type: 'session', id: 'rel-1', cwd: realOther}) + '\n');
+  await writeFile(
+    join(sessDir, 'rel.jsonl'),
+    JSON.stringify({type: 'session', id: 'rel-1', cwd: realOther}) + '\n',
+  );
   const listed = await listSessions(otherCwd);
   assert.equal(listed.length, 1);
   assert.equal(listed[0].id, 'rel-1');
@@ -639,7 +685,7 @@ test('sessions: relative PI_CODING_AGENT_DIR resolves consistently against proce
 // git (src/git.ts)
 // ============================================================================
 
-test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without double-counting, non-git dirs, and checkoutBranch does not hang on stdin hooks', async t => {
+test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without double-counting, non-git dirs, and checkoutBranch does not hang on stdin hooks', async (t) => {
   const nonGit = await mkdtemp(join(tmpdir(), 'pi-nongit-'));
   const repo = await mkdtemp(join(tmpdir(), 'pi-git-core-'));
   t.after(async () => {
@@ -649,16 +695,34 @@ test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without do
 
   assert.deepEqual(await gitSummary(nonGit), {});
 
-  const run = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd: repo, encoding: 'utf8', stdio: 'pipe',
-  }).trim();
+  const run = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'core.hooksPath=/dev/null',
+        ...args,
+      ],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      },
+    ).trim();
 
   run('init', '-b', 'main');
   await writeFile(join(repo, '中文文件.txt'), 'line1\n');
   const s1 = await gitSummary(repo);
   assert.deepEqual(s1.branch, {name: 'main', detached: false});
   assert.equal(s1.git?.untracked, 1);
-  assert.ok(s1.git?.files.some(f => f.includes('中文文件.txt')), 'Chinese filename should not be octal-escaped');
+  assert.ok(
+    s1.git?.files.some((f) => f.includes('中文文件.txt')),
+    'Chinese filename should not be octal-escaped',
+  );
 
   run('add', '中文文件.txt');
   run('commit', '--no-gpg-sign', '-m', 'base');
@@ -670,7 +734,11 @@ test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without do
   run('commit', '--no-gpg-sign', '-am', 'main');
 
   // Create a genuine UU merge conflict and verify it is NOT double-counted as both staged & modified
-  try { run('merge', 'other'); } catch { /* expected conflict */ }
+  try {
+    run('merge', 'other');
+  } catch {
+    /* expected conflict */
+  }
   const summaryConflict = await gitSummary(repo);
   const statusConflict = await gitStatus(repo);
   assert.equal(summaryConflict.git?.staged, 0);
@@ -681,14 +749,16 @@ test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without do
 
   // Verify gitDiffIndex shows unescaped Chinese filename
   await writeFile(join(repo, '中文文件.txt'), 'edited\n');
-  const review = (await gitDiffIndex(repo)).map(f=>f.path);
+  const review = (await gitDiffIndex(repo)).map((f) => f.path);
   assert.ok(review.includes('中文文件.txt'));
   run('restore', '中文文件.txt');
 
   // Verify checkoutBranch closes stdin so a post-checkout hook trying to read stdin never hangs
   const hooksDir = join(repo, '.test-hooks');
   await mkdir(hooksDir, {recursive: true});
-  await writeFile(join(hooksDir, 'post-checkout'), '#!/bin/sh\nread -r line || true\nexit 0\n', {mode: 0o755});
+  await writeFile(join(hooksDir, 'post-checkout'), '#!/bin/sh\nread -r line || true\nexit 0\n', {
+    mode: 0o755,
+  });
   run('config', 'core.hooksPath', hooksDir);
   await checkoutBranch(repo, 'other');
   assert.deepEqual((await gitSummary(repo)).branch, {name: 'other', detached: false});
@@ -700,7 +770,7 @@ test('gitSummary & gitStatus handle Chinese paths, unmerged conflicts without do
 
 test('openWorkspace uses context.session (never block) for client ls -s, and openInRex guards leading-dash targets', async () => {
   const calls = [];
-  await openWorkspace(rexContext({REX_BLOCK: 'block:1', REX_SESSION: 'sess:9'}), async args => {
+  await openWorkspace(rexContext({REX_BLOCK: 'block:1', REX_SESSION: 'sess:9'}), async (args) => {
     calls.push(args);
     if (args[0] === 'block') return '{}'; // no owner -> triggers client ls fallback
     if (args[0] === 'client') return JSON.stringify({clients: [{client_id: 'app:1', info: {kind: 'app'}}]});
@@ -713,7 +783,7 @@ test('openWorkspace uses context.session (never block) for client ls -s, and ope
   ]);
 
   const blockOnlyCalls = [];
-  await openWorkspace(rexContext({REX_BLOCK: 'block:2'}), async args => {
+  await openWorkspace(rexContext({REX_BLOCK: 'block:2'}), async (args) => {
     blockOnlyCalls.push(args);
     if (args[0] === 'block') throw new Error('unavailable');
     if (args[0] === 'client') return JSON.stringify({clients: [{client_id: 'app:2', info: {kind: 'app'}}]});
@@ -722,8 +792,14 @@ test('openWorkspace uses context.session (never block) for client ls -s, and ope
   assert.deepEqual(blockOnlyCalls[1], ['client', 'ls', '--json']);
 
   const openCalls = [];
-  await openInRex({client: 'c1'}, '-leading-dash.md', async args => { openCalls.push(args); return ''; });
-  await openInRex({client: 'c1'}, '/normal/file.md', async args => { openCalls.push(args); return ''; });
+  await openInRex({client: 'c1'}, '-leading-dash.md', async (args) => {
+    openCalls.push(args);
+    return '';
+  });
+  await openInRex({client: 'c1'}, '/normal/file.md', async (args) => {
+    openCalls.push(args);
+    return '';
+  });
   assert.deepEqual(openCalls, [
     ['-C', 'c1', 'open', '--', '-leading-dash.md'],
     ['-C', 'c1', 'open', '/normal/file.md'],

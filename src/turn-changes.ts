@@ -2,7 +2,13 @@ import {tr} from './locale.js';
 import {cleanText} from './text.js';
 import type {Item, ToolItem} from './transcript.js';
 
-export type TurnFileChange = {path: string; added: number; removed: number; writes?: number; unknown?: boolean};
+export type TurnFileChange = {
+  path: string;
+  added: number;
+  removed: number;
+  writes?: number;
+  unknown?: boolean;
+};
 type Patch = TurnFileChange & {lines: string[]};
 const patches = new WeakMap<ToolItem, Patch>();
 
@@ -54,8 +60,10 @@ export function recordedPatch(tool: ToolItem): Patch | undefined {
         lines.push(tr('未记录此次变更的差异', 'No diff recorded'));
         continue;
       }
-      const a = linesOf(before), b = linesOf(after);
-      let start = 0, end = 0;
+      const a = linesOf(before),
+        b = linesOf(after);
+      let start = 0,
+        end = 0;
       const limit = Math.min(a.length, b.length);
       while (start < limit && a[start] === b[start]) start++;
       while (end < limit - start && a.at(-end - 1) === b.at(-end - 1)) end++;
@@ -64,12 +72,21 @@ export function recordedPatch(tool: ToolItem): Patch | undefined {
       for (const line of a.slice(start, a.length - end)) lines.push('- ' + line);
       for (const line of b.slice(start, b.length - end)) lines.push('+ ' + line);
       for (const line of a.slice(a.length - end)) lines.push('  ' + line);
-      if (before.endsWith('\n') !== after.endsWith('\n')) lines.push(after.endsWith('\n') ? tr('增加末尾换行', 'Added final newline') : tr('删除末尾换行', 'Removed final newline'));
+      if (before.endsWith('\n') !== after.endsWith('\n'))
+        lines.push(
+          after.endsWith('\n')
+            ? tr('增加末尾换行', 'Added final newline')
+            : tr('删除末尾换行', 'Removed final newline'),
+        );
     }
   }
   const patch = {
-    path, lines, added: lines.filter(line => line.startsWith('+')).length,
-    removed: lines.filter(line => line.startsWith('-')).length, writes, unknown,
+    path,
+    lines,
+    added: lines.filter((line) => line.startsWith('+')).length,
+    removed: lines.filter((line) => line.startsWith('-')).length,
+    writes,
+    unknown,
   };
   patches.set(tool, patch);
   return patch;
@@ -113,6 +130,14 @@ export function changeStats(files: TurnFileChange[]): string {
   const added = files.reduce((sum, f) => sum + f.added, 0);
   const removed = files.reduce((sum, f) => sum + f.removed, 0);
   const writes = files.reduce((sum, f) => sum + (f.writes ?? 0), 0);
-  return [added && '+' + added, removed && '-' + removed, writes && tr('写入 ', 'Writes ') + writes + tr(' 次', ' times'),
-    files.some(f => f.unknown) && tr('缺少差异', 'Missing diff')].filter(Boolean).join(' ') || tr('无行差异', 'No line changes');
+  return (
+    [
+      added && '+' + added,
+      removed && '-' + removed,
+      writes && tr('写入 ', 'Writes ') + writes + tr(' 次', ' times'),
+      files.some((f) => f.unknown) && tr('缺少差异', 'Missing diff'),
+    ]
+      .filter(Boolean)
+      .join(' ') || tr('无行差异', 'No line changes')
+  );
 }

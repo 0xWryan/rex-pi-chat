@@ -18,7 +18,7 @@ async function fixture(t) {
   });
   await peer.server.start();
   const send = (request, signal) => callPeer(peer.server.socketPath, request, 2500, signal);
-  const waitFor = async predicate => {
+  const waitFor = async (predicate) => {
     for (let i = 0; i < 200; i++) {
       if (predicate(chat.snapshot().dialog)) return;
       await delay(5);
@@ -28,7 +28,7 @@ async function fixture(t) {
   return {chat, send, waitFor};
 }
 
-test('incoming tasks, handoffs, steering and status require independent approval', async t => {
+test('incoming tasks, handoffs, steering and status require independent approval', async (t) => {
   const {chat, send, waitFor} = await fixture(t);
   const calls = [];
   chat.prompt = async () => calls.push('prompt');
@@ -57,7 +57,7 @@ test('incoming tasks, handoffs, steering and status require independent approval
   assert.equal((await status).ok, true);
 });
 
-test('approval distinguishes sharing a reply from steering or submitting without a reply', async t => {
+test('approval distinguishes sharing a reply from steering or submitting without a reply', async (t) => {
   const {chat, send, waitFor} = await fixture(t);
   for (const phase of ['working', 'ready']) {
     const busy = phase === 'working';
@@ -69,7 +69,9 @@ test('approval distinguishes sharing a reply from steering or submitting without
     chat.steer = chat.prompt = start;
     for (const request of [
       ...(busy ? [{type: 'steer'}] : []),
-      {type: 'prompt', wait: false}, {type: 'prompt'}, {type: 'prompt', wait: true},
+      {type: 'prompt', wait: false},
+      {type: 'prompt'},
+      {type: 'prompt', wait: true},
     ]) {
       chat.set({phase, items: []});
       const pending = send({...request, steerIfBusy: busy, message: 'check', from: 'test'});
@@ -86,12 +88,16 @@ test('approval distinguishes sharing a reply from steering or submitting without
   }
 });
 
-test('an approved reply cannot follow a session change', async t => {
+test('an approved reply cannot follow a session change', async (t) => {
   const {chat, send, waitFor} = await fixture(t);
   chat.set({phase: 'ready', state: {sessionId: 'first'}});
   chat.prompt = async () => {
     chat.set({phase: 'working'});
-    chat.set({phase: 'ready', state: {sessionId: 'second'}, items: [{kind: 'assistant', id: 'a', text: 'unrelated'}]});
+    chat.set({
+      phase: 'ready',
+      state: {sessionId: 'second'},
+      items: [{kind: 'assistant', id: 'a', text: 'unrelated'}],
+    });
     return true;
   };
   const pending = send({type: 'prompt', message: 'review'});
@@ -102,20 +108,20 @@ test('an approved reply cannot follow a session change', async t => {
   assert.equal(response.reply, undefined);
 });
 
-test('a disconnected sender loses its approval and a stale dialog cannot run a task', async t => {
+test('a disconnected sender loses its approval and a stale dialog cannot run a task', async (t) => {
   const {chat, send, waitFor} = await fixture(t);
   const ac = new AbortController();
   const pending = send({type: 'prompt', message: 'check'}, ac.signal);
   await waitFor(Boolean);
   ac.abort();
   await assert.rejects(pending, {name: 'AbortError'});
-  await waitFor(dialog => !dialog);
+  await waitFor((dialog) => !dialog);
   const result = chat.confirmIncoming('task', 'pending');
   await chat.close();
   assert.equal(await result, false);
 });
 
-test('unanswered approval expires after 25 seconds', async t => {
+test('unanswered approval expires after 25 seconds', async (t) => {
   const {chat} = await fixture(t);
   t.mock.timers.enable({apis: ['setTimeout']});
   const approval = chat.confirmIncoming('task', 'pending');
@@ -127,7 +133,7 @@ test('unanswered approval expires after 25 seconds', async t => {
   t.mock.timers.reset();
 });
 
-test('busy requests without steering fail before approval and history changes cancel pending approval', async t => {
+test('busy requests without steering fail before approval and history changes cancel pending approval', async (t) => {
   const {chat, send, waitFor} = await fixture(t);
   chat.set({phase: 'working'});
   const response = await send({type: 'prompt', message: 'review', wait: false});
@@ -136,7 +142,9 @@ test('busy requests without steering fail before approval and history changes ca
   assert.equal(chat.snapshot().dialog, undefined);
   const pending = send({type: 'prompt', message: 'review', steerIfBusy: true, wait: false});
   await waitFor(Boolean);
-  chat.rpc.call = async () => { throw new Error('history unavailable'); };
+  chat.rpc.call = async () => {
+    throw new Error('history unavailable');
+  };
   await assert.rejects(chat.loadHistory(), /history unavailable/);
   assert.equal(chat.snapshot().dialog, undefined);
   assert.equal((await pending).ok, false);

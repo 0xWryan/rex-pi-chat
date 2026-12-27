@@ -4,7 +4,8 @@ import {useEffect, useRef} from 'react';
 export function useResetOnChange(keys: readonly unknown[], reset: () => void) {
   const previous = useRef(keys);
   useEffect(() => {
-    const changed = keys.length !== previous.current.length || keys.some((key, i) => !Object.is(previous.current[i], key));
+    const changed =
+      keys.length !== previous.current.length || keys.some((key, i) => !Object.is(previous.current[i], key));
     previous.current = keys;
     if (changed) reset();
   });

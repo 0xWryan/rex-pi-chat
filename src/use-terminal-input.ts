@@ -2,10 +2,26 @@ import {defaultKeys, type Shortcut} from './shortcuts.js';
 import {tr} from './locale.js';
 import {usePaste} from 'ink';
 import {useEffect, useEffectEvent, useRef, useState, type RefObject} from 'react';
-import {clamp, clampDragPoint, MAX_ATTACHMENT_SESSIONS, mergeAttachments, setBoundedMap, type MenuKind} from './app-helpers.js';
+import {
+  clamp,
+  clampDragPoint,
+  MAX_ATTACHMENT_SESSIONS,
+  mergeAttachments,
+  setBoundedMap,
+  type MenuKind,
+} from './app-helpers.js';
 import {maxBytes, readAttachments, type Picture} from './attachments.js';
 import {type Chat, type Snapshot} from './chat.js';
-import {editorView, insert, pasteDraft, recordDraftChange, replaceSlash, selectAll, selectionRange, type Draft} from './editor.js';
+import {
+  editorView,
+  insert,
+  pasteDraft,
+  recordDraftChange,
+  replaceSlash,
+  selectAll,
+  selectionRange,
+  type Draft,
+} from './editor.js';
 import {type measurePanel, modalDragSurface, type ChoicePanel} from './panels.js';
 import {LAYER, Pointer, type Point} from './pointer.js';
 import {parseDraggedPaths, resolvePastedPaths} from './references.js';
@@ -22,44 +38,118 @@ import {type useCompletions} from './use-completions.js';
 import {useResetOnChange} from './use-reset-on-change.js';
 
 type TerminalOptions = {
-  terminal: TerminalInput; chat: Chat; state: Snapshot; pointer: Pointer;
+  terminal: TerminalInput;
+  chat: Chat;
+  state: Snapshot;
+  pointer: Pointer;
   viewport: ReturnType<typeof useChatLayout>;
   sessionEditor: ReturnType<typeof useSessionEditor>;
   completions: ReturnType<typeof useCompletions>;
   dialog: ReturnType<typeof useDialogState>;
-  panel?: ChoicePanel; modal?: ReturnType<typeof measurePanel>; safeSelection: number;
-  uiSettings: UiSettings; nativeSelect: boolean;
-  find?: Draft; setFind: (draft: Draft) => void; setMatchIndex: (index:number)=>void;
-  focus: string; setFocus: (focus:'draft')=>void;
-  preview?: Picture; setPreview: (picture?: Picture)=>void;
-  expandedReply?: ChatRow['reply']; setExpandedReply: (reply?:ChatRow['reply'])=>void;
-  setPalette: (palette: ReturnType<typeof applyScheme>)=>void;
-  setFeedback: (feedback: Feedback)=>void; showFeedback: ShowFeedback;
+  panel?: ChoicePanel;
+  modal?: ReturnType<typeof measurePanel>;
+  safeSelection: number;
+  uiSettings: UiSettings;
+  nativeSelect: boolean;
+  find?: Draft;
+  setFind: (draft: Draft) => void;
+  setMatchIndex: (index: number) => void;
+  focus: string;
+  setFocus: (focus: 'draft') => void;
+  preview?: Picture;
+  setPreview: (picture?: Picture) => void;
+  expandedReply?: ChatRow['reply'];
+  setExpandedReply: (reply?: ChatRow['reply']) => void;
+  setPalette: (palette: ReturnType<typeof applyScheme>) => void;
+  setFeedback: (feedback: Feedback) => void;
+  showFeedback: ShowFeedback;
   resolvingPastes: RefObject<number>;
-  shortcut: (action?: Shortcut)=>void;
-  openMenu: (kind: MenuKind)=>void; closeMenu: ()=>void;
-  scroll: (delta:number)=>void; copyText: (text:string,success:()=>void)=>void;
+  shortcut: (action?: Shortcut) => void;
+  openMenu: (kind: MenuKind) => void;
+  closeMenu: () => void;
+  scroll: (delta: number) => void;
+  copyText: (text: string, success: () => void) => void;
 };
 
 export function useTerminalInput(options: TerminalOptions) {
-  const {chat,terminal,state,pointer,viewport,sessionEditor,completions,dialog,panel,modal,safeSelection,uiSettings,
-    nativeSelect,find,setFind,setMatchIndex,focus,setFocus,preview,setPreview,expandedReply,setExpandedReply,setPalette,
-    setFeedback,showFeedback,resolvingPastes,shortcut,openMenu,closeMenu,scroll,copyText} = options;
-  const {columns,height,layout,editor,draftWidth,small,top,content,currentMatch} = viewport;
-  const {menu,setSelection,setField,setQuery,showOptions} = dialog;
-  const {value,currentValue,setValue,draftHistoryRef,historyIndex,setStartupSend,liveFileKey,fileKey,attachmentsRef,setAttachments} = sessionEditor;
-  const {slash,mention,slashOpen,mentionOpen,slashMatches,mentionItems,setSlashSelection,setMentionSelection,
-    setDismissedSlashStart,setDismissedMentionStart} = completions;
+  const {
+    chat,
+    terminal,
+    state,
+    pointer,
+    viewport,
+    sessionEditor,
+    completions,
+    dialog,
+    panel,
+    modal,
+    safeSelection,
+    uiSettings,
+    nativeSelect,
+    find,
+    setFind,
+    setMatchIndex,
+    focus,
+    setFocus,
+    preview,
+    setPreview,
+    expandedReply,
+    setExpandedReply,
+    setPalette,
+    setFeedback,
+    showFeedback,
+    resolvingPastes,
+    shortcut,
+    openMenu,
+    closeMenu,
+    scroll,
+    copyText,
+  } = options;
+  const {columns, height, layout, editor, draftWidth, small, top, content, currentMatch} = viewport;
+  const {menu, setSelection, setField, setQuery, showOptions} = dialog;
+  const {
+    value,
+    currentValue,
+    setValue,
+    draftHistoryRef,
+    historyIndex,
+    setStartupSend,
+    liveFileKey,
+    fileKey,
+    attachmentsRef,
+    setAttachments,
+  } = sessionEditor;
+  const {
+    slash,
+    mention,
+    slashOpen,
+    mentionOpen,
+    slashMatches,
+    mentionItems,
+    setSlashSelection,
+    setMentionSelection,
+    setDismissedSlashStart,
+    setDismissedMentionStart,
+  } = completions;
   const extension = state.dialog;
   const sessionId = state.state?.sessionId;
   const [highlight, setHighlight] = useState<Range>();
   const [modalHighlight, setModalHighlight] = useState<Range>();
   const modalDragRef = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
   const drag = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
-  const draftDrag = useRef<{
-    view: ReturnType<typeof editorView>; anchor: number; text: string; origin: Point;
-    top: number; moved: boolean; pointer: Point; timer?: ReturnType<typeof setInterval>;
-  } | undefined>(undefined);
+  const draftDrag = useRef<
+    | {
+        view: ReturnType<typeof editorView>;
+        anchor: number;
+        text: string;
+        origin: Point;
+        top: number;
+        moved: boolean;
+        pointer: Point;
+        timer?: ReturnType<typeof setInterval>;
+      }
+    | undefined
+  >(undefined);
   useResetOnChange([sessionId, columns, height, menu, extension, nativeSelect, preview], () => {
     endDraftDrag();
     drag.current = undefined;
@@ -69,7 +159,10 @@ export function useTerminalInput(options: TerminalOptions) {
   });
   function copyDraftSelection() {
     const {start, end} = selectionRange(value);
-    if (end > start) copyText(value.text.slice(start, end), () => showFeedback(tr('已复制选中内容', 'Selection copied'), 'success'));
+    if (end > start)
+      copyText(value.text.slice(start, end), () =>
+        showFeedback(tr('已复制选中内容', 'Selection copied'), 'success'),
+      );
   }
 
   function cutDraftSelection() {
@@ -80,14 +173,19 @@ export function useTerminalInput(options: TerminalOptions) {
       // Clipboard writes may finish after the selection or session changed.
       const current = currentValue.current;
       const range = selectionRange(current);
-      if (current.text !== value.text || range.start !== start || range.end !== end || liveFileKey() !== fileKey) {
+      if (
+        current.text !== value.text ||
+        range.start !== start ||
+        range.end !== end ||
+        liveFileKey() !== fileKey
+      ) {
         showFeedback(tr('选区已变化，仅复制原选区', 'Selection changed. Original text copied only'));
         return;
       }
       const next = insert(current, '');
       historyIndex.current = -1;
       draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, current, next, 'other');
-      setValue(old => old === current ? next : old);
+      setValue((old) => (old === current ? next : old));
       showFeedback(tr('已剪切选中内容', 'Selection cut'), 'success');
     });
   }
@@ -97,11 +195,19 @@ export function useTerminalInput(options: TerminalOptions) {
     draftDrag.current = undefined;
   }
 
-  usePaste(text => {
+  usePaste((text) => {
     if (small || preview) return;
-    if (panel?.field) setField(old => insert(old, extension?.method === 'input' || menu?.kind === 'rename' || menu?.kind === 'peerName' ? oneLine(text) : text));
+    if (panel?.field)
+      setField((old) =>
+        insert(
+          old,
+          extension?.method === 'input' || menu?.kind === 'rename' || menu?.kind === 'peerName'
+            ? oneLine(text)
+            : text,
+        ),
+      );
     else if (panel?.search) {
-      setQuery(old => insert(old, oneLine(text)));
+      setQuery((old) => insert(old, oneLine(text)));
       setSelection(0);
     } else if (!panel && find) {
       setFind(insert(find, oneLine(text)));
@@ -110,7 +216,7 @@ export function useTerminalInput(options: TerminalOptions) {
       const inShellMode = currentValue.current.text.trimStart().startsWith('!');
       if (inShellMode || !parseDraggedPaths(text)) {
         historyIndex.current = -1;
-        setValue(old => {
+        setValue((old) => {
           const next = pasteDraft(old, text);
           draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, old, next, 'other');
           return next;
@@ -120,61 +226,81 @@ export function useTerminalInput(options: TerminalOptions) {
       const pasteSession = liveFileKey();
       resolvingPastes.current++;
       setStartupSend(undefined);
-      void resolvePastedPaths(text, chat.options.cwd).then(async resolved => {
-        if (liveFileKey() !== pasteSession) return;
-        if (!resolved) {
-          historyIndex.current = -1;
-          setValue(old => pasteDraft(old, text));
-          return;
-        }
-        const notes: string[] = [];
-        if (resolved.imagePaths.length > 0) {
-          try {
-            const added = await readAttachments(resolved.imagePaths);
-            if (liveFileKey() !== pasteSession) return;
-            if (added.length) {
-              const existing = attachmentsRef.current.get(pasteSession) ?? [];
-              const merged = mergeAttachments(existing, added, 'append', maxBytes);
-              if (merged.overflow) {
-                showFeedback(tr('图片附件合计超过 16 MiB，未添加', 'Images exceed 16 MiB'), 'warning');
-              } else {
-                const nextMap = setBoundedMap(attachmentsRef.current, pasteSession, merged.files, MAX_ATTACHMENT_SESSIONS);
-                attachmentsRef.current = nextMap;
-                setAttachments(nextMap);
-                notes.push(tr(`已挂载 ${added.length} 张图片 (${added.map(f => f.name).join(', ')})`, `Attached ${added.length} images (${added.map(f => f.name).join(', ')})`));
-              }
-            }
-          } catch (error) {
-            if (liveFileKey() !== pasteSession) return;
-            showFeedback(tr('挂载图片失败 · ', 'Image failed · ') + errorText(error), 'warning');
-          }
-        }
-        const mentionTokens = resolved.mentions.map(rel => '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel));
-        const inlineParts = [...mentionTokens, ...resolved.passthrough];
-        if (inlineParts.length > 0) {
+      void resolvePastedPaths(text, chat.options.cwd)
+        .then(async (resolved) => {
           if (liveFileKey() !== pasteSession) return;
-          const joined = inlineParts.join(' ');
-          historyIndex.current = -1;
-          setValue(old => {
-            const before = old.text.slice(0, old.cursor);
-            const trail = old.text[old.cursor] === ' ' ? '' : ' ';
-            // If the user already typed a trailing standalone '@' right before dropping a workspace file, replace it instead of producing '@ @path'.
-            if (mentionTokens.length > 0 && /(?:^|[\s\p{Script=Han}，。！？、；：（）])@$/u.test(before)) {
-              return replaceSlash(old, old.cursor - 1, joined + trail);
-            }
-            const lead = /\S$/.test(before) ? ' ' : '';
-            return insert(old, lead + joined + trail);
-          });
-          if (mentionTokens.length > 0) {
-            notes.push(tr('已转为引用 ', 'Referenced ') + `${mentionTokens.slice(0, 3).join(' ')}${mentionTokens.length > 3 ? ` +${mentionTokens.length - 3}` : ''}`);
+          if (!resolved) {
+            historyIndex.current = -1;
+            setValue((old) => pasteDraft(old, text));
+            return;
           }
-        }
-        if (notes.length > 0) showFeedback(notes.join(' · '), 'success');
-      }).catch(() => {
-        if (liveFileKey() !== pasteSession) return;
-        historyIndex.current = -1;
-        setValue(old => pasteDraft(old, text));
-      }).finally(() => { resolvingPastes.current--; });
+          const notes: string[] = [];
+          if (resolved.imagePaths.length > 0) {
+            try {
+              const added = await readAttachments(resolved.imagePaths);
+              if (liveFileKey() !== pasteSession) return;
+              if (added.length) {
+                const existing = attachmentsRef.current.get(pasteSession) ?? [];
+                const merged = mergeAttachments(existing, added, 'append', maxBytes);
+                if (merged.overflow) {
+                  showFeedback(tr('图片附件合计超过 16 MiB，未添加', 'Images exceed 16 MiB'), 'warning');
+                } else {
+                  const nextMap = setBoundedMap(
+                    attachmentsRef.current,
+                    pasteSession,
+                    merged.files,
+                    MAX_ATTACHMENT_SESSIONS,
+                  );
+                  attachmentsRef.current = nextMap;
+                  setAttachments(nextMap);
+                  notes.push(
+                    tr(
+                      `已挂载 ${added.length} 张图片 (${added.map((f) => f.name).join(', ')})`,
+                      `Attached ${added.length} images (${added.map((f) => f.name).join(', ')})`,
+                    ),
+                  );
+                }
+              }
+            } catch (error) {
+              if (liveFileKey() !== pasteSession) return;
+              showFeedback(tr('挂载图片失败 · ', 'Image failed · ') + errorText(error), 'warning');
+            }
+          }
+          const mentionTokens = resolved.mentions.map(
+            (rel) => '@' + (/\s/.test(rel) ? JSON.stringify(rel) : rel),
+          );
+          const inlineParts = [...mentionTokens, ...resolved.passthrough];
+          if (inlineParts.length > 0) {
+            if (liveFileKey() !== pasteSession) return;
+            const joined = inlineParts.join(' ');
+            historyIndex.current = -1;
+            setValue((old) => {
+              const before = old.text.slice(0, old.cursor);
+              const trail = old.text[old.cursor] === ' ' ? '' : ' ';
+              // If the user already typed a trailing standalone '@' right before dropping a workspace file, replace it instead of producing '@ @path'.
+              if (mentionTokens.length > 0 && /(?:^|[\s\p{Script=Han}，。！？、；：（）])@$/u.test(before)) {
+                return replaceSlash(old, old.cursor - 1, joined + trail);
+              }
+              const lead = /\S$/.test(before) ? ' ' : '';
+              return insert(old, lead + joined + trail);
+            });
+            if (mentionTokens.length > 0) {
+              notes.push(
+                tr('已转为引用 ', 'Referenced ') +
+                  `${mentionTokens.slice(0, 3).join(' ')}${mentionTokens.length > 3 ? ` +${mentionTokens.length - 3}` : ''}`,
+              );
+            }
+          }
+          if (notes.length > 0) showFeedback(notes.join(' · '), 'success');
+        })
+        .catch(() => {
+          if (liveFileKey() !== pasteSession) return;
+          historyIndex.current = -1;
+          setValue((old) => pasteDraft(old, text));
+        })
+        .finally(() => {
+          resolvingPastes.current--;
+        });
     }
   });
 
@@ -184,7 +310,13 @@ export function useTerminalInput(options: TerminalOptions) {
   const updateDraftDrag = useEffectEvent((phase: 'drag' | 'release' | 'scroll') => {
     const active = draftDrag.current;
     if (!active) return;
-    const {view, origin, pointer: {x, y}, anchor, text} = active;
+    const {
+      view,
+      origin,
+      pointer: {x, y},
+      anchor,
+      text,
+    } = active;
     if (panel || find || text !== currentValue.current.text) return endDraftDrag();
     active.moved ||= x !== origin.x || y !== origin.y;
     if (phase === 'release') {
@@ -228,8 +360,15 @@ export function useTerminalInput(options: TerminalOptions) {
     if (event.kind !== 'help' && event.kind !== 'settings' && event.kind !== 'wheel') {
       const x = event.x - layout.laneLeft;
       const y = event.y - layout.inputY;
-      const inChat = !panel && !slashOpen && !mentionOpen && (state.items.length > 0 || Boolean(state.pending)) && x >= 2 && x < layout.lane - 2
-        && event.y >= layout.chatY && event.y < layout.chatY + layout.chatRows;
+      const inChat =
+        !panel &&
+        !slashOpen &&
+        !mentionOpen &&
+        (state.items.length > 0 || Boolean(state.pending)) &&
+        x >= 2 &&
+        x < layout.lane - 2 &&
+        event.y >= layout.chatY &&
+        event.y < layout.chatY + layout.chatRows;
       if (expandedReply && event.kind === 'click' && !inChat) setExpandedReply(undefined);
       const inDraft = !panel && !find && x >= 1 && x < layout.lane - 1 && y >= 0 && y < layout.inputRows;
       if (event.kind === 'context') {
@@ -237,10 +376,17 @@ export function useTerminalInput(options: TerminalOptions) {
         if (inDraft && value.text) {
           setFocus('draft');
           showOptions('draft', [
-            {label: tr('复制', 'Copy'), tone: value.anchor === undefined ? 'muted' : 'text',
-              action: value.anchor === undefined ? undefined : copyDraftSelection},
-            {label: tr('剪切', 'Cut'), detail: '⌘X', tone: value.anchor === undefined ? 'muted' : 'text',
-              action: value.anchor === undefined ? undefined : cutDraftSelection},
+            {
+              label: tr('复制', 'Copy'),
+              tone: value.anchor === undefined ? 'muted' : 'text',
+              action: value.anchor === undefined ? undefined : copyDraftSelection,
+            },
+            {
+              label: tr('剪切', 'Cut'),
+              detail: '⌘X',
+              tone: value.anchor === undefined ? 'muted' : 'text',
+              action: value.anchor === undefined ? undefined : cutDraftSelection,
+            },
             {label: tr('全选', 'Select all'), action: () => setValue(selectAll(value))},
           ]);
           if (value.anchor === undefined) setSelection(2);
@@ -255,12 +401,20 @@ export function useTerminalInput(options: TerminalOptions) {
           setFocus('draft');
           const origin = {x: Math.max(0, x - 4), y};
           const hit = editor.clicked(origin.x, y, 'drag');
-          draftDrag.current = {view: editor, anchor: hit.cursor, text: value.text, origin,
-            pointer: origin, top: editor.top, moved: false};
+          draftDrag.current = {
+            view: editor,
+            anchor: hit.cursor,
+            text: value.text,
+            origin,
+            pointer: origin,
+            top: editor.top,
+            moved: false,
+          };
           setValue({...hit, selectionTop: editor.top});
           return;
         }
-        if (!panel && value.anchor !== undefined) setValue({...value, anchor: undefined, selectionTop: undefined});
+        if (!panel && value.anchor !== undefined)
+          setValue({...value, anchor: undefined, selectionTop: undefined});
       } else if (draftDrag.current) {
         draftDrag.current.pointer = {x: Math.max(0, x - 4), y};
         updateDraftDrag(event.kind);
@@ -271,7 +425,9 @@ export function useTerminalInput(options: TerminalOptions) {
         if (event.kind === 'click') {
           modalDragRef.current = undefined;
           setModalHighlight(undefined);
-          const origin = surface ? modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, false) : undefined;
+          const origin = surface
+            ? modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, false)
+            : undefined;
           if (origin) {
             modalDragRef.current = {origin, screenOrigin: {x: event.x, y: event.y}, moved: false};
             return;
@@ -286,7 +442,8 @@ export function useTerminalInput(options: TerminalOptions) {
           }
           const {origin, screenOrigin} = modalDragRef.current;
           modalDragRef.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
-          const head = modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, true) ?? origin;
+          const head =
+            modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, true) ?? origin;
           const span = range(origin, head);
           if (modalDragRef.current.moved) setModalHighlight(span);
           if (event.kind === 'release') {
@@ -295,7 +452,10 @@ export function useTerminalInput(options: TerminalOptions) {
             if (!moved) pointer.press(event, 'dialog');
             else {
               const text = modalSelectedText(surface.lines, span);
-              if (text) copyText(text, () => setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success'}));
+              if (text)
+                copyText(text, () =>
+                  setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success'}),
+                );
               setModalHighlight(undefined);
             }
           }
@@ -325,7 +485,9 @@ export function useTerminalInput(options: TerminalOptions) {
           } else {
             const text = selectedText(content, layout.lane - 4, span);
             if (text) {
-              copyText(text, () => setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}));
+              copyText(text, () =>
+                setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}),
+              );
             }
             setHighlight(undefined);
           }
@@ -346,11 +508,15 @@ export function useTerminalInput(options: TerminalOptions) {
     } else if (event.kind === 'wheel') {
       if (panel) {
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
-        setSelection(old => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
+        setSelection((old) => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
       } else if (slashOpen) {
-        setSlashSelection(old => clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1));
+        setSlashSelection((old) =>
+          clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1),
+        );
       } else if (mentionOpen) {
-        setMentionSelection(old => clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1));
+        setMentionSelection((old) =>
+          clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1),
+        );
       } else if (!(find && currentMatch)) {
         scroll(event.delta);
       }
@@ -371,8 +537,7 @@ export function useTerminalInput(options: TerminalOptions) {
   });
 
   // Trackpad gestures can drift across cells without changing the scroll target.
-  const wheelRegion = useEffectEvent(() =>
-    panel || slashOpen || mentionOpen ? 'menu' : 'chat');
+  const wheelRegion = useEffectEvent(() => (panel || slashOpen || mentionOpen ? 'menu' : 'chat'));
   useEffect(() => {
     const unsubscribe = terminal.listen(terminalEvent, wheelRegion);
     if (process.stdout.isTTY) process.stdout.write(schemeOn);

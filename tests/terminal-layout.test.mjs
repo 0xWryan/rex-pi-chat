@@ -26,37 +26,78 @@ function screen(component, props, columns) {
 
 test('unified headers are metadata, but identical prefixes in hunks are real changes', () => {
   const diff = [
-    '', 'Index: a', '===', '--- a/a', '+++ b/a', '@@ -1 +1 @@', '--- comment', '+++ foo',
-    'diff --git a/b b/b', '--- a/b', '+++ b/b', '@@ -1 +1 @@', '-old', '+new',
+    '',
+    'Index: a',
+    '===',
+    '--- a/a',
+    '+++ b/a',
+    '@@ -1 +1 @@',
+    '--- comment',
+    '+++ foo',
+    'diff --git a/b b/b',
+    '--- a/b',
+    '+++ b/b',
+    '@@ -1 +1 @@',
+    '-old',
+    '+new',
   ].join('\n');
-  const tool = {id: 'edit', kind: 'tool', name: 'edit', status: 'done', args: {path: 'a'}, output: '', details: {diff}};
+  const tool = {
+    id: 'edit',
+    kind: 'tool',
+    name: 'edit',
+    status: 'done',
+    args: {path: 'a'},
+    output: '',
+    details: {diff},
+  };
   const items = [tool, {kind: 'assistant', text: 'done', id: 'reply', reply: {turnIndex: 0}}];
   assert.deepEqual(turnFileChanges(items, 1), [{path: 'a', added: 2, removed: 2}]);
   const lines = turnPreviews(items, 1).get('a');
-  assert.deepEqual(lines.filter(line => /^[+-]/.test(line)), ['--- comment', '+++ foo', '-old', '+new']);
+  assert.deepEqual(
+    lines.filter((line) => /^[+-]/.test(line)),
+    ['--- comment', '+++ foo', '-old', '+new'],
+  );
   const preview = formatSplitPreview(['a', ...lines], 64, true);
-  assert.equal(preview.find(row => row.text === '--- comment').tone, 'error');
-  assert.equal(preview.find(row => row.text === '+++ foo').tone, 'success');
+  assert.equal(preview.find((row) => row.text === '--- comment').tone, 'error');
+  assert.equal(preview.find((row) => row.text === '+++ foo').tone, 'success');
   const rows = chatRows(items, 64, new Set(['edit']), 'changes:reply');
-  assert.equal(rows.find(row => row.text === '+++ foo').surface, color.diffAddBg);
-  assert.equal(rows.find(row => row.turnFiles).surface, color.selected);
+  assert.equal(rows.find((row) => row.text === '+++ foo').surface, color.diffAddBg);
+  assert.equal(rows.find((row) => row.turnFiles).surface, color.selected);
 });
 
 test('unknown edit keeps original arguments visible when expanded', () => {
-  const tool = {id: 'e', kind: 'tool', name: 'edit', status: 'done', output: '', args: {path: 'a', instruction: 'rename user'}};
+  const tool = {
+    id: 'e',
+    kind: 'tool',
+    name: 'edit',
+    status: 'done',
+    output: '',
+    args: {path: 'a', instruction: 'rename user'},
+  };
   const rows = chatRows([tool], 64, new Set(['e']));
-  assert.ok(rows.some(row => row.text === '参数'));
-  assert.ok(rows.some(row => row.text.includes('rename user')));
-  assert.ok(!rows.some(row => row.text === '变更预览'));
+  assert.ok(rows.some((row) => row.text === '参数'));
+  assert.ok(rows.some((row) => row.text.includes('rename user')));
+  assert.ok(!rows.some((row) => row.text === '变更预览'));
 });
 
 test('empty composer right-aligns shortcuts and hides them when IME space is limited', () => {
   for (const columns of [32, 80]) {
     const layout = layoutFor(columns, 24);
-    const render = value => screen(Composer, {
-      layout, value, view: {rows: [value], lineCount: 1}, focused: true,
-      model: 'Example', thinking: 'High', ready: true, busy: false,
-    }, columns);
+    const render = (value) =>
+      screen(
+        Composer,
+        {
+          layout,
+          value,
+          view: {rows: [value], lineCount: 1},
+          focused: true,
+          model: 'Example',
+          thinking: 'High',
+          ready: true,
+          busy: false,
+        },
+        columns,
+      );
     const [border, input] = render('').split('\n');
     assert.match(border, /^╭─+╮$/);
     assert.equal(widthOf(border), layout.lane);
@@ -70,33 +111,51 @@ test('empty composer right-aligns shortcuts and hides them when IME space is lim
 
 test('non-guidable work and stopping show no idle or steer affordance', () => {
   for (const columns of [32, 48, 80]) {
-    const props = {layout: layoutFor(columns, 24), value: '', view: {rows: [''], lineCount: 1},
-      model: 'Example', thinking: 'High', busy: true, canGuide: false, ready: false};
+    const props = {
+      layout: layoutFor(columns, 24),
+      value: '',
+      view: {rows: [''], lineCount: 1},
+      model: 'Example',
+      thinking: 'High',
+      busy: true,
+      canGuide: false,
+      ready: false,
+    };
     const busy = screen(Composer, props, columns);
     assert.match(busy, /任务运行中 · Esc 停止/);
     assert.doesNotMatch(busy, /引导|排队|输入消息|正在连接/);
     assert.match(screen(Composer, {...props, stopping: true}, columns), /正在停止任务/);
-    assert.match(screen(Composer, {...props, value: 'abc', view: {rows: ['abc'], lineCount: 1}}, columns), /运行中/);
+    assert.match(
+      screen(Composer, {...props, value: 'abc', view: {rows: ['abc'], lineCount: 1}}, columns),
+      /运行中/,
+    );
   }
 });
 
 test('streamed text, thinking and tools retain content order on completion and interruption', () => {
   const content = [
-    {type: 'thinking', thinking: 'A'}, {type: 'text', text: 'one'}, {type: 'text', text: 'two'},
-    {type: 'thinking', thinking: 'B'}, {type: 'text', text: 'three'},
-    {type: 'toolCall', id: 'read-1', name: 'read', arguments: {}}, {type: 'text', text: 'four'},
+    {type: 'thinking', thinking: 'A'},
+    {type: 'text', text: 'one'},
+    {type: 'text', text: 'two'},
+    {type: 'thinking', thinking: 'B'},
+    {type: 'text', text: 'three'},
+    {type: 'toolCall', id: 'read-1', name: 'read', arguments: {}},
+    {type: 'text', text: 'four'},
   ];
   for (const abort of [false, true]) {
     const tr = new Transcript();
     for (const [contentIndex, block] of content.entries()) {
-      tr.update({assistantMessageEvent: block.type === 'toolCall'
-        ? {type: 'toolcall_end', contentIndex, toolCall: block}
-        : {type: block.type + '_end', contentIndex, content: block[block.type]}});
+      tr.update({
+        assistantMessageEvent:
+          block.type === 'toolCall'
+            ? {type: 'toolcall_end', contentIndex, toolCall: block}
+            : {type: block.type + '_end', contentIndex, content: block[block.type]},
+      });
     }
-    const order = () => tr.snapshot().map(item => item.text ?? item.id);
+    const order = () => tr.snapshot().map((item) => item.text ?? item.id);
     const expected = ['A', 'one\n\ntwo', 'B', 'three', 'read-1', 'four'];
     assert.deepEqual(order(), expected);
-    assert.equal(new Set(tr.snapshot().map(item => item.id)).size, expected.length);
+    assert.equal(new Set(tr.snapshot().map((item) => item.id)).size, expected.length);
     if (abort) tr.finish(true);
     else tr.message({role: 'assistant', content});
     assert.deepEqual(order(), expected);
@@ -104,7 +163,7 @@ test('streamed text, thinking and tools retain content order on completion and i
   }
 });
 
-test('a final-only thinking block cannot take the timing or expansion of a later exact match', t => {
+test('a final-only thinking block cannot take the timing or expansion of a later exact match', (t) => {
   let now = 100;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
@@ -112,29 +171,39 @@ test('a final-only thinking block cannot take the timing or expansion of a later
   now += 1400;
   tr.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 1, content: 'B'}});
   const [{id}] = tr.snapshot();
-  tr.message({role: 'assistant', content: ['A', 'B'].map(thinking => ({type: 'thinking', thinking}))});
+  tr.message({role: 'assistant', content: ['A', 'B'].map((thinking) => ({type: 'thinking', thinking}))});
   const [a, b] = tr.snapshot();
   assert.notEqual(a.id, id);
   assert.equal(a.durationMs, undefined);
   assert.equal(b.id, id);
   assert.equal(b.durationMs, 1400);
   const rows = createChatLayout()(tr.snapshot(), 64, new Set([id]));
-  assert.ok(rows.some(row => row.text === 'B'));
-  assert.ok(!rows.some(row => row.text === 'A'));
+  assert.ok(rows.some((row) => row.text === 'B'));
+  assert.ok(!rows.some((row) => row.text === 'A'));
 });
 
-test('missing thinking_end and renumbered content preserve distinct block timings', t => {
+test('missing thinking_end and renumbered content preserve distinct block timings', (t) => {
   let now = 100;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
-  const update = (type, contentIndex) => tr.update({assistantMessageEvent: {type, contentIndex, delta: 'x', content: 'x'}});
+  const update = (type, contentIndex) =>
+    tr.update({assistantMessageEvent: {type, contentIndex, delta: 'x', content: 'x'}});
   update('thinking_delta', 1);
   now += 400;
   update('thinking_end', 1);
   update('thinking_delta', 4);
   now += 800;
-  tr.message({role: 'assistant', content: [{type: 'thinking', thinking: 'x'}, {type: 'thinking', thinking: 'y'}]});
-  assert.deepEqual(tr.snapshot().map(item => item.durationMs), [400, 800]);
+  tr.message({
+    role: 'assistant',
+    content: [
+      {type: 'thinking', thinking: 'x'},
+      {type: 'thinking', thinking: 'y'},
+    ],
+  });
+  assert.deepEqual(
+    tr.snapshot().map((item) => item.durationMs),
+    [400, 800],
+  );
   update('thinking_delta', 0);
   now += 120;
   tr.finish(true);
@@ -144,41 +213,80 @@ test('missing thinking_end and renumbered content preserve distinct block timing
 test('successful bash retry crosses cached assistant boundaries without leaking into another cwd', () => {
   const layout = createChatLayout();
   const expanded = new Set();
-  const failed = {id: 'a', kind: 'tool', name: 'bash', status: 'failed', output: 'failed', args: {command: ' npm test ', timeout: 2}};
+  const failed = {
+    id: 'a',
+    kind: 'tool',
+    name: 'bash',
+    status: 'failed',
+    output: 'failed',
+    args: {command: ' npm test ', timeout: 2},
+  };
   const retry = {...failed, id: 'b', status: 'done', output: 'ok', args: {timeout: 60, command: 'npm test'}};
-  const history = [{kind: 'user', id: 'u', text: 'test'}, failed, {kind: 'assistant', id: 'mid', text: '再试一次'}];
+  const history = [
+    {kind: 'user', id: 'u', text: 'test'},
+    failed,
+    {kind: 'assistant', id: 'mid', text: '再试一次'},
+  ];
   const running = {...failed, id: 'c', status: 'running', args: {command: 'ls'}};
   const stream = {id: 'stream', kind: 'assistant', text: '完成'};
-  for (const tail of [[running], [retry, running], [retry, {kind: 'thinking', id: 'thinking-live', text: 'x', streaming: true}], [retry, stream]]) {
+  for (const tail of [
+    [running],
+    [retry, running],
+    [retry, {kind: 'thinking', id: 'thinking-live', text: 'x', streaming: true}],
+    [retry, stream],
+  ]) {
     const items = [...history, ...tail];
     const rows = layout(items, 60, expanded);
     assert.deepEqual(rows, chatRows(items, 60, expanded));
-    assert.equal(rows.find(row => row.tool === 'a').status.text, tail.includes(retry) ? '重试成功' : '✗ 失败');
+    assert.equal(
+      rows.find((row) => row.tool === 'a').status.text,
+      tail.includes(retry) ? '重试成功' : '✗ 失败',
+    );
   }
   const distinct = {...retry, args: {...retry.args, cwd: 'other'}};
-  assert.equal(layout([...history, distinct, running], 60, expanded).find(row => row.tool === 'a').status.text, '✗ 失败');
+  assert.equal(
+    layout([...history, distinct, running], 60, expanded).find((row) => row.tool === 'a').status.text,
+    '✗ 失败',
+  );
 });
 
 test('compact exploration summaries omit empty categories', () => {
   for (const name of ['read', 'grep']) {
-    const tools = ['a', 'b'].map(id => ({id, name, kind: 'tool', output: '', status: 'done'}));
+    const tools = ['a', 'b'].map((id) => ({id, name, kind: 'tool', output: '', status: 'done'}));
     assert.equal(chatRows(tools, 10, new Set())[0].text, name === 'read' ? '读取 2' : '检索 2');
   }
 });
 
-test('composer keeps modes visible and frames aligned across split widths and schemes', t => {
+test('composer keeps modes visible and frames aligned across split widths and schemes', (t) => {
   t.after(() => applyScheme('dark'));
   for (const theme of ['light', 'dark']) {
     applyScheme(theme);
     for (const columns of [32, 36, 48, 71, 80, 120]) {
       const layout = layoutFor(columns, 24);
-      for (const [value, hint] of [['', '排队'], ['继续', '引导'], ['!!ls', '仅本地'], ['!ls', '写入上下文']]) {
-        const frame = screen(Composer, {
-          layout, value, view: {rows: [value], lineCount: 1}, model: '测试模型 very long model name',
-          thinking: 'Minimal', busy: !value.startsWith('!'), ready: true,
-        }, columns);
+      for (const [value, hint] of [
+        ['', '排队'],
+        ['继续', '引导'],
+        ['!!ls', '仅本地'],
+        ['!ls', '写入上下文'],
+      ]) {
+        const frame = screen(
+          Composer,
+          {
+            layout,
+            value,
+            view: {rows: [value], lineCount: 1},
+            model: '测试模型 very long model name',
+            thinking: 'Minimal',
+            busy: !value.startsWith('!'),
+            ready: true,
+          },
+          columns,
+        );
         assert.ok(frame.includes(hint), frame);
-        assert.ok(frame.split('\n').every(line => widthOf(line) === layout.lane), frame);
+        assert.ok(
+          frame.split('\n').every((line) => widthOf(line) === layout.lane),
+          frame,
+        );
         if (!value) assert.equal(frame.match(/引导/g)?.length, 1);
         if (value.startsWith('!')) assert.ok(frame.includes('$ ' + value));
       }
@@ -187,10 +295,16 @@ test('composer keeps modes visible and frames aligned across split widths and sc
 });
 
 test('minimal welcome keeps project and resume visible even in narrow terminals', () => {
-  for (const [width, height] of [[28, 4], [48, 15], [52, 10], [60, 16], [108, 32]]) {
+  for (const [width, height] of [
+    [28, 4],
+    [48, 15],
+    [52, 10],
+    [60, 16],
+    [108, 32],
+  ]) {
     const output = screen(Welcome, {width, height, project: '项目', onResume() {}}, width);
     assert.ok(output.split('\n').length <= height);
-    assert.ok(output.split('\n').every(line => widthOf(line) <= width));
+    assert.ok(output.split('\n').every((line) => widthOf(line) <= width));
     assert.match(output, /恢复会话 +Ctrl\+R/);
     assert.ok(output.includes('项目'));
     assert.doesNotMatch(output, /更新日志|最近会话|退出/);
@@ -198,35 +312,70 @@ test('minimal welcome keeps project and resume visible even in narrow terminals'
 });
 
 test('failed command neither hides live progress nor leaks secrets, identical successful retry is muted', () => {
-  const failed = {kind: 'tool', id: 'a', name: 'bash', args: {command: 'npm test'}, output: 'denied api_key=secret', status: 'failed'};
+  const failed = {
+    kind: 'tool',
+    id: 'a',
+    name: 'bash',
+    args: {command: 'npm test'},
+    output: 'denied api_key=secret',
+    status: 'failed',
+  };
   const live = {...failed, id: 'b', output: 'PASS login', status: 'running'};
   const rows = chatRows([failed, live], 60, new Set());
-  assert.ok(rows.some(row => row.status?.text === '✗ 失败'));
-  assert.ok(rows.some(row => row.running && row.text.includes('npm test')));
-  assert.ok(rows.some(row => row.text.includes('PASS login')));
-  assert.ok(!rows.some(row => row.text.includes('secret')));
+  assert.ok(rows.some((row) => row.status?.text === '✗ 失败'));
+  assert.ok(rows.some((row) => row.running && row.text.includes('npm test')));
+  assert.ok(rows.some((row) => row.text.includes('PASS login')));
+  assert.ok(!rows.some((row) => row.text.includes('secret')));
   const done = {...live, status: 'done', duration: 2000};
   assert.equal(chatRows([failed, done], 60, new Set())[0].status.text, '重试成功');
-  assert.equal(chatRows([failed, {kind: 'user', text: 'again', id: 'q'}, done], 60, new Set())[0].status.text, '✗ 失败');
+  assert.equal(
+    chatRows([failed, {kind: 'user', text: 'again', id: 'q'}, done], 60, new Set())[0].status.text,
+    '✗ 失败',
+  );
   assert.equal(chatRows([failed, {...done, args: {command: 'ls'}}], 60, new Set())[0].status.text, '✗ 失败');
 });
 
 test('recorded changes preserve order, isolate turns and avoid fabricating additions for writes', () => {
-  const edit = {kind: 'tool', id: 'e', status: 'done', name: 'edit', output: '',
-    args: {path: 'a.ts', edits: [{oldText: 'A', newText: 'B'}, {oldText: 'C', newText: 'D'}]}};
+  const edit = {
+    kind: 'tool',
+    id: 'e',
+    status: 'done',
+    name: 'edit',
+    output: '',
+    args: {
+      path: 'a.ts',
+      edits: [
+        {oldText: 'A', newText: 'B'},
+        {oldText: 'C', newText: 'D'},
+      ],
+    },
+  };
   const items = [
-    {...edit, id: 'old', details: {diff: '+99 previous'}}, {kind: 'user', text: 'fix', id: 'u'},
-    edit, {...edit, id: 'failed', status: 'failed'}, {...edit, id: 'next', details: {diff: '-3 B\n+3 E'}},
+    {...edit, id: 'old', details: {diff: '+99 previous'}},
+    {kind: 'user', text: 'fix', id: 'u'},
+    edit,
+    {...edit, id: 'failed', status: 'failed'},
+    {...edit, id: 'next', details: {diff: '-3 B\n+3 E'}},
     {...edit, id: 'w', name: 'write', args: {path: 'b.ts', content: 'x\ny'}},
     {kind: 'assistant', id: 'answer', text: '完成', reply: {turnIndex: 0}},
   ];
   const changes = turnFileChanges(items, items.length - 1);
   assert.equal(changeStats(changes), '+3 -3 写入 1 次');
   const previews = turnPreviews(items, items.length - 1);
-  assert.deepEqual(previews.get('a.ts'), ['@@ 编辑片段 @@', '- A', '+ B', '@@ 编辑片段 @@', '- C', '+ D', '', '-3 B', '+3 E']);
+  assert.deepEqual(previews.get('a.ts'), [
+    '@@ 编辑片段 @@',
+    '- A',
+    '+ B',
+    '@@ 编辑片段 @@',
+    '- C',
+    '+ D',
+    '',
+    '-3 B',
+    '+3 E',
+  ]);
   assert.ok(previews.get('b.ts')[0].includes('未记录原文件'));
   for (const width of [24, 28, 40, 72, 104]) {
-    const row = chatRows(items, width, new Set()).find(row => row.turnFiles);
+    const row = chatRows(items, width, new Set()).find((row) => row.turnFiles);
     assert.equal(row.tool, 'changes:answer');
     const output = screen(TranscriptRow, {row, width}, width);
     assert.ok(output.includes('2 个文件'), output);
@@ -234,47 +383,62 @@ test('recorded changes preserve order, isolate turns and avoid fabricating addit
   }
 });
 
-test('each finished thought keeps its own timer and expanded row across later thoughts and finalization', t => {
+test('each finished thought keeps its own timer and expanded row across later thoughts and finalization', (t) => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
   for (const abort of [false, true]) {
     const tr = new Transcript();
     const layout = createChatLayout();
-    const update = (type, contentIndex, text) => tr.update({assistantMessageEvent: {type, contentIndex, delta: text, content: text}});
+    const update = (type, contentIndex, text) =>
+      tr.update({assistantMessageEvent: {type, contentIndex, delta: text, content: text}});
     update('thinking_delta', 1, '第一段');
     now += 1200;
     update('thinking_end', 1, '第一段');
     const first = tr.snapshot()[0];
     const expanded = new Set([first.id]);
     const before = layout(tr.snapshot(), 64, expanded);
-    assert.ok(before.some(row => row.text === '第一段'));
+    assert.ok(before.some((row) => row.text === '第一段'));
     update('thinking_delta', 3, '第二段');
     now += 2400;
     assert.deepEqual(layout(tr.snapshot(), 64, expanded), before);
-    const ids = tr.snapshot().map(item => item.id);
+    const ids = tr.snapshot().map((item) => item.id);
     assert.notEqual(ids[0], ids[1]);
     if (abort) tr.finish(true);
     else {
       update('thinking_end', 3, '第二段');
-      tr.message({role: 'assistant', content: ['第一段', '第二段'].map(thinking => ({type: 'thinking', thinking}))});
+      tr.message({
+        role: 'assistant',
+        content: ['第一段', '第二段'].map((thinking) => ({type: 'thinking', thinking})),
+      });
     }
-    assert.deepEqual(tr.snapshot().map(item => item.id), ids);
+    assert.deepEqual(
+      tr.snapshot().map((item) => item.id),
+      ids,
+    );
     const rows = layout(tr.snapshot(), 64, expanded);
-    assert.deepEqual(rows.filter(row => row.tool).map(row => [row.text, row.marker]),
-      [['已思考 1.2s', '▾'], ['已思考 2.4s', '▸']]);
-    assert.ok(rows.some(row => row.text === '第一段'));
-    assert.ok(!rows.some(row => row.text === '第二段'));
+    assert.deepEqual(
+      rows.filter((row) => row.tool).map((row) => [row.text, row.marker]),
+      [
+        ['已思考 1.2s', '▾'],
+        ['已思考 2.4s', '▸'],
+      ],
+    );
+    assert.ok(rows.some((row) => row.text === '第一段'));
+    assert.ok(!rows.some((row) => row.text === '第二段'));
   }
 });
 
-test('empty reply events keep thinking active until the first real text arrives', t => {
+test('empty reply events keep thinking active until the first real text arrives', (t) => {
   t.mock.timers.enable({apis: ['setTimeout']});
   let now = 1000;
   t.mock.method(Date, 'now', () => now);
   const chat = new Chat({cwd: process.cwd(), executable: 'pi'});
   chat.event({type: 'agent_start'});
   const update = (type, contentIndex, text) => {
-    chat.event({type: 'message_update', assistantMessageEvent: {type, contentIndex, delta: text, content: text}});
+    chat.event({
+      type: 'message_update',
+      assistantMessageEvent: {type, contentIndex, delta: text, content: text},
+    });
     t.mock.timers.tick(40);
   };
   update('thinking_delta', 0, '分析');
@@ -307,21 +471,31 @@ test('activity labels remain readable with non-RGB theme colors and empty verbs'
   }
 });
 
-test('assistant message_end publishes pending status atomically even inside the throttle window', t => {
+test('assistant message_end publishes pending status atomically even inside the throttle window', (t) => {
   t.mock.timers.enable({apis: ['setTimeout']});
   for (const explicitEnd of [true, false]) {
     const chat = new Chat({cwd: process.cwd(), executable: 'pi'});
     chat.event({type: 'agent_start'});
-    const update = type => chat.event({type: 'message_update', assistantMessageEvent: {
-      type, contentIndex: 0, delta: '分析', content: '分析',
-    }});
+    const update = (type) =>
+      chat.event({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type,
+          contentIndex: 0,
+          delta: '分析',
+          content: '分析',
+        },
+      });
     update('thinking_delta');
     t.mock.timers.tick(40);
     assert.equal(chat.snapshot().activity, 'Thinking…');
     if (explicitEnd) update('thinking_end');
     const notices = [];
     const unsubscribe = chat.subscribe(() => notices.push(chat.snapshot().activity));
-    chat.event({type: 'message_end', message: {role: 'assistant', content: [{type: 'thinking', thinking: '分析'}]}});
+    chat.event({
+      type: 'message_end',
+      message: {role: 'assistant', content: [{type: 'thinking', thinking: '分析'}]},
+    });
     t.mock.timers.tick(50);
     unsubscribe();
     assert.deepEqual(notices, ['Waiting…']);
@@ -331,19 +505,30 @@ test('assistant message_end publishes pending status atomically even inside the 
 
 test('composer leaves connection and session switching progress to the status bar', () => {
   for (const columns of [32, 80]) {
-    const output = screen(Composer, {layout: layoutFor(columns, 24), value: '', view: {rows: [''], lineCount: 1},
-      model: 'Example', thinking: 'High', ready: false, busy: false}, columns);
+    const output = screen(
+      Composer,
+      {
+        layout: layoutFor(columns, 24),
+        value: '',
+        view: {rows: [''], lineCount: 1},
+        model: 'Example',
+        thinking: 'High',
+        ready: false,
+        busy: false,
+      },
+      columns,
+    );
     assert.match(output, /可继续编辑草稿/);
     assert.doesNotMatch(output, /连接|Connecting|Loading/);
   }
 });
 
-test('live thinking uses one status line, then becomes an expandable history entry', t => {
+test('live thinking uses one status line, then becomes an expandable history entry', (t) => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
   const layout = createChatLayout();
-  const update = event => tr.update({assistantMessageEvent: {contentIndex: 0, ...event}});
+  const update = (event) => tr.update({assistantMessageEvent: {contentIndex: 0, ...event}});
   const delta = '分析'.repeat(600);
   update({type: 'thinking_delta', delta});
   now += 7000;
@@ -357,10 +542,10 @@ test('live thinking uses one status line, then becomes an expandable history ent
   const rows = layout(done, 64, new Set());
   assert.equal(rows[0].text, '已思考 7.0s');
   assert.equal(rows[0].marker, '▸');
-  assert.ok(layout(done, 64, new Set([rows[0].tool])).some(row => row.text === '分析'));
+  assert.ok(layout(done, 64, new Set([rows[0].tool])).some((row) => row.text === '分析'));
 });
 
-test('first reply token ends thinking when the provider omits thinking_end', t => {
+test('first reply token ends thinking when the provider omits thinking_end', (t) => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
@@ -369,11 +554,17 @@ test('first reply token ends thinking when the provider omits thinking_end', t =
   tr.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 1, delta: '开始回复'}});
   assert.equal(chatRows(tr.snapshot(), 40, new Set())[0].text, '已思考 1.5s');
   now += 3000;
-  tr.message({role: 'assistant', content: [{type: 'thinking', thinking: '分析'}, {type: 'text', text: '开始回复'}]});
+  tr.message({
+    role: 'assistant',
+    content: [
+      {type: 'thinking', thinking: '分析'},
+      {type: 'text', text: '开始回复'},
+    ],
+  });
   assert.equal(tr.snapshot()[0].durationMs, 1500);
 });
 
-test('thinking timer uses actual streaming boundaries and live token counts are marked as estimates', t => {
+test('thinking timer uses actual streaming boundaries and live token counts are marked as estimates', (t) => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
@@ -388,7 +579,7 @@ test('thinking timer uses actual streaming boundaries and live token counts are 
   assert.ok(screen(ActivityLine, {...props, width: 24}, 24).includes('3.3s'));
 });
 
-test('footer presets persist and progressively drop details on narrow panes', async t => {
+test('footer presets persist and progressively drop details on narrow panes', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'pi-preferences-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const file = join(dir, 'settings.json');
@@ -405,28 +596,44 @@ test('footer presets persist and progressively drop details on narrow panes', as
 
 test('session details shares one idle row with agent and queue actions and yields to activity', () => {
   const hits = [];
-  const props = {width:60, statusText:'', theme:color, queueBadge:'队列 1', subagentBadge:'子代理 2/2',
-    onInspect:()=>hits.push('details'), onSubagents:()=>hits.push('agents'), onQueue:()=>hits.push('queue')};
+  const props = {
+    width: 60,
+    statusText: '',
+    theme: color,
+    queueBadge: '队列 1',
+    subagentBadge: '子代理 2/2',
+    onInspect: () => hits.push('details'),
+    onSubagents: () => hits.push('agents'),
+    onQueue: () => hits.push('queue'),
+  };
   const idle = screen(StatusBar, props, props.width);
-  assert.match(idle,/^\s*会话详情.*子代理 2\/2.*队列 1/);
-  assert.doesNotMatch(idle,/\n/);
+  assert.match(idle, /^\s*会话详情.*子代理 2\/2.*队列 1/);
+  assert.doesNotMatch(idle, /\n/);
   const pointer = new Pointer();
   const stdout = new PassThrough();
   stdout.columns = props.width;
-  const view = render(createElement(PointerContext.Provider,{value:pointer},createElement(StatusBar,props)),
-    {stdout,debug:true,patchConsole:false,exitOnCtrlC:false});
+  const view = render(
+    createElement(PointerContext.Provider, {value: pointer}, createElement(StatusBar, props)),
+    {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
+  );
   try {
-    for (const label of ['会话','详情','子代理','队列']) {
-      pointer.press({x:widthOf(idle.split(label)[0]),y:0},'main');
+    for (const label of ['会话', '详情', '子代理', '队列']) {
+      pointer.press({x: widthOf(idle.split(label)[0]), y: 0}, 'main');
     }
-    assert.deepEqual(hits,['details','details','agents','queue']);
+    assert.deepEqual(hits, ['details', 'details', 'agents', 'queue']);
   } finally {
     view.unmount();
     view.cleanup();
   }
-  for (const override of [{find:true,matchCount:0},{toast:{text:'已复制',kind:'success'}},
-    {statusText:'正在连接'},{showStop:true},{hidden:true},{idleHints:['tools']}]) {
-    assert.doesNotMatch(screen(StatusBar,{...props,...override},props.width),/会话详情/);
+  for (const override of [
+    {find: true, matchCount: 0},
+    {toast: {text: '已复制', kind: 'success'}},
+    {statusText: '正在连接'},
+    {showStop: true},
+    {hidden: true},
+    {idleHints: ['tools']},
+  ]) {
+    assert.doesNotMatch(screen(StatusBar, {...props, ...override}, props.width), /会话详情/);
   }
 });
 
@@ -434,31 +641,55 @@ test('footer icons use the composer edges and retain clickable padding', () => {
   for (const columns of [32, 80, 120, 200]) {
     const layout = layoutFor(columns, 24);
     const hits = [];
-    const frame = createElement(Box, {width:columns}, createElement(Box, {
-      width:layout.lane, marginLeft:layout.laneLeft, flexDirection:'column',
-    }, createElement(Composer, {
-      layout, value:'', view:{rows:[''],lineCount:1}, ready:true, model:'Example', thinking:'High',
-    }), createElement(FooterBar, {
-      width:footerWidth(layout.lane), mode:'default', cwd:'/repo', theme:color,
-      onSessions:()=>hits.push('sessions'), onActions:()=>hits.push('actions'),
-    })));
-    const lines = cleanText(renderToString(frame,{columns})).split('\n');
+    const frame = createElement(
+      Box,
+      {width: columns},
+      createElement(
+        Box,
+        {
+          width: layout.lane,
+          marginLeft: layout.laneLeft,
+          flexDirection: 'column',
+        },
+        createElement(Composer, {
+          layout,
+          value: '',
+          view: {rows: [''], lineCount: 1},
+          ready: true,
+          model: 'Example',
+          thinking: 'High',
+        }),
+        createElement(FooterBar, {
+          width: footerWidth(layout.lane),
+          mode: 'default',
+          cwd: '/repo',
+          theme: color,
+          onSessions: () => hits.push('sessions'),
+          onActions: () => hits.push('actions'),
+        }),
+      ),
+    );
+    const lines = cleanText(renderToString(frame, {columns})).split('\n');
     const left = widthOf(lines[0].split('╭')[0]);
     const right = widthOf(lines[0].split('╮')[0]);
     const footer = lines.at(-1);
-    assert.equal(widthOf(footer.split('◷')[0]),left);
-    assert.equal(widthOf(footer.split('☰')[0]),right);
-    assert.ok(widthOf(footer)<=columns);
+    assert.equal(widthOf(footer.split('◷')[0]), left);
+    assert.equal(widthOf(footer.split('☰')[0]), right);
+    assert.ok(widthOf(footer) <= columns);
     const pointer = new Pointer();
     const stdout = new PassThrough();
     stdout.columns = columns;
-    const view = render(createElement(PointerContext.Provider,{value:pointer},frame),
-      {stdout, debug:true, patchConsole:false, exitOnCtrlC:false});
+    const view = render(createElement(PointerContext.Provider, {value: pointer}, frame), {
+      stdout,
+      debug: true,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    });
     try {
-      for (const x of [left,left+1,left+3,right-4,right,right+1]) {
-        pointer.press({x,y:lines.length-1},'main');
+      for (const x of [left, left + 1, left + 3, right - 4, right, right + 1]) {
+        pointer.press({x, y: lines.length - 1}, 'main');
       }
-      assert.deepEqual(hits,['sessions','sessions','sessions','actions','actions','actions']);
+      assert.deepEqual(hits, ['sessions', 'sessions', 'sessions', 'actions', 'actions', 'actions']);
     } finally {
       view.unmount();
       view.cleanup();
@@ -467,14 +698,25 @@ test('footer icons use the composer edges and retain clickable padding', () => {
 });
 
 test('automatic peer status stays visible across footer widths and presets', () => {
-  for (const width of [32, 42, 48, 80, 120]) for (const mode of ['minimal', 'default', 'detailed']) {
-    const props = {width, mode, cwd: '/workspace/long-project-name', theme: color, branch: {name: 'release/feature'},
-      ctxGauge: {tokens: '24k / 200k', icon: '◔', label: '100%'}, cost: 12.34,
-      onActions() {}, onBranch() {}, onSessions() {}, onContext() {}};
-    const row = screen(FooterBar, {...props, onPeerSettings() {}}, width);
-    assert.ok(row.includes('◷') && row.trimEnd().endsWith('☰'), row);
-    assert.ok(row.includes(width < 48 ? 'W:auto' : 'Win:auto'), row);
-    assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
-    assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);
-  }
+  for (const width of [32, 42, 48, 80, 120])
+    for (const mode of ['minimal', 'default', 'detailed']) {
+      const props = {
+        width,
+        mode,
+        cwd: '/workspace/long-project-name',
+        theme: color,
+        branch: {name: 'release/feature'},
+        ctxGauge: {tokens: '24k / 200k', icon: '◔', label: '100%'},
+        cost: 12.34,
+        onActions() {},
+        onBranch() {},
+        onSessions() {},
+        onContext() {},
+      };
+      const row = screen(FooterBar, {...props, onPeerSettings() {}}, width);
+      assert.ok(row.includes('◷') && row.trimEnd().endsWith('☰'), row);
+      assert.ok(row.includes(width < 48 ? 'W:auto' : 'Win:auto'), row);
+      assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
+      assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);
+    }
 });

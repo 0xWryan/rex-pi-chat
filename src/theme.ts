@@ -182,7 +182,11 @@ const paper: typeof dark = {
 export type Scheme = 'light' | 'dark';
 export type ThemePreset = 'default' | 'grok' | 'tokyo' | 'paper';
 export const THEME_PRESETS: ReadonlyArray<{id: ThemePreset; label: string; description: string}> = [
-  {id: 'default', label: 'Default', description: tr('跟随终端深/浅色（中性灰）', 'Match terminal light or dark mode')},
+  {
+    id: 'default',
+    label: 'Default',
+    description: tr('跟随终端深/浅色（中性灰）', 'Match terminal light or dark mode'),
+  },
   {id: 'grok', label: 'Grok Carbon', description: tr('深邃碳黑 + 冰蓝强调', 'Carbon with ice blue')},
   {id: 'tokyo', label: 'Tokyo Night', description: tr('经典靛蓝紫夜色', 'Indigo night')},
   {id: 'paper', label: 'Paper Light', description: tr('暖白纸感浅色主题', 'Warm light theme')},

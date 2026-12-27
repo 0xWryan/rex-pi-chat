@@ -5,10 +5,21 @@ import {join} from 'node:path';
 import type {ExtensionAPI} from '@earendil-works/pi-coding-agent';
 
 import {
-  buildOrchestrationDetails, OrchestratorWidgetTracker, runClaudeCli, runCodexCli, runPeerTask,
-  type OrchestratedTaskResult, type OrchestratedTaskSpec,
+  buildOrchestrationDetails,
+  OrchestratorWidgetTracker,
+  runClaudeCli,
+  runCodexCli,
+  runPeerTask,
+  type OrchestratedTaskResult,
+  type OrchestratedTaskSpec,
 } from './orchestrator.js';
-import {approveDelegationModes, claudeModes, codexSandboxes, currentRequest, delegationPrompt} from './delegation.js';
+import {
+  approveDelegationModes,
+  claudeModes,
+  codexSandboxes,
+  currentRequest,
+  delegationPrompt,
+} from './delegation.js';
 import {runPiWorker} from './pi-worker.js';
 import {callPeer, findPeer, listPeers, peersDir} from './peer-bus.js';
 import {errorText, oneLine} from './text.js';
@@ -52,28 +63,53 @@ const TASK_SPEC_SCHEMA = {
     target: {
       type: 'string',
       enum: ['claude', 'codex', 'pi', 'peer'],
-      description: 'Execution runtime: "claude" spawns local Claude Code CLI; "codex" spawns local OpenAI Codex CLI; "pi" runs a fresh read-only Pi task on the current model; "peer" sends task to another live pi-chat window.',
+      description:
+        'Execution runtime: "claude" spawns local Claude Code CLI; "codex" spawns local OpenAI Codex CLI; "pi" runs a fresh read-only Pi task on the current model; "peer" sends task to another live pi-chat window.',
     },
     name: {type: 'string', description: 'Short display label for this worker (e.g. reviewer, coder).'},
     task: {type: 'string', description: 'Specific goal, scope and deliverable for this worker only.'},
     context: {
       type: 'object',
-      description: 'Summarize relevant prior context for this worker. Include it whenever the task depends on previous turns. Omit speculation, secrets and irrelevant history.',
+      description:
+        'Summarize relevant prior context for this worker. Include it whenever the task depends on previous turns. Omit speculation, secrets and irrelevant history.',
       properties: {
-        facts: {type: 'string', description: 'Relevant verified facts, confirmed decisions and completed work.'},
+        facts: {
+          type: 'string',
+          description: 'Relevant verified facts, confirmed decisions and completed work.',
+        },
         constraints: {type: 'string', description: 'User requirements, exclusions and acceptance criteria.'},
-        references: {type: 'string', description: 'Relevant files, plans, changes or evidence. Do not include other answers during independent analysis.'},
+        references: {
+          type: 'string',
+          description:
+            'Relevant files, plans, changes or evidence. Do not include other answers during independent analysis.',
+        },
       },
     },
     peer: {type: 'string', description: 'Target pi-chat peer name or id (required when target is "peer").'},
     model: {type: 'string', description: 'Optional model alias/id (for target "claude" or "codex").'},
-    resumeId: {type: 'string', description: 'Optional session/thread id to resume a previous Claude or Codex worker.'},
-    permissionMode: {type: 'string', enum: claudeModes,
-      description: 'Claude only. Omit to inherit local settings. Explicit overrides other than plan require user confirmation.'},
-    sandbox: {type: 'string', enum: codexSandboxes,
-      description: 'Codex only. Omit to inherit local settings. Write access requires user confirmation.'},
-    worktree: {type: 'string', description: 'Optional Git worktree branch slug to isolate Claude or Codex edits.'},
-    wait: {type: 'boolean', description: 'For target "peer": wait for reply (default true) or fire-and-forget (false).'},
+    resumeId: {
+      type: 'string',
+      description: 'Optional session/thread id to resume a previous Claude or Codex worker.',
+    },
+    permissionMode: {
+      type: 'string',
+      enum: claudeModes,
+      description:
+        'Claude only. Omit to inherit local settings. Explicit overrides other than plan require user confirmation.',
+    },
+    sandbox: {
+      type: 'string',
+      enum: codexSandboxes,
+      description: 'Codex only. Omit to inherit local settings. Write access requires user confirmation.',
+    },
+    worktree: {
+      type: 'string',
+      description: 'Optional Git worktree branch slug to isolate Claude or Codex edits.',
+    },
+    wait: {
+      type: 'boolean',
+      description: 'For target "peer": wait for reply (default true) or fire-and-forget (false).',
+    },
     steerIfBusy: {type: 'boolean', description: 'For target "peer": steer if the peer is currently working.'},
   },
   required: ['target', 'task'],
@@ -82,7 +118,12 @@ const TASK_SPEC_SCHEMA = {
 const ORCHESTRATE_PARAMS = {
   type: 'object',
   properties: {
-    target: {type: 'string', enum: ['claude', 'codex', 'pi', 'peer'], description: 'Single-task shortcut runtime ("claude", "codex", "pi", or "peer"). Omit when using `tasks`.'},
+    target: {
+      type: 'string',
+      enum: ['claude', 'codex', 'pi', 'peer'],
+      description:
+        'Single-task shortcut runtime ("claude", "codex", "pi", or "peer"). Omit when using `tasks`.',
+    },
     name: {type: 'string', description: 'Single-task worker label.'},
     task: TASK_SPEC_SCHEMA.properties.task,
     context: TASK_SPEC_SCHEMA.properties.context,
@@ -94,7 +135,12 @@ const ORCHESTRATE_PARAMS = {
     worktree: {type: 'string', description: 'Single-task Git worktree branch slug.'},
     wait: {type: 'boolean', description: 'Wait for peer completion (default true).'},
     steerIfBusy: {type: 'boolean', description: 'Steer peer if currently busy.'},
-    tasks: {type: 'array', items: TASK_SPEC_SCHEMA, description: 'Run multiple claude, codex, pi, and/or peer tasks concurrently in one orchestrated batch.'},
+    tasks: {
+      type: 'array',
+      items: TASK_SPEC_SCHEMA,
+      description:
+        'Run multiple claude, codex, pi, and/or peer tasks concurrently in one orchestrated batch.',
+    },
   },
 } as any;
 
@@ -103,8 +149,15 @@ const MESSAGE_PEER_PARAMS = {
   properties: {
     peer: {type: 'string', description: 'Target pi-chat peer name or id (from list_peers).'},
     message: {type: 'string', description: 'Prompt or steering guidance to send.'},
-    mode: {type: 'string', enum: ['prompt', 'steer'], description: '"prompt" starts a turn (default); "steer" interrupts/guides a running turn.'},
-    wait: {type: 'boolean', description: 'Wait for the peer turn to finish and return its reply (default true).'},
+    mode: {
+      type: 'string',
+      enum: ['prompt', 'steer'],
+      description: '"prompt" starts a turn (default); "steer" interrupts/guides a running turn.',
+    },
+    wait: {
+      type: 'boolean',
+      description: 'Wait for the peer turn to finish and return its reply (default true).',
+    },
   },
   required: ['peer', 'message'],
 } as any;
@@ -113,10 +166,19 @@ const HANDOFF_PEER_PARAMS = {
   type: 'object',
   properties: {
     peer: {type: 'string', description: 'Target pi-chat peer name or id (from list_peers).'},
-    summary: {type: 'string', description: 'Concise structured handoff summary of current state, files changed, and findings.'},
+    summary: {
+      type: 'string',
+      description: 'Concise structured handoff summary of current state, files changed, and findings.',
+    },
     goal: {type: 'string', description: 'Next concrete goal for the target peer.'},
-    newSession: {type: 'boolean', description: 'Start a fresh session on the target peer before handoff (default false).'},
-    autoSend: {type: 'boolean', description: 'Immediately execute the handoff prompt (true) or prefill composer (false, default true).'},
+    newSession: {
+      type: 'boolean',
+      description: 'Start a fresh session on the target peer before handoff (default false).',
+    },
+    autoSend: {
+      type: 'boolean',
+      description: 'Immediately execute the handoff prompt (true) or prefill composer (false, default true).',
+    },
   },
   required: ['peer', 'summary'],
 } as any;
@@ -141,18 +203,24 @@ async function selfPeerName(): Promise<string | undefined> {
 }
 
 function formatResultsText(results: readonly OrchestratedTaskResult[]): string {
-  return results.map((r, i) => {
-    const resumeId = r.claudeSessionId ?? r.codexSessionId;
-    const header = [
-      `${results.length > 1 ? `[${i + 1}] ` : ''}${r.agent} (${r.status})`,
-      r.model ? `model=${r.model}` : '',
-      resumeId ? `resumeId=${resumeId}` : '',
-      r.worktreePath ? `worktree=${r.worktreePath}` : '',
-    ].filter(Boolean).join(' · ');
-    const body = r.status === 'done' || r.status === 'delivered'
-      ? (r.output || tr('(无文本输出)', '(no text)')) : tr('错误: ', 'Error: ') + (r.error || tr('执行失败', 'Failed'));
-    return `${header}\n${body}`;
-  }).join('\n\n---\n\n');
+  return results
+    .map((r, i) => {
+      const resumeId = r.claudeSessionId ?? r.codexSessionId;
+      const header = [
+        `${results.length > 1 ? `[${i + 1}] ` : ''}${r.agent} (${r.status})`,
+        r.model ? `model=${r.model}` : '',
+        resumeId ? `resumeId=${resumeId}` : '',
+        r.worktreePath ? `worktree=${r.worktreePath}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const body =
+        r.status === 'done' || r.status === 'delivered'
+          ? r.output || tr('(无文本输出)', '(no text)')
+          : tr('错误: ', 'Error: ') + (r.error || tr('执行失败', 'Failed'));
+      return `${header}\n${body}`;
+    })
+    .join('\n\n---\n\n');
 }
 
 export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
@@ -160,7 +228,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
   if (typeof pi.on === 'function' && typeof pi.registerCommand === 'function') {
     let planning = false;
     const allowed = new Set(['read', 'grep', 'find', 'ls']);
-    pi.on('tool_call', event => {
+    pi.on('tool_call', (event) => {
       if (planning && !allowed.has(event.toolName)) {
         return {block: true, reason: 'Plan mode permits only read, grep, find and ls'};
       }
@@ -168,7 +236,9 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
     });
     pi.registerCommand('__pi_chat_plan', {
       description: 'Internal plan tool guard',
-      handler: async args => { planning = args.trim() !== 'off'; },
+      handler: async (args) => {
+        planning = args.trim() !== 'off';
+      },
     });
   }
 
@@ -178,8 +248,12 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       description: 'Internal direct-worker context recorder',
       handler: async (args, ctx) => {
         const parsed = JSON.parse(args) as {command?: unknown; summary?: unknown; toolId?: unknown};
-        if (typeof parsed.command !== 'string' || typeof parsed.summary !== 'string'
-          || typeof parsed.toolId !== 'string' || !parsed.toolId.startsWith('direct-')) {
+        if (
+          typeof parsed.command !== 'string' ||
+          typeof parsed.summary !== 'string' ||
+          typeof parsed.toolId !== 'string' ||
+          !parsed.toolId.startsWith('direct-')
+        ) {
           throw new Error(tr('直连任务记录格式不正确', 'Invalid direct task record'));
         }
         // Pi 1.10 exposes the concrete manager through a read-only context type.
@@ -189,14 +263,19 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           throw new Error(tr('当前 Pi 不支持直连任务记录', 'This Pi version cannot record direct tasks'));
         }
         const userEntryId = manager.appendMessage({
-          role: 'user', content: [{type: 'text', text: parsed.command}], timestamp: Date.now(),
+          role: 'user',
+          content: [{type: 'text', text: parsed.command}],
+          timestamp: Date.now(),
         });
-        pi.sendMessage({
-          customType: 'pi-chat-direct-worker',
-          content: parsed.summary,
-          display: false,
-          details: {...parsed, userEntryId},
-        }, {triggerTurn: false});
+        pi.sendMessage(
+          {
+            customType: 'pi-chat-direct-worker',
+            content: parsed.summary,
+            display: false,
+            details: {...parsed, userEntryId},
+          },
+          {triggerTurn: false},
+        );
       },
     });
   }
@@ -210,8 +289,16 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
     async execute() {
       const peers = await listPeers({excludeId: selfPeerId(), verifySocket: true});
       const text = peers.length
-        ? peers.map(p => `- @${p.name} (id=${p.id}, phase=${p.phase}, branch=${p.branch ?? '-'}, cwd=${p.cwd}, model=${p.model ?? '-'})`).join('\n')
-        : tr('当前没有其他在线的 pi-chat 窗口（仍可直接用 orchestrate_agents target="claude" 或 target="codex" 委派给本地 CLI）。', 'No other Pi Chat windows are online. Use orchestrate_agents with target="claude" or target="codex" to delegate to a local CLI.');
+        ? peers
+            .map(
+              (p) =>
+                `- @${p.name} (id=${p.id}, phase=${p.phase}, branch=${p.branch ?? '-'}, cwd=${p.cwd}, model=${p.model ?? '-'})`,
+            )
+            .join('\n')
+        : tr(
+            '当前没有其他在线的 pi-chat 窗口（仍可直接用 orchestrate_agents target="claude" 或 target="codex" 委派给本地 CLI）。',
+            'No other Pi Chat windows are online. Use orchestrate_agents with target="claude" or target="codex" to delegate to a local CLI.',
+          );
       return {
         content: [{type: 'text', text}],
         details: {peers, selfId: selfPeerId(), selfName: await selfPeerName()},
@@ -222,33 +309,45 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'orchestrate_agents',
     label: 'Orchestrate Agents',
-    description: 'Delegate explicit tasks, optionally in parallel. @claude uses target="claude", @codex uses "codex", @pi uses "pi" (fresh read-only Pi context on current model, no window needed). Summarize prior facts, constraints and references in context for each worker. The host appends the user’s current text automatically for explicitly named local workers, so do not repeat it. Do not delegate private material to other workers. Other named windows use "peer". Never delegate just because a mention is being discussed.',
-    promptSnippet: 'Delegate to @pi (independent read-only review), @claude, @codex or named Pi Chat windows. Use one task per requested worker.',
+    description:
+      'Delegate explicit tasks, optionally in parallel. @claude uses target="claude", @codex uses "codex", @pi uses "pi" (fresh read-only Pi context on current model, no window needed). Summarize prior facts, constraints and references in context for each worker. The host appends the user’s current text automatically for explicitly named local workers, so do not repeat it. Do not delegate private material to other workers. Other named windows use "peer". Never delegate just because a mention is being discussed.',
+    promptSnippet:
+      'Delegate to @pi (independent read-only review), @claude, @codex or named Pi Chat windows. Use one task per requested worker.',
     parameters: ORCHESTRATE_PARAMS,
     async execute(_toolCallId, rawParams, signal, onUpdate, ctx) {
       const params = rawParams as OrchestrateParams;
       const specs: OrchestratedTaskSpec[] = params.tasks?.length
         ? params.tasks
-        : (params.target && params.task
-          ? [{
-            target: params.target,
-            name: params.name,
-            task: params.task,
-            context: params.context,
-            peer: params.peer,
-            model: params.model,
-            resumeId: params.resumeId,
-            permissionMode: params.permissionMode,
-            sandbox: params.sandbox,
-            worktree: params.worktree,
-            wait: params.wait,
-            steerIfBusy: params.steerIfBusy,
-          }]
-          : []);
+        : params.target && params.task
+          ? [
+              {
+                target: params.target,
+                name: params.name,
+                task: params.task,
+                context: params.context,
+                peer: params.peer,
+                model: params.model,
+                resumeId: params.resumeId,
+                permissionMode: params.permissionMode,
+                sandbox: params.sandbox,
+                worktree: params.worktree,
+                wait: params.wait,
+                steerIfBusy: params.steerIfBusy,
+              },
+            ]
+          : [];
 
       if (!specs.length) {
         return {
-          content: [{type: 'text', text: tr('请提供 `target` + `task`，或提供非空的 `tasks` 数组。', 'Provide target and task, or a nonempty tasks array.')}],
+          content: [
+            {
+              type: 'text',
+              text: tr(
+                '请提供 `target` + `task`，或提供非空的 `tasks` 数组。',
+                'Provide target and task, or a nonempty tasks array.',
+              ),
+            },
+          ],
           details: buildOrchestrationDetails([]),
         };
       }
@@ -258,14 +357,15 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       const childMeta = specs.map((spec, idx) => ({
         id: `${batchId}-${idx}`,
         kind: spec.target,
-        agent: spec.target === 'peer'
-          ? `peer · ${oneLine(spec.peer || spec.name || `peer-${idx + 1}`)}`
-          : spec.name ? `${spec.target} · ${oneLine(spec.name)}` : spec.target,
+        agent:
+          spec.target === 'peer'
+            ? `peer · ${oneLine(spec.peer || spec.name || `peer-${idx + 1}`)}`
+            : spec.name
+              ? `${spec.target} · ${oneLine(spec.name)}`
+              : spec.target,
         model: spec.target === 'pi' ? ctx.model?.id : spec.model,
       }));
-      const batchLabel = specs.length > 1
-        ? `Orchestration (${specs.length} agents)`
-        : childMeta[0]!.agent;
+      const batchLabel = specs.length > 1 ? `Orchestration (${specs.length} agents)` : childMeta[0]!.agent;
 
       tracker.startRun(batchId, batchLabel, childMeta);
       let active = true;
@@ -294,8 +394,8 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       };
       emitWidgetNow();
 
-      const request = specs.some(s => s.target !== 'peer') ? currentRequest(ctx.sessionManager) : '';
-      const fromName = specs.some(s => s.target === 'peer') ? await selfPeerName() : undefined;
+      const request = specs.some((s) => s.target !== 'peer') ? currentRequest(ctx.sessionManager) : '';
+      const fromName = specs.some((s) => s.target === 'peer') ? await selfPeerName() : undefined;
       const runSpec = async (spec: OrchestratedTaskSpec, idx: number): Promise<OrchestratedTaskResult> => {
         const childId = childMeta[idx]!.id;
         if (spec.target !== 'peer') {
@@ -318,38 +418,45 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
             });
             scheduleEmit(`${childMeta[idx]!.agent}: ${st.progressText}`, st.progressText);
           };
-          const res = spec.target === 'pi'
-            ? await runPiWorker({
-              runId: childId, task, name: spec.name, cwd: ctx.cwd,
-              model: ctx.model, tools: pi.getActiveTools(), signal, onProgress,
-            })
-            : spec.target === 'claude'
-            ? await runClaudeCli({
-              runId: childId,
-              task,
-              viaStdin: task !== spec.task,
-              cwd: ctx.cwd,
-              name: spec.name,
-              model: spec.model,
-              resumeId: spec.resumeId,
-              permissionMode: spec.permissionMode,
-              worktree: spec.worktree,
-              signal,
-              onProgress,
-            })
-            : await runCodexCli({
-              runId: childId,
-              task,
-              viaStdin: task !== spec.task,
-              cwd: ctx.cwd,
-              name: spec.name,
-              model: spec.model,
-              resumeId: spec.resumeId,
-              sandbox: spec.sandbox,
-              worktree: spec.worktree,
-              signal,
-              onProgress,
-            });
+          const res =
+            spec.target === 'pi'
+              ? await runPiWorker({
+                  runId: childId,
+                  task,
+                  name: spec.name,
+                  cwd: ctx.cwd,
+                  model: ctx.model,
+                  tools: pi.getActiveTools(),
+                  signal,
+                  onProgress,
+                })
+              : spec.target === 'claude'
+                ? await runClaudeCli({
+                    runId: childId,
+                    task,
+                    viaStdin: task !== spec.task,
+                    cwd: ctx.cwd,
+                    name: spec.name,
+                    model: spec.model,
+                    resumeId: spec.resumeId,
+                    permissionMode: spec.permissionMode,
+                    worktree: spec.worktree,
+                    signal,
+                    onProgress,
+                  })
+                : await runCodexCli({
+                    runId: childId,
+                    task,
+                    viaStdin: task !== spec.task,
+                    cwd: ctx.cwd,
+                    name: spec.name,
+                    model: spec.model,
+                    resumeId: spec.resumeId,
+                    sandbox: spec.sandbox,
+                    worktree: spec.worktree,
+                    signal,
+                    onProgress,
+                  });
           if (task !== spec.task) {
             res.delegatedPrompt = task;
             res.task = spec.task;
@@ -358,7 +465,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           tracker.updateChild(batchId, childId, {
             state: res.status === 'done' ? 'completed' : res.status,
             model: res.model,
-            progressText: res.status === 'done' ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
+            progressText:
+              res.status === 'done'
+                ? oneLine(res.output).slice(0, 80)
+                : res.error || tr('执行失败', 'Failed'),
             endedAt: Date.now(),
           });
           emitWidgetNow();
@@ -375,7 +485,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
           wait: spec.wait,
           steerIfBusy: spec.steerIfBusy,
           signal,
-          onPeerResolved: peer => {
+          onPeerResolved: (peer) => {
             if (!active) return;
             tracker.updateChild(batchId, childId, {
               state: 'running',
@@ -390,8 +500,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         tracker.updateChild(batchId, childId, {
           state: res.status === 'done' ? 'completed' : res.status,
           model: res.model,
-          progressText: res.status === 'done' || res.status === 'delivered'
-            ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
+          progressText:
+            res.status === 'done' || res.status === 'delivered'
+              ? oneLine(res.output).slice(0, 80)
+              : res.error || tr('执行失败', 'Failed'),
           endedAt: Date.now(),
         });
         emitWidgetNow();
@@ -400,7 +512,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
 
       try {
         const results = await Promise.all(specs.map(runSpec));
-        tracker.finishRun(batchId, results.some(r => r.status === 'failed'));
+        tracker.finishRun(
+          batchId,
+          results.some((r) => r.status === 'failed'),
+        );
         emitWidgetNow();
         return {
           content: [{type: 'text', text: formatResultsText(results)}],
@@ -429,18 +544,36 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       if (params.mode === 'steer') {
         try {
           const peer = await findPeer(params.peer, {excludeId: selfPeerId()});
-          if (!peer) throw new Error(tr(`找不到在线伙伴 "${params.peer}"`, `No online peer "${params.peer}"`));
-          const res = await callPeer(peer.socketPath, {
-            type: 'steer',
-            message: params.message,
-            from: await selfPeerName(),
-          }, 30_000, signal);
+          if (!peer)
+            throw new Error(tr(`找不到在线伙伴 "${params.peer}"`, `No online peer "${params.peer}"`));
+          const res = await callPeer(
+            peer.socketPath,
+            {
+              type: 'steer',
+              message: params.message,
+              from: await selfPeerName(),
+            },
+            30_000,
+            signal,
+          );
           return {
-            content: [{type: 'text', text: res.ok ? tr(`已向 @${peer.name} 发送实时引导`, `Sent steering to @${peer.name}`) : tr(`引导失败: ${res.error}`, `Steering failed: ${res.error}`)}],
+            content: [
+              {
+                type: 'text',
+                text: res.ok
+                  ? tr(`已向 @${peer.name} 发送实时引导`, `Sent steering to @${peer.name}`)
+                  : tr(`引导失败: ${res.error}`, `Steering failed: ${res.error}`),
+              },
+            ],
             details: res,
           };
         } catch (error) {
-          return {content: [{type: 'text', text: tr('发送引导失败: ', 'Could not send steering: ') + errorText(error)}], details: {ok: false}};
+          return {
+            content: [
+              {type: 'text', text: tr('发送引导失败: ', 'Could not send steering: ') + errorText(error)},
+            ],
+            details: {ok: false},
+          };
         }
       }
 
@@ -461,7 +594,7 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
         excludePeerId: selfPeerId(),
         wait: params.wait,
         signal,
-        onPeerResolved: peer => {
+        onPeerResolved: (peer) => {
           tracker.updateChild(batchId, childId, {
             state: 'running',
             model: peer.model,
@@ -474,8 +607,10 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       tracker.updateChild(batchId, childId, {
         state: res.status === 'done' ? 'completed' : res.status,
         model: res.model,
-        progressText: res.status === 'done' || res.status === 'delivered'
-          ? oneLine(res.output).slice(0, 80) : (res.error || tr('执行失败', 'Failed')),
+        progressText:
+          res.status === 'done' || res.status === 'delivered'
+            ? oneLine(res.output).slice(0, 80)
+            : res.error || tr('执行失败', 'Failed'),
         endedAt: Date.now(),
       });
       tracker.finishRun(batchId, res.status === 'failed');
@@ -499,20 +634,35 @@ export default function piChatOrchestratorExtension(pi: ExtensionAPI) {
       try {
         const peer = await findPeer(params.peer, {excludeId: selfPeerId()});
         if (!peer) throw new Error(tr(`找不到在线伙伴 "${params.peer}"`, `No online peer "${params.peer}"`));
-        const res = await callPeer(peer.socketPath, {
-          type: 'handoff',
-          summary: params.summary,
-          goal: params.goal,
-          from: await selfPeerName(),
-          newSession: params.newSession,
-          autoSend: params.autoSend ?? true,
-        }, 30_000, signal);
+        const res = await callPeer(
+          peer.socketPath,
+          {
+            type: 'handoff',
+            summary: params.summary,
+            goal: params.goal,
+            from: await selfPeerName(),
+            newSession: params.newSession,
+            autoSend: params.autoSend ?? true,
+          },
+          30_000,
+          signal,
+        );
         return {
-          content: [{type: 'text', text: res.ok ? tr(`已成功将任务交接给 @${peer.name}`, `Handed off to @${peer.name}`) : tr(`交接失败: ${res.error}`, `Handoff failed: ${res.error}`)}],
+          content: [
+            {
+              type: 'text',
+              text: res.ok
+                ? tr(`已成功将任务交接给 @${peer.name}`, `Handed off to @${peer.name}`)
+                : tr(`交接失败: ${res.error}`, `Handoff failed: ${res.error}`),
+            },
+          ],
           details: res,
         };
       } catch (error) {
-        return {content: [{type: 'text', text: tr('交接失败: ', 'Handoff failed: ') + errorText(error)}], details: {ok: false}};
+        return {
+          content: [{type: 'text', text: tr('交接失败: ', 'Handoff failed: ') + errorText(error)}],
+          details: {ok: false},
+        };
       }
     },
   });

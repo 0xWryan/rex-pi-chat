@@ -1,4 +1,4 @@
-import {parseControls,parseKeys, type Shortcut} from './shortcuts.js';
+import {parseControls, parseKeys, type Shortcut} from './shortcuts.js';
 import {randomUUID} from 'node:crypto';
 import {mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
@@ -29,15 +29,20 @@ export const DEFAULT_UI_SETTINGS: UiSettings = {
   statusLine: 'default',
 };
 
-const VALID_THEMES = new Set<string>(THEME_PRESETS.map(t => t.id));
+const VALID_THEMES = new Set<string>(THEME_PRESETS.map((t) => t.id));
 
 export function modelKey(provider: string, modelId: string): string {
   return `${provider}/${modelId}`;
 }
 
-export function recordRecentModel(list: readonly string[], provider: string, modelId: string, limit = 8): string[] {
+export function recordRecentModel(
+  list: readonly string[],
+  provider: string,
+  modelId: string,
+  limit = 8,
+): string[] {
   const key = modelKey(provider, modelId);
-  return [key, ...list.filter(item => item !== key)].slice(0, limit);
+  return [key, ...list.filter((item) => item !== key)].slice(0, limit);
 }
 
 export function findModelMatch<T extends {provider: string; id: string; name?: string}>(
@@ -78,21 +83,32 @@ export function uiSettingsPath(): string {
 export function readUiSettings(filePath = uiSettingsPath()): UiSettings {
   try {
     const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {...DEFAULT_UI_SETTINGS, recentModels: []};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+      return {...DEFAULT_UI_SETTINGS, recentModels: []};
     const obj = raw as Record<string, unknown>;
     const recentModels = Array.isArray(obj.recentModels)
-      ? obj.recentModels.filter((item): item is string => typeof item === 'string' && item.includes('/')).slice(0, 8)
+      ? obj.recentModels
+          .filter((item): item is string => typeof item === 'string' && item.includes('/'))
+          .slice(0, 8)
       : [];
     return {
-      notifications: typeof obj.notifications === 'boolean' ? obj.notifications : DEFAULT_UI_SETTINGS.notifications,
-      autoOpenSubagents: typeof obj.autoOpenSubagents === 'boolean' ? obj.autoOpenSubagents : DEFAULT_UI_SETTINGS.autoOpenSubagents,
-      confirmQuitBusy: typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
+      notifications:
+        typeof obj.notifications === 'boolean' ? obj.notifications : DEFAULT_UI_SETTINGS.notifications,
+      autoOpenSubagents:
+        typeof obj.autoOpenSubagents === 'boolean'
+          ? obj.autoOpenSubagents
+          : DEFAULT_UI_SETTINGS.autoOpenSubagents,
+      confirmQuitBusy:
+        typeof obj.confirmQuitBusy === 'boolean' ? obj.confirmQuitBusy : DEFAULT_UI_SETTINGS.confirmQuitBusy,
       autoRetry: typeof obj.autoRetry === 'boolean' ? obj.autoRetry : DEFAULT_UI_SETTINGS.autoRetry,
-      ...(Array.isArray(obj.controls) ? {controls:parseControls(obj.controls)} : {}),
+      ...(Array.isArray(obj.controls) ? {controls: parseControls(obj.controls)} : {}),
       ...(Array.isArray(obj.keys) ? {keys: parseKeys(obj.keys)} : {}),
       recentModels,
       statusLine: obj.statusLine === 'minimal' || obj.statusLine === 'detailed' ? obj.statusLine : 'default',
-      theme: typeof obj.theme === 'string' && VALID_THEMES.has(obj.theme) ? obj.theme as ThemePreset : DEFAULT_UI_SETTINGS.theme,
+      theme:
+        typeof obj.theme === 'string' && VALID_THEMES.has(obj.theme)
+          ? (obj.theme as ThemePreset)
+          : DEFAULT_UI_SETTINGS.theme,
     };
   } catch {
     return {...DEFAULT_UI_SETTINGS, recentModels: []};
@@ -107,7 +123,11 @@ export function writeUiSettings(settings: UiSettings, filePath = uiSettingsPath(
     renameSync(tmp, filePath);
     pendingUiWrites.delete(filePath);
   } catch {
-    try { rmSync(tmp, {force: true}); } catch { /* Best effort. */ }
+    try {
+      rmSync(tmp, {force: true});
+    } catch {
+      /* Best effort. */
+    }
   }
 }
 

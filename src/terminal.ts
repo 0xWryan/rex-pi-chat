@@ -31,9 +31,11 @@ const help = /^(?:\x1bOP|\x1b\[P|\x1b\[11~|\x1b\[57364(?:;1(?::[12])?)?u)/;
 const helpRelease = /^\x1b\[57364;1:3u/;
 const settingsKey = /^(?:\x1bOQ|\x1b\[Q|\x1b\[12~|\x1b\[57365(?:;1(?::[12])?)?u)/;
 const settingsRelease = /^\x1b\[57365;1:3u/;
-const functionShortcut = /^\x1b(?:O[RS]|\[[RS]|\[(?:1[345789]|2[01])~|\[573(?:6[6789]|7[0-3])(?:;1(?::[123])?)?u)/;
+const functionShortcut =
+  /^\x1b(?:O[RS]|\[[RS]|\[(?:1[345789]|2[01])~|\[573(?:6[6789]|7[0-3])(?:;1(?::[123])?)?u)/;
 const partialFunction = /^\x1b\[(?:1[345789]|2[01]|573(?:[67](?:\d(?:;(?:1(?::[123]?)?)?)?)?)?)$/;
-const partial = /^\x1b(?:O|\[(?:<[\d;]*|1[12]?|2(?:0[0]?)?|5(?:7(?:3(?:6(?:[45](?:;(?:1(?::[123]?)?)?)?)?)?)?)?)?)?$/;
+const partial =
+  /^\x1b(?:O|\[(?:<[\d;]*|1[12]?|2(?:0[0]?)?|5(?:7(?:3(?:6(?:[45](?:;(?:1(?::[123]?)?)?)?)?)?)?)?)?)?$/;
 
 // Ink owns the keyboard, IME and paste handling. Route SGR mouse reports and
 // F1–F10 before those reports reach its keyboard decoder.
@@ -93,7 +95,11 @@ export class TerminalInput extends PassThrough {
         this.terminal.setRawMode(false);
       } finally {
         this.terminal.off('data', this.receive);
-        try { this.terminal.pause(); } catch { /* Stream may already be closed. */ }
+        try {
+          this.terminal.pause();
+        } catch {
+          /* Stream may already be closed. */
+        }
         this.waiting = '';
         this.inPaste = false;
         this.pasteScanOffset = 0;
@@ -101,7 +107,9 @@ export class TerminalInput extends PassThrough {
         clearTimeout(this.timer);
         this.timer = undefined;
         this.cancelWheel();
-        while (this.read() !== null) { /* discard input from the old terminal mode */ }
+        while (this.read() !== null) {
+          /* discard input from the old terminal mode */
+        }
       }
     }
     return this;
@@ -202,7 +210,9 @@ export class TerminalInput extends PassThrough {
       if (match) {
         flushKeyboard();
         this.waiting = this.waiting.slice(match[0].length);
-        const button = Number(match[1]), x = Number(match[2]) - 1, y = Number(match[3]) - 1;
+        const button = Number(match[1]),
+          x = Number(match[2]) - 1,
+          y = Number(match[3]) - 1;
         if (button & 64) {
           // SGR 66/67 are horizontal wheel reports, common during diagonal swipes.
           const axis = button & ~(4 | 8 | 16);
@@ -243,10 +253,15 @@ export class TerminalInput extends PassThrough {
         flushKeyboard();
         this.flushWheel();
         this.waiting = this.waiting.slice(fn[0].length);
-        if (!fn[0].endsWith(':3u')) this.listener?.({kind: 'functionKey', number: functionKey(fn[0].slice(1))});
+        if (!fn[0].endsWith(':3u'))
+          this.listener?.({kind: 'functionKey', number: functionKey(fn[0].slice(1))});
         continue;
       }
-      if (partialFunction.test(this.waiting) || partial.test(this.waiting) || partialScheme.test(this.waiting)) {
+      if (
+        partialFunction.test(this.waiting) ||
+        partial.test(this.waiting) ||
+        partialScheme.test(this.waiting)
+      ) {
         const delay = this.waiting === '\x1b' ? 25 : 150;
         const snapshot = this.waiting;
         this.timer = setTimeout(() => {
@@ -286,7 +301,10 @@ export function osc52Sequence(text: string, env: NodeJS.ProcessEnv = process.env
 
 type ClipboardCommand = readonly [command: string, args: readonly string[]];
 
-function osClipboardCommands(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): ClipboardCommand[] {
+function osClipboardCommands(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): ClipboardCommand[] {
   if (env.SSH_TTY || env.SSH_CONNECTION) return [];
   if (platform === 'darwin') return [['/usr/bin/pbcopy', []]];
   if (platform === 'win32') return [['clip', []]];
@@ -302,7 +320,11 @@ function osClipboardCommands(platform: NodeJS.Platform = process.platform, env: 
   return [];
 }
 
-function runClipboardCommands(commands: ClipboardCommand[], text: string, done: (error?: Error | null) => void): void {
+function runClipboardCommands(
+  commands: ClipboardCommand[],
+  text: string,
+  done: (error?: Error | null) => void,
+): void {
   const tryNext = (index: number, lastError?: Error) => {
     if (index >= commands.length) {
       done(lastError ?? new Error(tr('未找到可用的系统剪贴板命令', 'No system clipboard command')));
@@ -318,9 +340,11 @@ function runClipboardCommands(commands: ClipboardCommand[], text: string, done: 
     };
     try {
       const child = spawn(cmd, args, {stdio: ['pipe', 'ignore', 'ignore']});
-      child.once('error', error => finish(error));
-      child.once('exit', code => finish(code === 0 ? null : new Error(`${cmd} exited with ${code}`)));
-      child.stdin.on('error', () => { /* handled via exit/error */ });
+      child.once('error', (error) => finish(error));
+      child.once('exit', (code) => finish(code === 0 ? null : new Error(`${cmd} exited with ${code}`)));
+      child.stdin.on('error', () => {
+        /* handled via exit/error */
+      });
       child.stdin.end(text, 'utf8');
       child.unref();
     } catch (error) {
@@ -341,8 +365,11 @@ export function copyToClipboard(text: string, onWrite?: (error?: Error | null) =
   };
 
   if (osc !== undefined) {
-    if (commands.length) runClipboardCommands(commands, text, () => { /* best-effort alongside OSC 52 */ });
-    process.stdout.write(osc, error => finish(error ?? null));
+    if (commands.length)
+      runClipboardCommands(commands, text, () => {
+        /* best-effort alongside OSC 52 */
+      });
+    process.stdout.write(osc, (error) => finish(error ?? null));
     return;
   }
 
@@ -358,7 +385,11 @@ function sanitizeOscText(text: string): string {
   return text.replace(/[\x00-\x1f\x7f;]+/g, ' ').trim();
 }
 
-export function notificationSequence(title: string, body: string, termProgram = process.env.TERM_PROGRAM): string {
+export function notificationSequence(
+  title: string,
+  body: string,
+  termProgram = process.env.TERM_PROGRAM,
+): string {
   const safeTitle = sanitizeOscText(title) || 'Pi Chat';
   const safeBody = sanitizeOscText(body);
   // Emit a single protocol per terminal to prevent duplicate notifications.
@@ -380,12 +411,12 @@ export function notifyTerminal(title: string, body: string): void {
 export function parseCommandLine(command: string): string[] {
   const args: string[] = [];
   let current = '';
-  let quote: '"' | '\'' | undefined;
+  let quote: '"' | "'" | undefined;
   let hasToken = false;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
-    if (quote === '\'') {
-      if (ch === '\'') quote = undefined;
+    if (quote === "'") {
+      if (ch === "'") quote = undefined;
       else current += ch;
       continue;
     }
@@ -404,7 +435,7 @@ export function parseCommandLine(command: string): string[] {
       }
       continue;
     }
-    if (ch === '\'' || ch === '"') {
+    if (ch === "'" || ch === '"') {
       quote = ch;
       hasToken = true;
       continue;
@@ -442,18 +473,35 @@ export function editInExternalEditor(
     process.stdout.write(mouseOff + '\x1b[?1049l');
     const res = spawnSync(bin, [...args, file], {stdio: 'inherit'});
     if (res.error) return {error: res.error.message};
-    if (res.status !== 0 && res.status !== null) return {error: tr(`${bin} 退出码 ${res.status}`, `${bin} exited with ${res.status}`)};
+    if (res.status !== 0 && res.status !== null)
+      return {error: tr(`${bin} 退出码 ${res.status}`, `${bin} exited with ${res.status}`)};
     return {text: readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')};
   } catch (error) {
     return {error: error instanceof Error ? error.message : String(error)};
   } finally {
     // Re-enter Ink's alternate screen, clear any residue, and restore mouse mode only when not in nativeSelect.
     const restoreSeq = '\x1b[?1049h\x1b[H\x1b[2J\x1b[6 q' + (options?.restoreMouse === false ? '' : mouseOn);
-    try { process.stdout.write(restoreSeq); } catch { /* ignore */ }
-    try { terminal.setRawMode(true); } catch { /* ignore */ }
-    try { options?.onAfterSpawn?.(); } catch { /* ignore */ }
+    try {
+      process.stdout.write(restoreSeq);
+    } catch {
+      /* ignore */
+    }
+    try {
+      terminal.setRawMode(true);
+    } catch {
+      /* ignore */
+    }
+    try {
+      options?.onAfterSpawn?.();
+    } catch {
+      /* ignore */
+    }
     if (dir) {
-      try { rmSync(dir, {recursive: true, force: true}); } catch { /* ignore */ }
+      try {
+        rmSync(dir, {recursive: true, force: true});
+      } catch {
+        /* ignore */
+      }
     }
   }
 }

@@ -9,7 +9,9 @@ import {type useChatLayout} from './use-chat-layout.js';
 import {type useCompletions} from './use-completions.js';
 
 export type ActionContext = {
-  chat: Chat; state: Snapshot; items: Item[];
+  chat: Chat;
+  state: Snapshot;
+  items: Item[];
   sessionEditor: ReturnType<typeof useSessionEditor>;
   dialog: ReturnType<typeof useDialogState>;
   queue: ReturnType<typeof usePendingQueue>;
@@ -20,7 +22,7 @@ export type ActionContext = {
   peerName: () => string;
   guardReady: (action: string) => boolean;
   showFeedback: ShowFeedback;
-  setFocus: (focus:'draft') => void;
-  setOffset: (offset?:number) => void;
-  switchModelWithRecent: (provider:string, id:string, label?:string) => void;
+  setFocus: (focus: 'draft') => void;
+  setOffset: (offset?: number) => void;
+  switchModelWithRecent: (provider: string, id: string, label?: string) => void;
 };

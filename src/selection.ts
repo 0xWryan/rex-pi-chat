@@ -15,7 +15,7 @@ function rowDisplayGeometry(row: ChatRow, width: number) {
   const prefix = row.bubble ? 4 : row.codeLine !== undefined ? 1 : row.marker ? 3 : 0;
   const suffix = row.codeLine !== undefined ? 1 : row.status ? widthOf(row.status.text) + 4 : 0;
   const budget = row.bubble?.textWidth ?? Math.max(1, width - prefix - suffix);
-  const shift = row.codeLine !== undefined ? 2 : row.indent ?? 0;
+  const shift = row.codeLine !== undefined ? 2 : (row.indent ?? 0);
   return {prefix, budget, shift};
 }
 
@@ -28,7 +28,10 @@ function tableColAt(meta: NonNullable<ChatRow['table']>, x: number, prefix: numb
   return Math.max(0, meta.colStarts.length - 1);
 }
 
-function tableSelectionRange(rows: readonly ChatRow[], span: Range): {id: string; anchor?: number; minCol: number; maxCol: number} | undefined {
+function tableSelectionRange(
+  rows: readonly ChatRow[],
+  span: Range,
+): {id: string; anchor?: number; minCol: number; maxCol: number} | undefined {
   let tableId: string | undefined;
   let tableAnchor: number | undefined;
   let firstMeta: NonNullable<ChatRow['table']> | undefined;
@@ -59,13 +62,30 @@ function tableSelectionRange(rows: readonly ChatRow[], span: Range): {id: string
 }
 
 // Both endpoints are terminal cells. Include a whole grapheme even on its trailing cell.
-export function lineSelection(row: ChatRow, index: number, width: number, span?: Range, rows?: readonly ChatRow[]): Slice | undefined {
-  if (!span || index < span.start.y || index > span.end.y || !row.text || row.copy || row.code || row.errorAction || row.skipSelection) return;
+export function lineSelection(
+  row: ChatRow,
+  index: number,
+  width: number,
+  span?: Range,
+  rows?: readonly ChatRow[],
+): Slice | undefined {
+  if (
+    !span ||
+    index < span.start.y ||
+    index > span.end.y ||
+    !row.text ||
+    row.copy ||
+    row.code ||
+    row.errorAction ||
+    row.skipSelection
+  )
+    return;
   const {prefix, budget, shift} = rowDisplayGeometry(row, width);
   const line = cleanText(clip(row.text, budget)).replace(/\u00a0/g, ' ');
-  const body = row.codeLine !== undefined
-    ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
-    : line.slice(shift);
+  const body =
+    row.codeLine !== undefined
+      ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
+      : line.slice(shift);
   let column = prefix + shift;
   let from = index === span.start.y ? span.start.x : 0;
   let to = index === span.end.y ? span.end.x : width;
@@ -86,7 +106,11 @@ export function lineSelection(row: ChatRow, index: number, width: number, span?:
     end = offset + segment.length;
   }
   if (start >= end) return;
-  return {before: line.slice(0, shift + start), selected: body.slice(start, end), after: line.slice(shift + end)};
+  return {
+    before: line.slice(0, shift + start),
+    selected: body.slice(start, end),
+    after: line.slice(shift + end),
+  };
 }
 
 export function selectedText(rows: ChatRow[], width: number, span: Range): string {
@@ -102,7 +126,10 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
         const c = tbl.minCol;
         const clampedSpan: Range = {
           start: {x: Math.max(span.start.x, prefix + row.table.colStarts[c]!), y: lo},
-          end: {x: Math.min(span.end.x, prefix + row.table.colStarts[c]! + row.table.colWidths[c]! - 1), y: lo},
+          end: {
+            x: Math.min(span.end.x, prefix + row.table.colStarts[c]! + row.table.colWidths[c]! - 1),
+            y: lo,
+          },
         };
         const part = lineSelection(row, lo, width, clampedSpan);
         return (part?.selected ?? '').trim();
@@ -128,12 +155,13 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
           acc[slot] = piece;
         } else {
           const joiner = row.table.joiners[c] ?? '';
-          acc[slot] += (joiner || (/[A-Za-z0-9]$/.test(acc[slot]!) && /^[A-Za-z0-9]/.test(piece) ? ' ' : '')) + piece;
+          acc[slot] +=
+            (joiner || (/[A-Za-z0-9]$/.test(acc[slot]!) && /^[A-Za-z0-9]/.test(piece) ? ' ' : '')) + piece;
         }
       }
     }
     return rowOrder
-      .map(r => byLogicalRow.get(r)!.join('\t'))
+      .map((r) => byLogicalRow.get(r)!.join('\t'))
       .join('\n')
       .replace(/^\n+|\n+$/g, '');
   }
@@ -141,14 +169,22 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
   for (let i = Math.max(0, span.start.y); i <= Math.min(span.end.y, rows.length - 1); i++) {
     const row = rows[i]!;
     const part = lineSelection(row, i, width, span);
-    if (part && row.continued && fragments.length) fragments[fragments.length - 1] += (row.joiner ?? '') + part.selected;
+    if (part && row.continued && fragments.length)
+      fragments[fragments.length - 1] += (row.joiner ?? '') + part.selected;
     else if (part) fragments.push(part.selected);
     else if (!row.skipSelection && (row.codeLine === '' || !row.text)) fragments.push('');
   }
   return fragments.join('\n').replace(/^\n+|\n+$/g, '');
 }
 
-type SearchRowCache = {width: number; prefix: number; shift: number; body: string; lower: string; fast: boolean};
+type SearchRowCache = {
+  width: number;
+  prefix: number;
+  shift: number;
+  body: string;
+  lower: string;
+  fast: boolean;
+};
 const searchRowCache = new WeakMap<ChatRow, SearchRowCache>();
 
 function isFastSearchText(value: string): boolean {
@@ -162,9 +198,12 @@ function rowSearchInfo(row: ChatRow, width: number): SearchRowCache {
   const cached = searchRowCache.get(row);
   if (cached && cached.width === width) return cached;
   const {prefix, budget, shift} = rowDisplayGeometry(row, width);
-  const body = row.codeLine !== undefined
-    ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
-    : cleanText(clip(row.text, budget)).slice(shift).replace(/\u00a0/g, ' ');
+  const body =
+    row.codeLine !== undefined
+      ? cleanText(clip(row.codeLine, Math.max(1, budget - 2))).replace(/\u00a0/g, ' ')
+      : cleanText(clip(row.text, budget))
+          .slice(shift)
+          .replace(/\u00a0/g, ' ');
   const lower = body.toLowerCase();
   const fast = lower.length === body.length && isFastSearchText(body);
   const info: SearchRowCache = {width, prefix, shift, body, lower, fast};
@@ -177,7 +216,8 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
   const matches: Range[] = [];
   if (!query.trim()) return matches;
   const needle = query.trim().toLowerCase();
-  const isSearchable = (row?: ChatRow) => Boolean(row && row.text && !row.copy && !row.code && !row.skipSelection && !row.errorAction);
+  const isSearchable = (row?: ChatRow) =>
+    Boolean(row && row.text && !row.copy && !row.code && !row.skipSelection && !row.errorAction);
 
   type ParaEntry = {row: ChatRow; y: number; info: SearchRowCache; startOffset: number; joinerLen: number};
   const para: ParaEntry[] = [];
@@ -200,7 +240,11 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
       while (column < local) cells += fastCharWidth(info.body.charCodeAt(column++));
       return {x: info.prefix + info.shift + cells, y};
     }
-    for (let pos = paraLower.indexOf(needle); pos >= 0; pos = paraLower.indexOf(needle, pos + needle.length)) {
+    for (
+      let pos = paraLower.indexOf(needle);
+      pos >= 0;
+      pos = paraLower.indexOf(needle, pos + needle.length)
+    ) {
       matches.push({start: pointAt(pos), end: pointAt(pos + needle.length - 1)});
     }
   }
@@ -227,7 +271,11 @@ export function findMatches(rows: ChatRow[], width: number, query: string): Rang
             x += widthOf(segment);
           }
         }
-        for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + needle.length)) {
+        for (
+          let pos = haystack.indexOf(needle);
+          pos >= 0;
+          pos = haystack.indexOf(needle, pos + needle.length)
+        ) {
           matches.push({start: cells[pos]!, end: cells[pos + needle.length - 1]!});
         }
       }
@@ -273,8 +321,8 @@ export function modalTextEndpoint(
   clampOutside = false,
 ): Point | undefined {
   if (rect.width <= 0 || rect.height <= 0 || !lines.length) return undefined;
-  const inside = screenX >= rect.x && screenX < rect.x + rect.width
-    && screenY >= rect.y && screenY < rect.y + rect.height;
+  const inside =
+    screenX >= rect.x && screenX < rect.x + rect.width && screenY >= rect.y && screenY < rect.y + rect.height;
   if (!inside && !clampOutside) return undefined;
   const cx = Math.max(rect.x, Math.min(screenX, rect.x + rect.width - 1));
   const cy = Math.max(rect.y, Math.min(screenY, rect.y + rect.height - 1));

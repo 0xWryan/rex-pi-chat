@@ -9,27 +9,31 @@ export type IconName = keyof typeof shapes;
 const fallback = {copy: '⧉', fork: '⤨', fullscreen: '⛶'};
 
 function fullscreen(x: number, y: number) {
-  const dx = Math.abs(x - 12), dy = Math.abs(y - 12);
+  const dx = Math.abs(x - 12),
+    dy = Math.abs(y - 12);
   return Math.min(dx, dy) >= 3 && Math.abs(Math.max(dx, dy) - 8) < 0.9;
 }
 
 // Outlines on a 24 × 24 grid. The front sheet hides the rear sheet.
 function copy(x: number, y: number) {
   function square(cx: number, cy: number) {
-    const u = Math.abs(x - cx) - 4, v = Math.abs(y - cy) - 4;
+    const u = Math.abs(x - cx) - 4,
+      v = Math.abs(y - cy) - 4;
     return Math.hypot(Math.max(0, u), Math.max(0, v)) + Math.min(0, Math.max(u, v)) - 2;
   }
   const front = square(9.5, 14.5);
-  return Math.abs(front) < 0.85 || front > 0 && Math.abs(square(14.5, 9.5)) < 0.85;
+  return Math.abs(front) < 0.85 || (front > 0 && Math.abs(square(14.5, 9.5)) < 0.85);
 }
 
 function fork(x: number, y: number) {
   const dy = Math.abs(y - 12);
   const along = Math.max(0, Math.min(9, (x - 11 + dy) / 2));
-  return Math.hypot(x - Math.max(3, Math.min(x, 11)), dy) < 0.9
-    || Math.hypot(x - 11 - along, dy - along) < 0.9
-    || Math.hypot(x - Math.max(14, Math.min(x, 20)), dy - 9) < 0.9
-    || Math.hypot(x - 20, dy - Math.max(3, Math.min(dy, 9))) < 0.9;
+  return (
+    Math.hypot(x - Math.max(3, Math.min(x, 11)), dy) < 0.9 ||
+    Math.hypot(x - 11 - along, dy - along) < 0.9 ||
+    Math.hypot(x - Math.max(14, Math.min(x, 20)), dy - 9) < 0.9 ||
+    Math.hypot(x - 20, dy - Math.max(3, Math.min(dy, 9))) < 0.9
+  );
 }
 
 const rasterCache = new Map<string, string>();
@@ -42,13 +46,14 @@ function raster(name: IconName, tint: string) {
   const inside = shapes[name];
   const rgb = parseInt(tint.slice(1), 16);
   const pixels = Buffer.alloc(24 * 24 * 4);
-  for (let y = 0; y < 24; y++) for (let x = 0; x < 24; x++) {
-    let coverage = 0;
-    for (let i = 0; i < 16; i++) {
-      if (inside(x + (i % 4 + 0.5) / 4, y + (Math.floor(i / 4) + 0.5) / 4)) coverage++;
+  for (let y = 0; y < 24; y++)
+    for (let x = 0; x < 24; x++) {
+      let coverage = 0;
+      for (let i = 0; i < 16; i++) {
+        if (inside(x + ((i % 4) + 0.5) / 4, y + (Math.floor(i / 4) + 0.5) / 4)) coverage++;
+      }
+      pixels.writeUInt32BE(rgb * 256 + Math.round((255 * coverage) / 16), (24 * y + x) * 4);
     }
-    pixels.writeUInt32BE(rgb * 256 + Math.round(255 * coverage / 16), (24 * y + x) * 4);
-  }
   const encoded = pixels.toString('base64');
   if (rasterCache.size >= 16) rasterCache.clear();
   rasterCache.set(key, encoded);
@@ -96,7 +101,9 @@ export class IconLayer {
   }
 
   private clear(free: boolean) {
-    return Object.values(this.ids).map(id => graphics('a=d,d=' + (free ? 'I' : 'i') + ',i=' + id)).join('');
+    return Object.values(this.ids)
+      .map((id) => graphics('a=d,d=' + (free ? 'I' : 'i') + ',i=' + id))
+      .join('');
   }
 
   // Ink commits refs before the microtask runs. Measure the same cells as hit testing.
@@ -124,10 +131,21 @@ export class IconLayer {
       if (!node.yogaNode || node.isHidden) continue;
       const {x, y, width, height} = measureElement(node);
       if (width < 2 || !height) continue;
-      if (overlay && x < overlay.x + overlay.width && x + width > overlay.x
-        && y < overlay.y + overlay.height && y + height > overlay.y) continue;
-      frame += '\x1b[' + (y + 1) + ';' + (x + 1) + 'H'
-        + graphics('a=p,C=1,c=2,r=1,i=' + this.ids[name] + ',p=' + (++placement));
+      if (
+        overlay &&
+        x < overlay.x + overlay.width &&
+        x + width > overlay.x &&
+        y < overlay.y + overlay.height &&
+        y + height > overlay.y
+      )
+        continue;
+      frame +=
+        '\x1b[' +
+        (y + 1) +
+        ';' +
+        (x + 1) +
+        'H' +
+        graphics('a=p,C=1,c=2,r=1,i=' + this.ids[name] + ',p=' + ++placement);
     }
     // Resizing a pane may clear the terminal's image store even if the cells did not move.
     const size = this.output.columns + 'x' + this.output.rows;
@@ -162,10 +180,19 @@ export const IconContext = createContext<IconLayer | undefined>(undefined);
 export const Icon = memo(function Icon({name, done}: {name: IconName; done?: boolean}) {
   const layer = useContext(IconContext);
   const overlay = useContext(IconOverlay);
-  const ref = useCallback((node: DOMElement | null) => {
-    if (node && layer && !done) return layer.add(node, name, overlay);
-  }, [layer, name, done, overlay]);
-  return <Box ref={ref} width={2} height={1} flexShrink={0}>
-    {done ? <Text color={color.success}>✓</Text> : !layer && <Text color={color.muted}>{fallback[name]}</Text>}
-  </Box>;
+  const ref = useCallback(
+    (node: DOMElement | null) => {
+      if (node && layer && !done) return layer.add(node, name, overlay);
+    },
+    [layer, name, done, overlay],
+  );
+  return (
+    <Box ref={ref} width={2} height={1} flexShrink={0}>
+      {done ? (
+        <Text color={color.success}>✓</Text>
+      ) : (
+        !layer && <Text color={color.muted}>{fallback[name]}</Text>
+      )}
+    </Box>
+  );
 });

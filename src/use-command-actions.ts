@@ -1,7 +1,14 @@
 import {diffLabels, diffTabs} from './workbench.js';
 import {tr} from './locale.js';
 import {useEffect, useEffectEvent, type Dispatch, type SetStateAction, type RefObject} from 'react';
-import {BUILTIN_COMMANDS, clamp, isBuiltinOrBash, pushBoundedHistory, splitCommand, type MenuKind} from './app-helpers.js';
+import {
+  BUILTIN_COMMANDS,
+  clamp,
+  isBuiltinOrBash,
+  pushBoundedHistory,
+  splitCommand,
+  type MenuKind,
+} from './app-helpers.js';
 import {maxBytes} from './attachments.js';
 import {draft, replaceSlash, prependDraft, type Draft} from './editor.js';
 import {gitDiffIndex} from './git.js';
@@ -20,30 +27,95 @@ import {type ActionContext} from './action-context.js';
 import {type PeerServer} from './peer-bus.js';
 
 type CommandActions = {
-  planMode:boolean; setPlanMode:(on:boolean)=>void; pendingPlanReviewRef:RefObject<boolean>;
-  picking:RefObject<boolean>; resolvingPastes:RefObject<number>;
-  peerServer?: PeerServer; noListener:string;
-  agentPanel: ReturnType<typeof useSubagentPanel>; hasSubagents:boolean;
-  setTodoExpanded:Dispatch<SetStateAction<boolean>>;
-  clearFeedback:()=>void; updateUiSettings:(patch:Partial<UiSettings>)=>void;
-  runJob:(command:string)=>void; renamePeer:(name:string)=>void; pickReference:(relative?:string)=>void;
-  openMenu:(kind:MenuKind,back?:()=>void)=>void;
-  openExternalEditor:(text:string)=>void; selectThemePreset:(preset:ThemePreset)=>void;
-  openPlanReview:(text:string)=>void; newSession:()=>void; openRexSplit:()=>void;
-  copyLastAssistant:()=>void; toggleAllExpand:()=>void; showGitStatus:()=>void; requestQuit:(draft?:Draft)=>void;
+  planMode: boolean;
+  setPlanMode: (on: boolean) => void;
+  pendingPlanReviewRef: RefObject<boolean>;
+  picking: RefObject<boolean>;
+  resolvingPastes: RefObject<number>;
+  peerServer?: PeerServer;
+  noListener: string;
+  agentPanel: ReturnType<typeof useSubagentPanel>;
+  hasSubagents: boolean;
+  setTodoExpanded: Dispatch<SetStateAction<boolean>>;
+  clearFeedback: () => void;
+  updateUiSettings: (patch: Partial<UiSettings>) => void;
+  runJob: (command: string) => void;
+  renamePeer: (name: string) => void;
+  pickReference: (relative?: string) => void;
+  openMenu: (kind: MenuKind, back?: () => void) => void;
+  openExternalEditor: (text: string) => void;
+  selectThemePreset: (preset: ThemePreset) => void;
+  openPlanReview: (text: string) => void;
+  newSession: () => void;
+  openRexSplit: () => void;
+  copyLastAssistant: () => void;
+  toggleAllExpand: () => void;
+  showGitStatus: () => void;
+  requestQuit: (draft?: Draft) => void;
 };
 
 export function useCommandActions(context: ActionContext, actions: CommandActions) {
-  const {chat,state,items,sessionEditor,dialog,queue,viewport,completions,workspace,uiSettings,
-    peerName,guardReady,showFeedback,setFocus,setOffset,switchModelWithRecent} = context;
-  const {planMode,setPlanMode,pendingPlanReviewRef,picking,resolvingPastes,peerServer,noListener,
-    agentPanel,hasSubagents,setTodoExpanded,clearFeedback,updateUiSettings,runJob,renamePeer,pickReference,
-    openMenu,openExternalEditor,selectThemePreset,openPlanReview,newSession,openRexSplit,copyLastAssistant,
-    toggleAllExpand,showGitStatus,requestQuit} = actions;
-  const {value,setValue,historyRef,historyIndex,setAttachments,attachmentKey,files,startupSend,setStartupSend,restoreRejected,clearDraftOrRestoreStash} = sessionEditor;
-  const {menu,setMenu,setSelection,setCodeOffset,setQuery,serial,showOptions,menuError} = dialog;
+  const {
+    chat,
+    state,
+    items,
+    sessionEditor,
+    dialog,
+    queue,
+    viewport,
+    completions,
+    workspace,
+    uiSettings,
+    peerName,
+    guardReady,
+    showFeedback,
+    setFocus,
+    setOffset,
+    switchModelWithRecent,
+  } = context;
+  const {
+    planMode,
+    setPlanMode,
+    pendingPlanReviewRef,
+    picking,
+    resolvingPastes,
+    peerServer,
+    noListener,
+    agentPanel,
+    hasSubagents,
+    setTodoExpanded,
+    clearFeedback,
+    updateUiSettings,
+    runJob,
+    renamePeer,
+    pickReference,
+    openMenu,
+    openExternalEditor,
+    selectThemePreset,
+    openPlanReview,
+    newSession,
+    openRexSplit,
+    copyLastAssistant,
+    toggleAllExpand,
+    showGitStatus,
+    requestQuit,
+  } = actions;
+  const {
+    value,
+    setValue,
+    historyRef,
+    historyIndex,
+    setAttachments,
+    attachmentKey,
+    files,
+    startupSend,
+    setStartupSend,
+    restoreRejected,
+    clearDraftOrRestoreStash,
+  } = sessionEditor;
+  const {menu, setMenu, setSelection, setCodeOffset, setQuery, serial, showOptions, menuError} = dialog;
   const {enqueue} = queue;
-  const {slash,slashMatches} = completions;
+  const {slash, slashMatches} = completions;
   const {turnTodos} = viewport;
   const {toggleSubagentPanel} = agentPanel;
   const extension = state.dialog;
@@ -56,48 +128,72 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
   }
 
   function dispatchBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
-    if (planMode && /^\/(bg|claude|codex|worktree|branch|reload|compact|collab|split|export|window|peers|peer-to-peer)$/.test(cmd)) return planWarning();
+    if (
+      planMode &&
+      /^\/(bg|claude|codex|worktree|branch|reload|compact|collab|split|export|window|peers|peer-to-peer)$/.test(
+        cmd,
+      )
+    )
+      return planWarning();
     if (cmd !== '/commands') {
-      const recent = new Set([cmd,...readLocal('commands:recent').split('\n').filter(Boolean)]);
-      void writeLocalAsync('commands:recent',[...recent].slice(0,6).join('\n'));
+      const recent = new Set([cmd, ...readLocal('commands:recent').split('\n').filter(Boolean)]);
+      void writeLocalAsync('commands:recent', [...recent].slice(0, 6).join('\n'));
     }
     executeBuiltin(cmd, arg, {
-      chat, openMenu, showFeedback,
-      prefill: text => { setValue(draft(text)); setFocus('draft'); },
-      showExport: path => { if (workspace) void openInRex(workspace, path).catch(() => undefined); },
-      runViewAction: action => runViewAction(action, arg, preserveDraft),
+      chat,
+      openMenu,
+      showFeedback,
+      prefill: (text) => {
+        setValue(draft(text));
+        setFocus('draft');
+      },
+      showExport: (path) => {
+        if (workspace) void openInRex(workspace, path).catch(() => undefined);
+      },
+      runViewAction: (action) => runViewAction(action, arg, preserveDraft),
     });
   }
 
   function runViewAction(cmd: string, arg: string, preserveDraft?: Draft) {
     switch (cmd) {
-      case '/bg': runJob(arg); return;
-      case '/tasks': showOptions('tasks', [], '/bg <command>'); return;
-      case '/new': newSession(); return;
+      case '/bg':
+        runJob(arg);
+        return;
+      case '/tasks':
+        showOptions('tasks', [], '/bg <command>');
+        return;
+      case '/new':
+        newSession();
+        return;
       case '/model':
         if (arg) {
           const reqSerial = ++serial.current;
-          const current = () => serial.current === reqSerial && chat.snapshot().state?.sessionId === state.state?.sessionId;
-          void chat.models().then(models => {
-            if (!current() || chat.snapshot().phase !== 'ready') return;
-            const match = findModelMatch(models, arg);
-            if (match) {
-              switchModelWithRecent(match.provider, match.id, modelName(match));
-            } else {
-              showFeedback(tr(`未找到匹配 "${arg}" 的模型`, `No model matching "${arg}"`), 'warning');
-              openMenu('models');
-              setQuery(draft(arg));
-            }
-          }).catch(error => {
-            if (current()) showFeedback(tr('获取模型列表失败 · ', 'Model list failed · ') + errorText(error), 'warning');
-          });
+          const current = () =>
+            serial.current === reqSerial && chat.snapshot().state?.sessionId === state.state?.sessionId;
+          void chat
+            .models()
+            .then((models) => {
+              if (!current() || chat.snapshot().phase !== 'ready') return;
+              const match = findModelMatch(models, arg);
+              if (match) {
+                switchModelWithRecent(match.provider, match.id, modelName(match));
+              } else {
+                showFeedback(tr(`未找到匹配 "${arg}" 的模型`, `No model matching "${arg}"`), 'warning');
+                openMenu('models');
+                setQuery(draft(arg));
+              }
+            })
+            .catch((error) => {
+              if (current())
+                showFeedback(tr('获取模型列表失败 · ', 'Model list failed · ') + errorText(error), 'warning');
+            });
         } else {
           openMenu('models');
         }
         return;
       case '/plan':
         if (arg.toLowerCase() === 'review') {
-          const latestPlan = [...items].reverse().find(i => i.kind === 'assistant' && i.text.trim());
+          const latestPlan = [...items].reverse().find((i) => i.kind === 'assistant' && i.text.trim());
           if (latestPlan && latestPlan.kind === 'assistant') openPlanReview(latestPlan.text);
           else showFeedback(tr('当前会话暂无可审阅的回复方案', 'No plan in this session'));
           return;
@@ -113,39 +209,68 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
           const next = !planMode;
           setPlanMode(next);
           if (!next) pendingPlanReviewRef.current = false;
-          showFeedback(next ? tr('已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅', 'Plan mode on · Review before execution') : tr('已关闭 Plan 规划模式', 'Plan mode off'));
+          showFeedback(
+            next
+              ? tr(
+                  '已开启 Plan 只读规划模式 · 发送需求将先生成方案待审阅',
+                  'Plan mode on · Review before execution',
+                )
+              : tr('已关闭 Plan 规划模式', 'Plan mode off'),
+          );
         }
         return;
       case '/theme':
         if (arg) {
           const needle = arg.toLowerCase();
-          const matched = THEME_PRESETS.find(t => t.id === needle || t.label.toLowerCase().includes(needle));
+          const matched = THEME_PRESETS.find(
+            (t) => t.id === needle || t.label.toLowerCase().includes(needle),
+          );
           if (matched) selectThemePreset(matched.id);
-          else showFeedback(tr(`未找到主题 "${arg}" · 可选: ${THEME_PRESETS.map(t => t.id).join(', ')}`, `Theme "${arg}" not found · ${THEME_PRESETS.map(t => t.id).join(', ')}`), 'warning');
+          else
+            showFeedback(
+              tr(
+                `未找到主题 "${arg}" · 可选: ${THEME_PRESETS.map((t) => t.id).join(', ')}`,
+                `Theme "${arg}" not found · ${THEME_PRESETS.map((t) => t.id).join(', ')}`,
+              ),
+              'warning',
+            );
           return;
         }
-        showOptions('actions', THEME_PRESETS.map(preset => ({
-          group: tr('主题色板', 'Theme'),
-          label: preset.label,
-          detail: preset.description,
-          active: uiSettings.theme === preset.id,
-          action: () => selectThemePreset(preset.id),
-        })), tr('选择界面主题色板（自动本地持久化）', 'Choose a theme · Saved locally'));
+        showOptions(
+          'actions',
+          THEME_PRESETS.map((preset) => ({
+            group: tr('主题色板', 'Theme'),
+            label: preset.label,
+            detail: preset.description,
+            active: uiSettings.theme === preset.id,
+            action: () => selectThemePreset(preset.id),
+          })),
+          tr('选择界面主题色板（自动本地持久化）', 'Choose a theme · Saved locally'),
+        );
         return;
       case '/todos':
         if (!turnTodos) {
           showFeedback(tr('当前轮次暂无任务清单', 'No tasks'));
           return;
         }
-        setTodoExpanded(open => !open);
+        setTodoExpanded((open) => !open);
         return;
       case '/quit':
         requestQuit(preserveDraft ?? draft());
         return;
-      case '/copy': copyLastAssistant(); return;
-      case '/expand': toggleAllExpand(); return;
-      case '/edit': openExternalEditor(preserveDraft?.text ?? value.text); return;
-      case '/agents': if (hasSubagents) toggleSubagentPanel(); else openMenu('collab'); return;
+      case '/copy':
+        copyLastAssistant();
+        return;
+      case '/expand':
+        toggleAllExpand();
+        return;
+      case '/edit':
+        openExternalEditor(preserveDraft?.text ?? value.text);
+        return;
+      case '/agents':
+        if (hasSubagents) toggleSubagentPanel();
+        else openMenu('collab');
+        return;
       case '/peer': {
         if (!peerServer) {
           showFeedback(noListener);
@@ -153,18 +278,34 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         }
         const nextName = arg.replace(/^@+/, '').trim();
         if (!nextName) {
-          showFeedback(tr(`当前窗口角色名：@${peerName()} · 用法: /peer 新名称`, `@${peerName()} · /peer NAME to rename`));
+          showFeedback(
+            tr(
+              `当前窗口角色名：@${peerName()} · 用法: /peer 新名称`,
+              `@${peerName()} · /peer NAME to rename`,
+            ),
+          );
           return;
         }
         renamePeer(nextName);
         return;
       }
       case '/peer-to-peer':
-        return handoffCommand(arg, {chat, selfName: peerName(), peerId: peerServer?.id, guardReady, showFeedback, showOptions});
+        return handoffCommand(arg, {
+          chat,
+          selfName: peerName(),
+          peerId: peerServer?.id,
+          guardReady,
+          showFeedback,
+          showOptions,
+        });
       case '/notify': {
         const next = !uiSettings.notifications;
         updateUiSettings({notifications: next});
-        showFeedback(next ? tr('已开启完成与确认通知', 'Notifications enabled') : tr('已关闭桌面通知', 'Notifications off'));
+        showFeedback(
+          next
+            ? tr('已开启完成与确认通知', 'Notifications enabled')
+            : tr('已关闭桌面通知', 'Notifications off'),
+        );
         return;
       }
       case '/diff': {
@@ -173,34 +314,48 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         setSelection(0);
         setQuery(draft());
         setMenu({id, kind: 'diff'});
-        void gitDiffIndex(chat.options.cwd).then(diffFiles => {
-          if (serial.current !== id) return;
-          if (!diffFiles.length) {
-            setMenu({id, kind: 'diff', options: [], description: tr('工作区没有变更', 'No changes')});
-            return;
-          }
-          const totalAdded = diffFiles.reduce((sum, f) => sum + f.added, 0);
-          const totalDeleted = diffFiles.reduce((sum, f) => sum + f.deleted, 0);
-          const diffDesc = tr(`${diffFiles.length} 个改动文件 · +${totalAdded} -${totalDeleted} · Enter 查看`, `${diffFiles.length} files · +${totalAdded} -${totalDeleted} · Enter to view`);
-          const options: Choice[] = diffFiles.map(file => {
-            const statParts = [file.added ? `+${file.added}` : '', file.deleted ? `-${file.deleted}` : ''].filter(Boolean);
-            const statLabel = statParts.join(' ') || (file.section === 'Untracked' ? 'new' : '0');
-            return {
-              group: diffLabels[diffTabs.indexOf(file.section)],
-              label: oneLine(file.path),
-              detail: statLabel,
-              search: `${file.path} ${file.section}`,
-              preview: [`${file.path}  (${statLabel})`],
-              diffFile: file,
-            };
-          });
-          setMenu(old=>old?.id===id ? {...old,options,description:diffDesc} : old);
-        }).catch(e => menuError(e, id, 'diff'));
+        void gitDiffIndex(chat.options.cwd)
+          .then((diffFiles) => {
+            if (serial.current !== id) return;
+            if (!diffFiles.length) {
+              setMenu({id, kind: 'diff', options: [], description: tr('工作区没有变更', 'No changes')});
+              return;
+            }
+            const totalAdded = diffFiles.reduce((sum, f) => sum + f.added, 0);
+            const totalDeleted = diffFiles.reduce((sum, f) => sum + f.deleted, 0);
+            const diffDesc = tr(
+              `${diffFiles.length} 个改动文件 · +${totalAdded} -${totalDeleted} · Enter 查看`,
+              `${diffFiles.length} files · +${totalAdded} -${totalDeleted} · Enter to view`,
+            );
+            const options: Choice[] = diffFiles.map((file) => {
+              const statParts = [
+                file.added ? `+${file.added}` : '',
+                file.deleted ? `-${file.deleted}` : '',
+              ].filter(Boolean);
+              const statLabel = statParts.join(' ') || (file.section === 'Untracked' ? 'new' : '0');
+              return {
+                group: diffLabels[diffTabs.indexOf(file.section)],
+                label: oneLine(file.path),
+                detail: statLabel,
+                search: `${file.path} ${file.section}`,
+                preview: [`${file.path}  (${statLabel})`],
+                diffFile: file,
+              };
+            });
+            setMenu((old) => (old?.id === id ? {...old, options, description: diffDesc} : old));
+          })
+          .catch((e) => menuError(e, id, 'diff'));
         return;
       }
-      case '/files': pickReference(); return;
-      case '/status': showGitStatus(); return;
-      case '/split': openRexSplit(); return;
+      case '/files':
+        pickReference();
+        return;
+      case '/status':
+        showGitStatus();
+        return;
+      case '/split':
+        openRexSplit();
+        return;
     }
   }
 
@@ -228,7 +383,12 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       const exclude = text.startsWith('!!');
       const shellCmd = text.slice(exclude ? 2 : 1).trim();
       if (!shellCmd) {
-        showFeedback(tr('用法: !命令（写入上下文）或 !!命令（仅本地执行）', '!command includes output in context, !!command runs locally'));
+        showFeedback(
+          tr(
+            '用法: !命令（写入上下文）或 !!命令（仅本地执行）',
+            '!command includes output in context, !!command runs locally',
+          ),
+        );
         return;
       }
       pushBoundedHistory(historyRef.current, rawText);
@@ -257,8 +417,11 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
 
     if (live.phase === 'working') {
       const req = mode === 'followUp' ? chat.followUp(rawText) : chat.steer(rawText);
-      void req.then(ok => {
-        if (ok) showFeedback(mode === 'followUp' ? tr('已加入跟进队列', 'Queued') : tr('已发送实时引导', 'Steering sent'));
+      void req.then((ok) => {
+        if (ok)
+          showFeedback(
+            mode === 'followUp' ? tr('已加入跟进队列', 'Queued') : tr('已发送实时引导', 'Steering sent'),
+          );
         else restoreRejected(saved, [], targetSession, prevDraftSeq);
       });
       return;
@@ -266,7 +429,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
     agentPanel.closeFinished();
     const outgoing = planMode ? buildPlanPrompt(rawText) : rawText;
     if (planMode) pendingPlanReviewRef.current = true;
-    void chat.prompt(outgoing, [], 'local', rawText).then(ok => {
+    void chat.prompt(outgoing, [], 'local', rawText).then((ok) => {
       if (ok === false) {
         if (planMode) pendingPlanReviewRef.current = false;
         restoreRejected(saved, [], targetSession, prevDraftSeq);
@@ -275,19 +438,41 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
   }
 
   function planWarning() {
-    showFeedback(tr('只读规划中，先用 /plan 退出规划模式', 'Read-only plan active. Leave with /plan first'), 'warning');
+    showFeedback(
+      tr('只读规划中，先用 /plan 退出规划模式', 'Read-only plan active. Leave with /plan first'),
+      'warning',
+    );
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
-    if (planMode && !/^\/(quit|exit)$/i.test(value.text.trim()) && (busy || (/^[!/]/.test(value.text.trimStart()) && !/^\/(plan|help|quit|exit|diff|files|tasks)(?:\s|$)/i.test(value.text.trimStart())))) return planWarning();
-    if (picking.current || resolvingPastes.current) return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
-    if (state.phase === 'connecting' && !state.state && (value.text.trim() || files.length)
-        && !/^[!/]/.test(value.text.trimStart())) {
+    if (
+      planMode &&
+      !/^\/(quit|exit)$/i.test(value.text.trim()) &&
+      (busy ||
+        (/^[!/]/.test(value.text.trimStart()) &&
+          !/^\/(plan|help|quit|exit|diff|files|tasks)(?:\s|$)/i.test(value.text.trimStart())))
+    )
+      return planWarning();
+    if (picking.current || resolvingPastes.current)
+      return showFeedback(tr('正在添加附件…', 'Attaching…'), 'input');
+    if (
+      state.phase === 'connecting' &&
+      !state.state &&
+      (value.text.trim() || files.length) &&
+      !/^[!/]/.test(value.text.trimStart())
+    ) {
       clearFeedback();
       setStartupSend({text: value.text, files, plan: planMode});
       return;
     }
-    if (mode === 'followUp' && busy && !files.length && value.text.trim() && !/^[!/]/.test(value.text.trimStart())) return enqueue();
+    if (
+      mode === 'followUp' &&
+      busy &&
+      !files.length &&
+      value.text.trim() &&
+      !/^[!/]/.test(value.text.trimStart())
+    )
+      return enqueue();
     if (!files.length) return executeCommand(value.text, mode, value);
     const live = chat.snapshot();
     const liveSession = live.state?.sessionId;
@@ -295,21 +480,37 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       return showFeedback(tr('请稍候，附件已保留', 'Please wait. Attachments retained'), 'input');
     }
     if (files.reduce((n, f) => n + f.size, 0) > maxBytes) {
-      return showFeedback(tr('附件合计超过 16 MiB · Ctrl+G 移除附件', 'Over 16 MiB · Ctrl+G to remove files'), 'input');
+      return showFeedback(
+        tr('附件合计超过 16 MiB · Ctrl+G 移除附件', 'Over 16 MiB · Ctrl+G to remove files'),
+        'input',
+      );
     }
     const liveModel = live.state?.model;
-    if (files.some(f => 'image' in f) && liveModel?.input && !liveModel.input.includes('image')) {
-      return showFeedback(tr('当前模型不支持图片 · Ctrl+P 切换模型，附件已保留', 'Images unsupported · Ctrl+P to change model. Files retained'), 'input');
+    if (files.some((f) => 'image' in f) && liveModel?.input && !liveModel.input.includes('image')) {
+      return showFeedback(
+        tr(
+          '当前模型不支持图片 · Ctrl+P 切换模型，附件已保留',
+          'Images unsupported · Ctrl+P to change model. Files retained',
+        ),
+        'input',
+      );
     }
     if (isBuiltinOrBash(value.text)) {
-      return showFeedback(tr('附件请随普通消息或技能发送，或按 Ctrl+G 移除', 'Send attachments with messages or skills. Ctrl+G to remove'), 'input');
+      return showFeedback(
+        tr(
+          '附件请随普通消息或技能发送，或按 Ctrl+G 移除',
+          'Send attachments with messages or skills. Ctrl+G to remove',
+        ),
+        'input',
+      );
     }
 
-    if (mode === 'followUp' && live.phase === 'working' && !/^[!/]/.test(value.text.trimStart())) return enqueue();
+    if (mode === 'followUp' && live.phase === 'working' && !/^[!/]/.test(value.text.trimStart()))
+      return enqueue();
     const prevDraft = value;
     const prevFiles = files;
     const prevDraftSeq = live.draft?.sequence ?? 0;
-    setAttachments(old => {
+    setAttachments((old) => {
       const next = new Map(old);
       next.delete(attachmentKey(liveSession));
       return next;
@@ -323,21 +524,26 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
 
     if (live.phase === 'ready') {
       agentPanel.closeFinished();
-      const outgoing = planMode ? buildPlanPrompt(prevDraft.text || tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments')) : prevDraft.text;
+      const outgoing = planMode
+        ? buildPlanPrompt(
+            prevDraft.text ||
+              tr('请基于附件内容制定只读实施计划', 'Create a read-only plan based on the attachments'),
+          )
+        : prevDraft.text;
       if (planMode) pendingPlanReviewRef.current = true;
-      void chat.prompt(outgoing, prevFiles, 'local', prevDraft.text).then(ok => {
+      void chat.prompt(outgoing, prevFiles, 'local', prevDraft.text).then((ok) => {
         if (ok === false) {
           if (planMode) pendingPlanReviewRef.current = false;
           restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
         }
       });
     } else if (mode === 'followUp') {
-      void chat.followUp(prevDraft.text, prevFiles).then(ok => {
+      void chat.followUp(prevDraft.text, prevFiles).then((ok) => {
         if (ok) showFeedback(tr('已加入跟进队列', 'Queued'));
         else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     } else {
-      void chat.steer(prevDraft.text, prevFiles).then(ok => {
+      void chat.steer(prevDraft.text, prevFiles).then((ok) => {
         if (ok) showFeedback(tr('已发送实时引导', 'Steering sent'));
         else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
@@ -355,8 +561,29 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
     }
     if (state.phase === 'connecting') return;
     setStartupSend(undefined);
-    if (ready && chat.snapshot().phase === 'ready' && !extension && !menu && !picking.current && !resolvingPastes.current) submitStartup();
-  }, [startupSend, value.text, files, planMode, state.phase, extension, menu, chat, ready, setStartupSend, picking, resolvingPastes]);
+    if (
+      ready &&
+      chat.snapshot().phase === 'ready' &&
+      !extension &&
+      !menu &&
+      !picking.current &&
+      !resolvingPastes.current
+    )
+      submitStartup();
+  }, [
+    startupSend,
+    value.text,
+    files,
+    planMode,
+    state.phase,
+    extension,
+    menu,
+    chat,
+    ready,
+    setStartupSend,
+    picking,
+    resolvingPastes,
+  ]);
 
   function runWithDraft(item: SlashItem, saved: Draft) {
     if (item.fromPi) {
@@ -397,5 +624,5 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
     }
     executeCommand(item.command, 'default', value);
   }
-  return {submit,runBuiltin,runWithDraft,planWarning,chooseSlash};
+  return {submit, runBuiltin, runWithDraft, planWarning, chooseSlash};
 }

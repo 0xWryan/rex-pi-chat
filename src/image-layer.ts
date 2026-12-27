@@ -6,13 +6,20 @@ import type {Picture} from './attachments.js';
 // may strip APC packets, so require an explicit opt-in there.
 export function inlineImages(env = process.env) {
   if (env.PI_CHAT_IMAGES !== undefined) return env.PI_CHAT_IMAGES === '1';
-  return !env.TMUX && !env.STY && Boolean(env.REX_BLOCK || env.REX_SESSION || env.KITTY_WINDOW_ID || env.TERM === 'xterm-kitty');
+  return (
+    !env.TMUX &&
+    !env.STY &&
+    Boolean(env.REX_BLOCK || env.REX_SESSION || env.KITTY_WINDOW_ID || env.TERM === 'xterm-kitty')
+  );
 }
 
 type Raster = {width: number; height: number; png: string};
 type Entry = {id: number; raster?: Raster | null; uploaded?: boolean};
 type Tile = {
-  picture: Picture; large: boolean; offset: number; rows: number;
+  picture: Picture;
+  large: boolean;
+  offset: number;
+  rows: number;
   onFailure: () => void;
 };
 const esc = (args: string, data = '') => '\x1b_G' + args + ';' + data + '\x1b\\';
@@ -29,19 +36,26 @@ export function transfer(id: number, png: string) {
 
 // The viewport can show only a vertical slice of a picture. Crop in source
 // pixels so that scrolling never stretches it or paints over the composer.
-export function placement(entry: Raster, box: {x: number; y: number; width: number; height: number},
-  rows: number, offset: number) {
-  const ratio = entry.width / entry.height * 2;
+export function placement(
+  entry: Raster,
+  box: {x: number; y: number; width: number; height: number},
+  rows: number,
+  offset: number,
+) {
+  const ratio = (entry.width / entry.height) * 2;
   const cols = Math.max(1, Math.min(box.width, Math.round(rows * ratio)));
   const height = Math.max(1, Math.min(rows, Math.round(cols / ratio)));
   const top = Math.floor((rows - height) / 2);
   const start = Math.max(0, offset - top);
   const end = Math.min(height, offset + box.height - top);
   if (end <= start) return;
-  const y = Math.min(entry.height - 1, Math.floor(start * entry.height / height));
-  const h = Math.ceil(end * entry.height / height) - y;
-  return {x: box.x + Math.floor((box.width - cols) / 2), y: box.y + Math.max(0, top - offset),
-    args: 'c=' + cols + ',r=' + (end - start) + ',x=0,y=' + y + ',w=' + entry.width + ',h=' + h};
+  const y = Math.min(entry.height - 1, Math.floor((start * entry.height) / height));
+  const h = Math.ceil((end * entry.height) / height) - y;
+  return {
+    x: box.x + Math.floor((box.width - cols) / 2),
+    y: box.y + Math.max(0, top - offset),
+    args: 'c=' + cols + ',r=' + (end - start) + ',x=0,y=' + y + ',w=' + entry.width + ',h=' + h,
+  };
 }
 
 export class ImageLayer {
@@ -126,14 +140,23 @@ export class ImageLayer {
 
   paint() {
     if (this.closed || (!this.nodes.size && !this.placed.size)) return;
-    let frame = '', payload = '', count = 0;
+    let frame = '',
+      payload = '',
+      count = 0;
     const visible = new Set<number>();
     const placed = new Set<number>();
     for (const [node, tile] of this.nodes) {
       if (!node.yogaNode || node.isHidden) continue;
       const box = measureElement(node);
-      if (!box.width || !box.height || box.x < 0 || box.y < 0
-        || box.y + box.height > this.output.rows || box.x + box.width > this.output.columns) continue;
+      if (
+        !box.width ||
+        !box.height ||
+        box.x < 0 ||
+        box.y < 0 ||
+        box.y + box.height > this.output.rows ||
+        box.x + box.width > this.output.columns
+      )
+        continue;
       let key = this.keys.get(tile.picture);
       if (!key) {
         key = ++this.serial;
@@ -159,11 +182,17 @@ export class ImageLayer {
         entry.uploaded = true;
       }
       placed.add(id);
-      frame += '\x1b[' + (pos.y + 1) + ';' + (pos.x + 1) + 'H'
-        + esc('q=2,a=p,C=1,' + pos.args + ',i=' + id + ',p=' + (++count));
+      frame +=
+        '\x1b[' +
+        (pos.y + 1) +
+        ';' +
+        (pos.x + 1) +
+        'H' +
+        esc('q=2,a=p,C=1,' + pos.args + ',i=' + id + ',p=' + ++count);
     }
     let bytes = 0;
-    for (const {raster} of this.cache.values()) if (raster) bytes += raster.png.length + raster.width * raster.height * 4;
+    for (const {raster} of this.cache.values())
+      if (raster) bytes += raster.png.length + raster.width * raster.height * 4;
     for (const [id, entry] of this.cache) {
       if (this.cache.size <= 32 && bytes <= 24 * 1024 * 1024) break;
       if (visible.has(id) || entry === this.active) continue;

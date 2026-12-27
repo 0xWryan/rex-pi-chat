@@ -42,14 +42,27 @@ function git(cwd: string, args: string[], timeout = 2500): Promise<string> {
       clearTimeout(timer);
       clearTimeout(killTimer);
       if (err) reject(err);
-      else resolve(Buffer.concat(outChunks).toString('utf8').replace(/[\r\n]+$/, ''));
+      else
+        resolve(
+          Buffer.concat(outChunks)
+            .toString('utf8')
+            .replace(/[\r\n]+$/, ''),
+        );
     };
 
     const abort = (message: string, code: string) => {
       if (settled) return;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        /* ignore */
+      }
       killTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
       }, 300);
       killTimer.unref();
       const error = new Error(message) as GitExecError;
@@ -59,7 +72,10 @@ function git(cwd: string, args: string[], timeout = 2500): Promise<string> {
     };
 
     if (timeout > 0) {
-      timer = setTimeout(() => abort(`git ${args[0] ?? ''} timed out after ${timeout}ms`, 'ETIMEDOUT'), timeout);
+      timer = setTimeout(
+        () => abort(`git ${args[0] ?? ''} timed out after ${timeout}ms`, 'ETIMEDOUT'),
+        timeout,
+      );
       timer.unref();
     }
 
@@ -89,7 +105,9 @@ function git(cwd: string, args: string[], timeout = 2500): Promise<string> {
         return;
       }
       const stderr = Buffer.concat(errChunks).toString('utf8');
-      const error = new Error(stderr.trim() || `git exited with ${code ?? signal ?? 'unknown'}`) as GitExecError;
+      const error = new Error(
+        stderr.trim() || `git exited with ${code ?? signal ?? 'unknown'}`,
+      ) as GitExecError;
       error.code = code;
       error.signal = signal;
       error.stderr = stderr;
@@ -187,7 +205,8 @@ export async function gitHead(cwd: string): Promise<GitHead | undefined> {
 export async function gitLineStats(cwd: string): Promise<string | undefined> {
   try {
     const result = await git(cwd, [...SAFE_READ_FLAGS, 'diff', '--no-ext-diff', '--numstat', 'HEAD', '--']);
-    let added = 0, removed = 0;
+    let added = 0,
+      removed = 0;
     for (const line of result.split('\n')) {
       const match = /^(\d+)\t(\d+)\t/.exec(line);
       if (!match) continue;
@@ -225,7 +244,13 @@ export async function gitStatus(cwd: string): Promise<GitStatus | undefined> {
 }
 
 export async function localBranches(cwd: string): Promise<string[]> {
-  const refs = await git(cwd, ['--no-optional-locks', 'for-each-ref', '--sort=-committerdate', '--format=%(refname:lstrip=2)', 'refs/heads/']);
+  const refs = await git(cwd, [
+    '--no-optional-locks',
+    'for-each-ref',
+    '--sort=-committerdate',
+    '--format=%(refname:lstrip=2)',
+    'refs/heads/',
+  ]);
   return refs.split('\n').filter(Boolean);
 }
 
@@ -241,57 +266,102 @@ export type GitDiffFile = {
 };
 
 export async function gitDiffIndex(cwd: string): Promise<GitDiffFile[]> {
-  const flags = [...SAFE_READ_FLAGS, 'diff','--relative','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z'];
-  const untracked = await git(cwd, [...SAFE_READ_FLAGS,'ls-files','--others','--exclude-standard','-z'],10000)
-    .catch(err => { if (/not a git repository/i.test(err.stderr)) throw new Error(tr('当前目录不是 Git 仓库','Not a Git repository')); throw err; });
+  const flags = [
+    ...SAFE_READ_FLAGS,
+    'diff',
+    '--relative',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-renames',
+    '--numstat',
+    '-z',
+  ];
+  const untracked = await git(
+    cwd,
+    [...SAFE_READ_FLAGS, 'ls-files', '--others', '--exclude-standard', '-z'],
+    10000,
+  ).catch((err) => {
+    if (/not a git repository/i.test(err.stderr))
+      throw new Error(tr('当前目录不是 Git 仓库', 'Not a Git repository'));
+    throw err;
+  });
   const result: GitDiffFile[] = [];
-  for (const section of ['Unstaged','Staged'] as const) {
-    const raw = await git(cwd, [...flags, ...(section === 'Staged' ? ['--cached'] : []), '--'],10000);
+  for (const section of ['Unstaged', 'Staged'] as const) {
+    const raw = await git(cwd, [...flags, ...(section === 'Staged' ? ['--cached'] : []), '--'], 10000);
     for (const row of raw.split('\0')) {
       const match = /^([^\t]+)\t([^\t]+)\t(.+)$/s.exec(row);
-      if (match) result.push({section,path:match[3]!,added:Number(match[1])||0,deleted:Number(match[2])||0});
+      if (match)
+        result.push({section, path: match[3]!, added: Number(match[1]) || 0, deleted: Number(match[2]) || 0});
     }
   }
-  for (const path of untracked.split('\0')) if (path) result.push({section:'Untracked',path,added:0,deleted:0});
+  for (const path of untracked.split('\0'))
+    if (path) result.push({section: 'Untracked', path, added: 0, deleted: 0});
   return result;
 }
 
 // Bookmarks live only as long as the diff picker. Never reuse them after a write.
-const bookmarks = new WeakMap<GitDiffFile,{stamp:string; offsets:Map<number,number>}>();
+const bookmarks = new WeakMap<GitDiffFile, {stamp: string; offsets: Map<number, number>}>();
 
 export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit = 1500, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const fresh = file.section === 'Untracked';
-  const path = join(cwd,file.path);
-  let offsets: Map<number,number> | undefined;
+  const path = join(cwd, file.path);
+  let offsets: Map<number, number> | undefined;
   if (fresh) {
     const info = await lstat(path);
     signal?.throwIfAborted();
-    if (!info.isFile()) return {lines:['(not a regular file)'],more:false,first:0};
-    const stamp = [path,info.ino,info.size,info.mtimeMs,info.ctimeMs].join('/');
+    if (!info.isFile()) return {lines: ['(not a regular file)'], more: false, first: 0};
+    const stamp = [path, info.ino, info.size, info.mtimeMs, info.ctimeMs].join('/');
     const cached = bookmarks.get(file);
     offsets = cached?.stamp === stamp ? cached.offsets : new Map();
-    bookmarks.set(file,{stamp,offsets});
+    bookmarks.set(file, {stamp, offsets});
   }
-  const child = fresh ? undefined : spawn('git',[...SAFE_READ_FLAGS,'--literal-pathspecs','diff','--relative','--no-color','--no-ext-diff','--no-textconv','--no-renames',
-    ...(file.section === 'Staged' ? ['--cached'] : []),'--',file.path],{cwd,stdio:['ignore','pipe','ignore']});
+  const child = fresh
+    ? undefined
+    : spawn(
+        'git',
+        [
+          ...SAFE_READ_FLAGS,
+          '--literal-pathspecs',
+          'diff',
+          '--relative',
+          '--no-color',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--no-renames',
+          ...(file.section === 'Staged' ? ['--cached'] : []),
+          '--',
+          file.path,
+        ],
+        {cwd, stdio: ['ignore', 'pipe', 'ignore']},
+      );
   const start = offsets?.get(skip) ?? 0;
-  const stream = child?.stdout ?? createReadStream(path,{start});
-  const done = child && new Promise<boolean>(resolve => {
-    child.on('error',()=>resolve(false));
-    child.on('close',code=>resolve(code===0));
-  });
-  const abort = () => { stream.destroy(new Error('Diff cancelled')); child?.kill(); };
-  signal?.addEventListener('abort',abort,{once:true});
-  const timer = setTimeout(()=>stream.destroy(new Error('Diff timeout')),15000);
+  const stream = child?.stdout ?? createReadStream(path, {start});
+  const done =
+    child &&
+    new Promise<boolean>((resolve) => {
+      child.on('error', () => resolve(false));
+      child.on('close', (code) => resolve(code === 0));
+    });
+  const abort = () => {
+    stream.destroy(new Error('Diff cancelled'));
+    child?.kill();
+  };
+  signal?.addEventListener('abort', abort, {once: true});
+  const timer = setTimeout(() => stream.destroy(new Error('Diff timeout')), 15000);
   const lines: string[] = [];
-  let count = start ? skip : 0, bytes = 0, lineNo = fresh ? count + 1 : 0, first = 0;
+  let count = start ? skip : 0,
+    bytes = 0,
+    lineNo = fresh ? count + 1 : 0,
+    first = 0;
   // Limit before decoding. readline would buffer an entire minified file
   // before giving the caller a chance to truncate the first line.
   const head = Buffer.allocUnsafe(8192);
-  let used = 0, length = 0, offset = start;
+  let used = 0,
+    length = 0,
+    offset = start;
   const finishLine = () => {
-    const line = head.toString('utf8',0,used).replace(/\r$/,'') + (length > used ? '…' : '');
+    const line = head.toString('utf8', 0, used).replace(/\r$/, '') + (length > used ? '…' : '');
     if (count++ >= skip) {
       if (!lines.length) first = lineNo;
       lines.push((fresh ? '+' : '') + line);
@@ -305,28 +375,28 @@ export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit =
   try {
     for await (const raw of stream) {
       const chunk = raw as Buffer;
-      if (fresh && chunk.includes(0)) throw new Error(tr('二进制文件','Binary file'));
+      if (fresh && chunk.includes(0)) throw new Error(tr('二进制文件', 'Binary file'));
       let pos = 0;
       while (pos < chunk.length) {
         if (!length && (lines.length >= limit || bytes >= 512000)) {
-          offsets?.set(count,offset + pos);
-          return {lines,more:true,first};
+          offsets?.set(count, offset + pos);
+          return {lines, more: true, first};
         }
-        const lf = chunk.indexOf(10,pos);
+        const lf = chunk.indexOf(10, pos);
         const end = lf < 0 ? chunk.length : lf;
-        if (used < head.length) used += chunk.copy(head,used,pos,Math.min(end,pos+head.length-used));
-        length += end-pos;
+        if (used < head.length) used += chunk.copy(head, used, pos, Math.min(end, pos + head.length - used));
+        length += end - pos;
         if (lf < 0) break;
         finishLine();
-        pos = lf+1;
+        pos = lf + 1;
       }
       offset += chunk.length;
     }
     if (length) finishLine();
-    if (done && !await done) throw new Error('Git diff failed');
-    return {lines,more:false,first};
+    if (done && !(await done)) throw new Error('Git diff failed');
+    return {lines, more: false, first};
   } finally {
-    signal?.removeEventListener('abort',abort);
+    signal?.removeEventListener('abort', abort);
     clearTimeout(timer);
     stream.destroy();
     child?.kill();
@@ -346,7 +416,11 @@ export async function listWorktrees(cwd: string): Promise<GitWorktree[]> {
   const out = await git(cwd, [...SAFE_READ_FLAGS, 'worktree', 'list', '--porcelain'], 5000);
   if (!out) return [];
   let realCwd = resolve(cwd);
-  try { realCwd = await realpath(cwd); } catch { /* ignore */ }
+  try {
+    realCwd = await realpath(cwd);
+  } catch {
+    /* ignore */
+  }
   const rawEntries: Array<{wt: GitWorktree; realWt: string}> = [];
   for (const block of out.split(/\n\n+/)) {
     let wtPath = '';
@@ -357,13 +431,21 @@ export async function listWorktrees(cwd: string): Promise<GitWorktree[]> {
     for (const line of block.split('\n')) {
       if (line.startsWith('worktree ')) wtPath = line.slice('worktree '.length).trim();
       else if (line.startsWith('HEAD ')) head = line.slice('HEAD '.length).trim().slice(0, 7);
-      else if (line.startsWith('branch ')) branch = line.slice('branch '.length).trim().replace(/^refs\/heads\//, '');
+      else if (line.startsWith('branch '))
+        branch = line
+          .slice('branch '.length)
+          .trim()
+          .replace(/^refs\/heads\//, '');
       else if (line === 'detached') detached = true;
       else if (line === 'bare') bare = true;
     }
     if (!wtPath) continue;
     let realWt = resolve(wtPath);
-    try { realWt = await realpath(wtPath); } catch { /* ignore */ }
+    try {
+      realWt = await realpath(wtPath);
+    } catch {
+      /* ignore */
+    }
     rawEntries.push({
       realWt,
       wt: {
@@ -382,18 +464,27 @@ export async function listWorktrees(cwd: string): Promise<GitWorktree[]> {
   let bestLen = -1;
   for (let i = 0; i < rawEntries.length; i++) {
     const candidate = rawEntries[i]!.realWt;
-    const matches = realCwd === candidate || realCwd.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep);
+    const matches =
+      realCwd === candidate || realCwd.startsWith(candidate.endsWith(sep) ? candidate : candidate + sep);
     if (matches && candidate.length > bestLen) {
       bestIdx = i;
       bestLen = candidate.length;
     }
   }
   if (bestIdx >= 0) rawEntries[bestIdx]!.wt.current = true;
-  return rawEntries.map(entry => entry.wt);
+  return rawEntries.map((entry) => entry.wt);
 }
 
 export function isValidWorktreeBranchName(name: string): boolean {
-  if (!name || name === '@' || name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.startsWith('.') || name.endsWith('.')) {
+  if (
+    !name ||
+    name === '@' ||
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.endsWith('/') ||
+    name.startsWith('.') ||
+    name.endsWith('.')
+  ) {
     return false;
   }
   if (/[\x00-\x1f\x7f\s~^:?*[\]\\]|\.\.|\/\/|@\{/.test(name)) {

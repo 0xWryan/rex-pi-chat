@@ -688,7 +688,27 @@ for line in sys.stdin:
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 `;
 
-for (const mode of ['off', 'skip', 'confirm', 'preferences', 'failed', 'workbench', 'draft', 'rename', 'collab', 'workflow', 'session-drafts', 'startup-send', 'startup-retry', 'startup-edit', 'startup-cancel', 'startup-images', 'startup-plan', 'startup-queue', 'startup-queue-error']) {
+for (const mode of [
+  'off',
+  'skip',
+  'confirm',
+  'preferences',
+  'failed',
+  'workbench',
+  'draft',
+  'rename',
+  'collab',
+  'workflow',
+  'session-drafts',
+  'startup-send',
+  'startup-retry',
+  'startup-edit',
+  'startup-cancel',
+  'startup-images',
+  'startup-plan',
+  'startup-queue',
+  'startup-queue-error',
+]) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});
     assert.equal(result.status, 0, result.error?.message || result.stderr);

@@ -1,7 +1,11 @@
 import {tr} from './locale.js';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import type {
-  JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse,
+  JsonAgentSessionEvent,
+  RpcCommand,
+  RpcExtensionUIRequest,
+  RpcExtensionUIResponse,
+  RpcResponse,
 } from '@earendil-works/pi-coding-agent';
 
 import {errorText} from './text.js';
@@ -19,7 +23,7 @@ type Pending = {
 
 export type PiOptions = {
   executable: string;
-  timingSink?: (chunk:string)=>void;
+  timingSink?: (chunk: string) => void;
   cwd: string;
   session?: string;
   review?: {provider: string; model: string; tools: string[]};
@@ -56,8 +60,17 @@ export class PiProcess {
     const args = ['--mode', 'rpc'];
     if (this.options.review) {
       const {provider, model, tools} = this.options.review;
-      args.push('--no-session', '--no-extensions', '--no-mcp', '--no-skills', '--no-prompt-templates',
-        '--provider', provider, '--model', model);
+      args.push(
+        '--no-session',
+        '--no-extensions',
+        '--no-mcp',
+        '--no-skills',
+        '--no-prompt-templates',
+        '--provider',
+        provider,
+        '--model',
+        model,
+      );
       if (tools.length) args.push('--tools', tools.join(','));
       else args.push('--no-tools');
     }
@@ -71,13 +84,17 @@ export class PiProcess {
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => this.read(chunk));
     child.stdout.on('end', () => this.flushPartial());
-    child.stdout.on('error', () => { /* ignore teardown stream errors */ });
+    child.stdout.on('error', () => {
+      /* ignore teardown stream errors */
+    });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       this.options.timingSink?.(chunk);
       this.stderr = (this.stderr + chunk).slice(-8192);
     });
-    child.stderr.on('error', () => { /* ignore teardown stream errors */ });
+    child.stderr.on('error', () => {
+      /* ignore teardown stream errors */
+    });
     child.stdin.on('error', (error: Error) => {
       this.stdinErrored = true;
       this.writeQueue.length = 0;
@@ -87,7 +104,13 @@ export class PiProcess {
       clearTimeout(this.stdinErrorTimer);
       this.stdinErrorTimer = setTimeout(() => {
         if (this.stopped || this.exited || this.closed) return;
-        this.fail(new Error([tr('Pi 输入管道异常 (', 'Pi input error (') + errorText(error) + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
+        this.fail(
+          new Error(
+            [tr('Pi 输入管道异常 (', 'Pi input error (') + errorText(error) + ')', errorText(this.stderr)]
+              .filter(Boolean)
+              .join('\n'),
+          ),
+        );
       }, 150);
       this.stdinErrorTimer.unref();
     });
@@ -96,9 +119,16 @@ export class PiProcess {
       clearTimeout(this.exitTimer);
       this.exited = true;
       this.closed = true;
-      this.fail(error.code === 'ENOENT'
-        ? new Error(tr('找不到 Pi，请确认 pi 在 PATH 中，或用 --pi 指定可执行文件。', 'Pi not found. Check PATH or use --pi.'))
-        : error);
+      this.fail(
+        error.code === 'ENOENT'
+          ? new Error(
+              tr(
+                '找不到 Pi，请确认 pi 在 PATH 中，或用 --pi 指定可执行文件。',
+                'Pi not found. Check PATH or use --pi.',
+              ),
+            )
+          : error,
+      );
     });
     const finishExit = (code: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(this.stdinErrorTimer);
@@ -106,7 +136,13 @@ export class PiProcess {
       this.exited = true;
       this.closed = true;
       this.flushPartial();
-      this.fail(new Error([tr('Pi 进程已退出 (', 'Pi exited (') + (code ?? signal ?? 'unknown') + ')', errorText(this.stderr)].filter(Boolean).join('\n')));
+      this.fail(
+        new Error(
+          [tr('Pi 进程已退出 (', 'Pi exited (') + (code ?? signal ?? 'unknown') + ')', errorText(this.stderr)]
+            .filter(Boolean)
+            .join('\n'),
+        ),
+      );
     };
     child.once('exit', (code, signal) => {
       this.exited = true;
@@ -130,7 +166,16 @@ export class PiProcess {
   call<C extends RpcCommand>(command: C, timeout = 20_000): Promise<Data<C['type']>> {
     return new Promise((resolve, reject) => {
       const stdin = this.child?.stdin;
-      if (!this.child || !stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
+      if (
+        !this.child ||
+        !stdin ||
+        this.stopped ||
+        this.exited ||
+        this.closed ||
+        this.stdinErrored ||
+        stdin.destroyed ||
+        !stdin.writable
+      ) {
         reject(new Error(tr('Pi 未连接', 'Pi disconnected')));
         return;
       }
@@ -142,11 +187,19 @@ export class PiProcess {
         reject(error instanceof Error ? error : new Error(String(error)));
         return;
       }
-      const timer = timeout > 0 ? setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(tr('Pi 响应超时 · ', 'Pi timed out · ') + command.type));
-      }, timeout) : undefined;
-      this.pending.set(id, {command: command.type, resolve: data => resolve(data as Data<C['type']>), reject, timer});
+      const timer =
+        timeout > 0
+          ? setTimeout(() => {
+              this.pending.delete(id);
+              reject(new Error(tr('Pi 响应超时 · ', 'Pi timed out · ') + command.type));
+            }, timeout)
+          : undefined;
+      this.pending.set(id, {
+        command: command.type,
+        resolve: (data) => resolve(data as Data<C['type']>),
+        reject,
+        timer,
+      });
       try {
         this.enqueueWrite(line);
       } catch (error) {
@@ -159,7 +212,16 @@ export class PiProcess {
 
   respond(response: RpcExtensionUIResponse): void {
     const stdin = this.child?.stdin;
-    if (!this.child || !stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
+    if (
+      !this.child ||
+      !stdin ||
+      this.stopped ||
+      this.exited ||
+      this.closed ||
+      this.stdinErrored ||
+      stdin.destroyed ||
+      !stdin.writable
+    ) {
       return;
     }
     try {
@@ -187,7 +249,7 @@ export class PiProcess {
       child?.stderr.destroy();
       return;
     }
-    this.closePromise = new Promise<void>(resolve => {
+    this.closePromise = new Promise<void>((resolve) => {
       let done = false;
       let sigtermTimer: NodeJS.Timeout | undefined;
       let sigkillTimer: NodeJS.Timeout | undefined;
@@ -213,15 +275,25 @@ export class PiProcess {
       child.once('error', finish);
       try {
         if (!child.stdin.destroyed && child.stdin.writable) child.stdin.end();
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
       // Escalate to SIGTERM so Pi's rpc-mode runs shutdown() & killTrackedDetachedChildren().
       sigtermTimer = setTimeout(() => {
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* ignore */
+        }
       }, 400);
       sigtermTimer.unref();
       // Hard-kill if Pi still ignores shutdown; guarantee Promise resolution even if pipes linger.
       sigkillTimer = setTimeout(() => {
-        try { child.kill('SIGKILL'); } catch { /* ignore */ }
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* ignore */
+        }
         finalTimer = setTimeout(finish, 300);
         finalTimer.unref();
       }, 1800);
@@ -232,7 +304,15 @@ export class PiProcess {
 
   private enqueueWrite(line: string): void {
     const stdin = this.child?.stdin;
-    if (!stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
+    if (
+      !stdin ||
+      this.stopped ||
+      this.exited ||
+      this.closed ||
+      this.stdinErrored ||
+      stdin.destroyed ||
+      !stdin.writable
+    ) {
       throw new Error(tr('Pi 未连接', 'Pi disconnected'));
     }
     if (this.draining) {
@@ -248,7 +328,15 @@ export class PiProcess {
   private flushWrites = (): void => {
     this.draining = false;
     const stdin = this.child?.stdin;
-    if (!stdin || this.stopped || this.exited || this.closed || this.stdinErrored || stdin.destroyed || !stdin.writable) {
+    if (
+      !stdin ||
+      this.stopped ||
+      this.exited ||
+      this.closed ||
+      this.stdinErrored ||
+      stdin.destroyed ||
+      !stdin.writable
+    ) {
       this.writeQueue.length = 0;
       return;
     }
