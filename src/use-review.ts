@@ -7,9 +7,19 @@ import {tr} from './locale.js';
 import {oneLine, errorText, cleanText} from './text.js';
 import {capture, commits, verifyWorkingCopy, type Scope, type Snapshot} from './review-snapshot.js';
 import {ReviewManager, verify, type Run} from './review-manager.js';
-import {fixDraft, reviewPrompt, type Finding} from './review-protocol.js';
+import {fixDraft, reviewPrompt} from './review-protocol.js';
 import {recent} from './review-store.js';
 import {openProjectFile} from './references.js';
+import {
+  currentAttempts,
+  externalSources,
+  modelKey,
+  modelLabel,
+  uniqueModels,
+  type Attempt,
+  type Group as Finding,
+} from './review-sources.js';
+import type {ReviewModel} from './review-adapters.js';
 
 export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
   const {serial, setSelection, setMenu, setQuery, setCodeOffset} = dialog;
@@ -17,14 +27,18 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
   const latest = useRef({dialog, showFeedback});
   latest.current = {dialog, showFeedback};
   const [, refresh] = useState(0);
-  const waiting = useRef<{id: number; done: () => void} | undefined>(undefined);
+  const waiting = useRef<{id: number; done: () => void; update: () => void} | undefined>(undefined);
   const [manager] = useState(
     () =>
       new ReviewManager(() => {
         refresh((x) => x + 1);
         const view = waiting.current;
         const run = manager.run;
-        if (!view || !run || run.status === 'running') return;
+        if (!view || !run) return;
+        if (run.status === 'running') {
+          if (serial.current === view.id) view.update();
+          return;
+        }
         waiting.current = undefined;
         if (serial.current === view.id) view.done();
         else if (run.session === chat.snapshot().state?.sessionId) {
@@ -142,7 +156,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       rows.unshift({label: tr('查看审查', 'Resume review') + ' · ' + run.status, action: () => results(run)});
     page(
       rows,
-      tr('仅当前 Pi 模型 · 确认后发送所选差异', 'Current Pi model only · review selection before sending'),
+      tr('默认当前 Pi 模型 · 确认后发送所选差异', 'Current Pi model by default · confirm before sending'),
     );
   }
   function prepare(scope: Scope) {
@@ -163,11 +177,144 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       ),
     );
   }
-  function confirm(snapshot: Snapshot, paths: Set<string>, persist: boolean, index = 0) {
+  function chooseSources(selected: ReviewModel[], back: () => void, apply: (next: ReviewModel[]) => void) {
+    const chosen = new Map(selected.map((m) => [modelKey(m), m]));
+    const health = new Map<string, string>();
+    void load(
+      Promise.all([chat.models(), externalSources()]),
+      ([models, external]) => {
+        const catalog = uniqueModels([...selected, ...models]);
+        let filter = draft(),
+          editing = false;
+        function draw(index = 0) {
+          const choices = catalog.filter((m) =>
+            modelLabel(m).toLowerCase().includes(filter.text.toLowerCase()),
+          );
+          const rows: Choice[] = choices.map((model, i) => {
+            const id = modelKey(model);
+            return {
+              label: (chosen.has(id) ? '☑ ' : '□ ') + modelLabel(model),
+              detail: health.get(id) ?? tr('未测试', 'Untested'),
+              action: () => {
+                if (chosen.has(id)) chosen.delete(id);
+                else if (chosen.size < 8) chosen.set(id, model);
+                else return warn(tr('最多 8 个来源', 'Up to 8 reviewers'));
+                draw(i);
+              },
+            };
+          });
+          rows.push(
+            ...external.map((source) => ({
+              label: '× ' + source.name,
+              detail: source.installed
+                ? tr('已安装 · 隔离未验证', 'Installed · isolation unverified')
+                : tr('未安装', 'Not installed'),
+            })),
+          );
+          const save = () =>
+            chosen.size
+              ? apply([...chosen.values()])
+              : warn(tr('至少选择一个来源', 'Select at least one reviewer'));
+          rows.push({label: tr('确认选择', 'Confirm selection') + ' · ' + chosen.size, action: save});
+          page(
+            rows,
+            editing
+              ? '/ ' + filter.text + '▏'
+              : tr(
+                  '空格切换 · / 搜索 · T 测试 · Enter 确认',
+                  'Space toggle · / search · T test · Enter confirm',
+                ) +
+                  ' · ' +
+                  chosen.size,
+            back,
+            (input, key, row) => {
+              if (editing) {
+                if (key.return || key.escape || (key.ctrl && input === 'c')) editing = false;
+                else filter = edit(filter, input, key, 60);
+                draw();
+                return true;
+              }
+              if (input === '/' || (key.ctrl && input === 'f')) {
+                editing = true;
+                draw();
+                return true;
+              }
+              if (key.escape && filter.text) {
+                filter = draft();
+                draw();
+                return true;
+              }
+              if (key.return) {
+                save();
+                return true;
+              }
+              const i = rows.findIndex((r) => r.action === row?.action);
+              const model = choices[i];
+              if (!model || key.ctrl || key.meta) return false;
+              if (input === ' ') {
+                row?.action?.();
+                return true;
+              }
+              if (input.toLowerCase() !== 't') return false;
+              const cancel = () => draw(i);
+              page(
+                [
+                  {label: tr('返回', 'Back'), action: cancel},
+                  {
+                    label: tr(
+                      '测试连接 · 可能计费 · 不附源码',
+                      'Test connection · may incur charges · no code',
+                    ),
+                    action: () => {
+                      const stop = () => {
+                        manager.cancelProbe();
+                        cancel();
+                      };
+                      const token = page(
+                        [{label: tr('取消测试', 'Cancel test'), action: stop}],
+                        modelLabel(model),
+                        stop,
+                      );
+                      const finish = (message: string) => {
+                        if (serial.current === token) {
+                          health.set(modelKey(model), message);
+                          draw(i);
+                        }
+                      };
+                      try {
+                        void manager.probe(model).then(finish, (e) => finish(errorText(e)));
+                      } catch (e) {
+                        finish(errorText(e));
+                      }
+                    },
+                  },
+                ],
+                modelLabel(model),
+                cancel,
+              );
+              return true;
+            },
+            index,
+          );
+        }
+        draw();
+      },
+      back,
+    );
+  }
+  function confirm(
+    snapshot: Snapshot,
+    paths: Set<string>,
+    persist: boolean,
+    index = 0,
+    selection?: ReviewModel[],
+  ) {
     const state = chat.snapshot().state;
     const active = state?.model;
     const session = state?.sessionId;
     const model = active && {id: active.id, provider: active.provider};
+    const sources = selection ?? (model ? [model] : []);
+    const redraw = (i: number, save = persist) => confirm(snapshot, paths, save, i, sources);
     const files = snapshot.files.filter((f) => paths.has(f.path));
     const prompt = reviewPrompt(files);
     const rows: Choice[] = [
@@ -189,21 +336,50 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
             live.model.id !== model.id
           )
             return warn(tr('请先选择模型', 'Select a model first'));
-          try {
-            manager.start(session, model, snapshot, [...paths], persist);
-            results(manager.run!);
-          } catch (e) {
-            warn(e);
-          }
+          const start = () => {
+            if (chat.snapshot().state?.sessionId !== session) return home();
+            try {
+              manager.start(session, sources, snapshot, [...paths], persist);
+              results(manager.run!);
+            } catch (e) {
+              warn(e);
+            }
+          };
+          if (sources.length === 1 && modelKey(sources[0]!) === modelKey(model)) return start();
+          page(
+            [
+              ...sources.map((m) => ({label: modelLabel(m)})),
+              {
+                label: tr(
+                  '确认发送给以上来源 · 可能分别计费',
+                  'Confirm sending to all above · separate charges may apply',
+                ),
+                action: start,
+              },
+            ],
+            tr('核对接收方', 'Confirm recipients'),
+            () => redraw(0),
+          );
         },
       },
       {
         label: tr('预览发送内容', 'Preview request'),
-        action: () => view(prompt, () => confirm(snapshot, paths, persist, 1)),
+        action: () => view(prompt, () => redraw(1)),
       },
       {
         label: persist ? tr('☑ 本地保存报告', '☑ Save report locally') : tr('□ 仅内存', '□ Memory only'),
-        action: () => confirm(snapshot, paths, !persist, 2),
+        action: () => redraw(2, !persist),
+      },
+      {
+        label: tr('选择审查模型', 'Select reviewers') + ' · ' + sources.length,
+        detail: sources.map((m) => m.id).join(', '),
+        preview: sources.map(modelLabel),
+        action: () =>
+          chooseSources(
+            sources,
+            () => redraw(3),
+            (next) => confirm(snapshot, paths, persist, 0, next),
+          ),
       },
       ...snapshot.files.map((file, i) => ({
         label: (file.excluded ? '× ' : paths.has(file.path) ? '☑ ' : '□ ') + oneLine(file.path),
@@ -214,13 +390,13 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           : () => {
               if (paths.has(file.path)) paths.delete(file.path);
               else paths.add(file.path);
-              confirm(snapshot, paths, persist, i + 3);
+              redraw(i + 4);
             },
       })),
     ];
     page(
       rows,
-      (model ? model.provider + '/' + model.id : '—') +
+      (sources.map(modelLabel).join(', ') || '—') +
         ' · ' +
         (snapshot.base.slice(0, 8) || '∅') +
         ' · ' +
@@ -230,15 +406,95 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       index,
     );
   }
+  function sourceLog(run: Run, back: () => void) {
+    const active = currentAttempts(run.attempts);
+    const rows: Choice[] = [];
+    for (const a of run.attempts) {
+      const label = modelLabel(a.model);
+      const elapsed = a.started && a.ended ? ' · ' + ((a.ended - a.started) / 1000).toFixed(1) + 's' : '';
+      const same = active.some((b) => b.model.id === a.model.id && b.model.provider !== a.model.provider);
+      const text = [label, a.status + elapsed, a.summary, a.raw].filter(Boolean).join('\n');
+      const pos = rows.length;
+      rows.push({
+        label: label + (same ? tr(' · 同名模型', ' · same model ID') : ''),
+        detail: a.status + elapsed + ' · ' + a.findings.length,
+        preview: text.split('\n'),
+        action: () => view(text, () => show(pos)),
+      });
+      if (active.includes(a) && a.status !== 'complete' && run.session === chat.snapshot().state?.sessionId) {
+        rows.push({
+          label: tr('重试此来源', 'Retry this reviewer') + ' · ' + label,
+          action: () => {
+            const cancel = () => show(pos);
+            page(
+              [
+                {label: tr('返回', 'Back'), action: cancel},
+                {
+                  label: tr('仅重试此来源 · 可能计费', 'Retry only this reviewer · may incur charges'),
+                  action: () => {
+                    if (run.session !== chat.snapshot().state?.sessionId) return home();
+                    try {
+                      manager.retry(run, a.id);
+                      results(run);
+                    } catch (e) {
+                      warn(e);
+                    }
+                  },
+                },
+              ],
+              label,
+              cancel,
+            );
+          },
+        });
+      }
+    }
+    function show(index = 0) {
+      page(rows, tr('来源与日志 · Enter 详情', 'Sources & log · Enter details'), back, undefined, index);
+    }
+    show();
+  }
   function results(run: Run) {
     if (run.status === 'running') {
-      const id = page(
-        [{label: tr('取消审查', 'Cancel review'), action: () => void manager.close()}],
-        run.model.id + ' · ' + tr('审查中，Esc 后台运行', 'Reviewing · Esc to hide'),
-      );
-      waiting.current = {id, done: () => results(run)};
+      let id: number | undefined;
+      function update() {
+        const attempts = currentAttempts(run.attempts);
+        const rows: Choice[] = attempts.map((a: Attempt) => {
+          const pending = a.status === 'running' || a.status === 'queued';
+          return {
+            label: modelLabel(a.model),
+            detail: a.status + (pending ? tr(' · 取消', ' · cancel') : ' · ' + a.findings.length),
+            preview: [a.summary, ...a.findings.map((f) => f.severity + ' ' + f.title)],
+            action: () => {
+              if (pending && run.session === chat.snapshot().state?.sessionId) manager.cancel(a.id);
+              else if (!pending) view(a.raw ?? a.summary, () => results(run));
+            },
+          };
+        });
+        if (run.session === chat.snapshot().state?.sessionId)
+          rows.push({label: tr('取消全部', 'Cancel all'), action: () => void manager.close()});
+        id = page(
+          rows,
+          tr('审查中，Esc 后台运行', 'Reviewing · Esc to hide') +
+            ' · ' +
+            attempts.filter((a) => a.ended).length +
+            '/' +
+            attempts.length,
+          undefined,
+          undefined,
+          id ? latest.current.dialog.selection : 0,
+          0,
+          id,
+        );
+      }
+      update();
+      waiting.current = {id: serial.current, done: () => results(run), update};
       return;
     }
+    const attempts = currentAttempts(run.attempts);
+    const valid = attempts.filter((a) => a.status === 'complete');
+    const count = valid.reduce((n, a) => n + a.findings.length, 0);
+    const multi = attempts.length > 1;
     let query = draft(),
       searching = false;
     const local = () => run.session === chat.snapshot().state?.sessionId;
@@ -246,6 +502,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     function draw(index = 0, selected?: Finding, top = 0) {
       const visible = run.findings.filter((f) =>
         [f.title, f.path, f.description, f.evidence]
+          .concat(f.sources.map((s) => modelLabel(s.model)))
           .join(' ')
           .toLowerCase()
           .includes(query.text.toLowerCase()),
@@ -270,6 +527,10 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           f.path + ':' + f.line + ' · ' + f.side,
           f.description,
           f.evidence,
+          ...f.sources.map((s) => modelLabel(s.model) + ' · ' + s.finding.severity),
+          ...(f.possibleDuplicate
+            ? [tr('可能重复，保留独立判断', 'Possible duplicate · kept separate')]
+            : []),
           ...cleanText(run.snapshot.files.find((x) => x.path === f.path)?.patch ?? '').split('\n'),
         ];
         return {
@@ -277,6 +538,8 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
             (f.decision === 'accepted' ? '☑ ' : f.decision === 'ignored' ? '– ' : '○ ') +
             f.severity +
             ' ' +
+            (multi ? f.sources.length + '/' + valid.length + ' ' : '') +
+            (f.possibleDuplicate ? '≈ ' : '') +
             oneLine(f.title),
           detail: (f.verified ? '' : '? ') + f.path + ':' + f.line,
           preview,
@@ -353,14 +616,19 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         });
       if (local() && run.findings.length)
         rows.push({label: tr('生成修复草稿', 'Prepare fix draft'), action: fix});
-      if (local() && run.status !== 'complete')
-        rows.push({
-          label: tr('重试 · 可能计费', 'Retry · may incur charges'),
-          action: () => confirm(run.snapshot, new Set(run.paths), run.persist),
-        });
+      rows.push({
+        label: tr('来源与日志 · 单独重试', 'Sources & log · retry'),
+        action: () => sourceLog(run, returnToRow()),
+      });
       rows.push({label: tr('新建审查', 'New review'), action: home});
-      const status =
-        run.status === 'complete' ? run.findings.length + ' ' + tr('个问题', 'findings') : run.status;
+      const status = multi
+        ? run.summary +
+          (valid.length
+            ? ' · ' + count + ' → ' + run.findings.length
+            : ' · ' + tr('无有效结果', 'No valid results'))
+        : run.status === 'complete'
+          ? run.findings.length + ' ' + tr('个问题', 'findings')
+          : run.status;
       listId = page(
         rows,
         searching
@@ -371,7 +639,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
                 ? tr('空格采纳 I忽略 F草稿 /搜索', 'Space accept I ignore F draft / search')
                 : tr('其他会话 · 只读', 'Other session · read only')) +
               ' · ' +
-              oneLine(run.summary),
+              (multi ? tr('V 来源', 'V sources') : oneLine(run.summary)),
         undefined,
         (input, key, row) => {
           const i = row ? rows.findIndex((r) => r.action === row.action) : 0;
@@ -393,8 +661,9 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
             return true;
           }
           if (key.ctrl || key.meta) return false;
-          if (input.toLowerCase() === 'v' && run.raw) {
-            view(run.raw, returnToRow(i));
+          if (input.toLowerCase() === 'v') {
+            if (run.raw) view(run.raw, returnToRow(i));
+            else sourceLog(run, returnToRow(i));
             return true;
           }
           if (!local()) return false;
@@ -425,8 +694,10 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     }
     draw();
   }
+  const attempts = manager.run?.status === 'running' ? currentAttempts(manager.run.attempts) : [];
   return {
     open: () => (manager.run ? results(manager.run) : home()),
+    progress: attempts.length > 1 ? ' ' + attempts.filter((a) => a.ended).length + '/' + attempts.length : '',
     running: manager.run?.status === 'running',
     close: () => manager.close(),
   };

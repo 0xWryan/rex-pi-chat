@@ -1,6 +1,7 @@
 import {cleanText} from './text.js';
 import {tr} from './locale.js';
 import {secret, type ReviewFile} from './review-snapshot.js';
+import type {Group} from './review-sources.js';
 
 export type Finding = {
   severity: string;
@@ -114,7 +115,7 @@ export function report(text: string, files: ReviewFile[]) {
     findings: findings.sort((a, b) => a.severity.localeCompare(b.severity)),
   };
 }
-export function fixDraft(id: string, findings: Finding[]) {
+export function fixDraft(id: string, findings: (Finding & Partial<Pick<Group, 'sources'>>)[]) {
   const accepted = findings.filter((f) => f.verified && f.decision === 'accepted');
   if (!accepted.length) throw Error(tr('请先采纳有可靠定位的问题', 'Accept a verified location first'));
   return (
@@ -126,7 +127,7 @@ export function fixDraft(id: string, findings: Finding[]) {
     JSON.stringify(
       {
         snapshot: id,
-        findings: accepted.map(({severity, title, description, evidence, path, line, side}) => ({
+        findings: accepted.map(({severity, title, description, evidence, path, line, side, sources}) => ({
           severity,
           title,
           description,
@@ -134,6 +135,11 @@ export function fixDraft(id: string, findings: Finding[]) {
           path,
           line,
           side,
+          sources: sources?.map((s) => ({
+            provider: s.model.provider,
+            model: s.model.id,
+            severity: s.finding.severity,
+          })),
         })),
       },
       null,

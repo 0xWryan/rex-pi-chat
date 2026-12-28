@@ -144,6 +144,8 @@ for line in sys.stdin:
     elif cmd == 'get_entries':
         history = pathlib.Path('history')
         data = dict(entries=json.loads(history.read_text()) if history.exists() else [],leafId='m1' if history.exists() else None)
+    elif cmd=='get_available_models' and pathlib.Path('sample.txt').exists():
+        data=dict(models=[dict(id=i,name=i,provider='test') for i in ['mock','second']])
     elif cmd == 'prompt':
         with open('sent','a') as out: print(json.dumps(req),file=out)
         data = dict(disposition='started')
@@ -174,12 +176,15 @@ for line in sys.stdin:
     try:
         if startup:
             expect('Edit draft')
-            if sys.argv[1]=='startup-review':
+            if sys.argv[1] in ('startup-review','startup-cross-review'):
+                cross=sys.argv[1]=='startup-cross-review'
+                requests=[]
                 import http.server, threading
                 release_review=threading.Event()
                 class Handler(http.server.BaseHTTPRequestHandler):
                     def do_POST(self):
                         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                        requests.append(data)
                         assert 'sample.txt' in str(data) and not data.get('tools')
                         assert release_review.wait(10)
                         finding=dict(severity='P1',path='sample.txt',line=1,side='new',title='fix item',description='impact',evidence='sample')
@@ -196,6 +201,7 @@ for line in sys.stdin:
                 agent=pathlib.Path(home,'.pi','agent')
                 agent.mkdir(parents=True,exist_ok=True)
                 provider=dict(baseUrl='http://127.0.0.1:'+str(server.server_port)+'/v1',api='openai-completions',apiKey='dummy',models=[dict(id='mock',name='Mock',contextWindow=32000,maxTokens=4096)])
+                if cross: provider['models'].append(dict(id='second',name='Second',contextWindow=32000,maxTokens=4096))
                 (agent/'models.json').write_text(json.dumps(dict(providers=dict(test=provider))))
                 subprocess.run(['git','init','-q'],cwd=project,env=env,check=True)
                 pathlib.Path(project,'sample.txt').write_text('sample')
@@ -208,6 +214,23 @@ for line in sys.stdin:
                 expect('Working tree')
                 send(b'\r')
                 expect('sample.txt')
+                if cross:
+                    for _ in range(3):
+                        send(b'\x1b[B')
+                        time.sleep(.10)
+                    send(b'\r')
+                    expect('test/second')
+                    send(b'\x1b[B')
+                    time.sleep(.12)
+                    send(b' ')
+                    expect('☑ test/second')
+                    send(b'\r')
+                    expect('Select reviewers')
+                    send(b'\r')
+                    expect('Confirm recipients')
+                    assert not requests
+                    send(b'\x1b[F')
+                    time.sleep(.12)
                 send(b'\r')
                 expect('Esc to hide')
                 send(b'\x1b')
@@ -217,7 +240,15 @@ for line in sys.stdin:
                 send(b'/code-review')
                 expect('/code-review')
                 send(b'\r')
-                expect('fix item',12)
+                frame=expect('fix item',12)
+                if cross:
+                    assert b'2/2' in frame
+                    assert sorted(r['model'] for r in requests)==['mock','second']
+                    assert requests[0]['messages']==requests[1]['messages']
+                    send(b'v')
+                    expect('Sources & log')
+                    send(b'\x1b')
+                    expect('fix item')
                 send(b'/')
                 time.sleep(.12)
                 send(b'fix item')
@@ -231,11 +262,11 @@ for line in sys.stdin:
                 send(b'\x1b[B')
                 time.sleep(.12)
                 send(b'\r')
-                expect('"side"')
+                expect('lines ·')
                 send(b'\x1a')
                 expect('/ Commands')
                 send(b'\x1bz')
-                expect('"side"')
+                expect('lines ·')
                 assert not sent.exists()
                 send(b'\x11')
                 expect('Ctrl+Q')
@@ -849,6 +880,7 @@ for (const mode of [
   'chat-scroll',
   'startup-send',
   'startup-review',
+  'startup-cross-review',
   'startup-retry',
   'startup-edit',
   'startup-cancel',

@@ -68,6 +68,7 @@ type ScreenActions = {
   onStepFind: (delta: number) => void;
   onQueue: () => void;
   reviewRunning?: boolean;
+  reviewProgress?: string;
   onReview?: () => void;
   onLatest: () => void;
   onInspect: () => void;
@@ -456,7 +457,9 @@ export function ChatScreen(props: ScreenProps) {
               statusTone={statusTone}
               subagentBadge={subagentBadge}
               queueBadge={queueBadge}
-              reviewBadge={callbacks.reviewRunning ? tr('审查中', 'Reviewing') : ''}
+              reviewBadge={
+                callbacks.reviewRunning ? tr('审查中', 'Reviewing') + (callbacks.reviewProgress ?? '') : ''
+              }
               onReview={ui.onReview}
               showLatest={showLatest}
               scrollPercent={scrollPercent}

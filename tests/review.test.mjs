@@ -127,7 +127,7 @@ test('review distinguishes timeout, cancellation and malformed output', async (t
       },
       status === 'timeout' ? 20 : 3000,
     );
-    m.start('A', {}, snap, ['a.txt']);
+    m.start('A', {provider: 'test', id: 'fixture'}, snap, ['a.txt']);
     if (status === 'cancelled') await m.close();
     await done;
     assert.equal(m.run.status, status);
@@ -191,4 +191,131 @@ test('review history skips corrupt records and cleans temp files after failed re
   const rows = await recent(dir);
   assert.equal(rows.length, 1);
   assert.match(rows[0].text, /intact/);
+});
+
+test('cross review limits concurrency, isolates failures, retries a single source and keeps decisions', async (t) => {
+  const {dir} = await repo(t);
+  const snapshot = await capture(dir, 'worktree');
+  const models = ['a', 'b', 'c'].map((id) => ({provider: 'fixture', id}));
+  const calls = [];
+  let concurrent = 0,
+    peak = 0,
+    fail = true;
+  const issue = {
+    severity: 'P2',
+    path: 'a.txt',
+    line: 1,
+    side: 'new',
+    title: 'Index bug',
+    description: 'off by one',
+    evidence: 'old',
+  };
+  let finish;
+  const wait = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const manager = new ReviewManager(
+    () => {
+      if (manager.run.status !== 'running') finish();
+    },
+    async (model, packet) => {
+      calls.push({id: model.id, packet});
+      peak = Math.max(peak, ++concurrent);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      concurrent--;
+      if (model.id === 'c' && fail) throw Error('offline');
+      const findings =
+        model.id === 'a'
+          ? [issue, issue]
+          : model.id === 'b'
+            ? [
+                {...issue, severity: 'P1'},
+                {...issue, title: 'Slow path', description: 'unnecessary pass'},
+              ]
+            : [];
+      return JSON.stringify({schemaVersion: 1, summary: 'mock', findings});
+    },
+  );
+  let done = wait();
+  manager.start('A', [...models, models[0]], snapshot, ['a.txt']);
+  await done;
+  const run = manager.run;
+  assert.equal(peak, 2);
+  assert.equal(run.status, 'partial');
+  assert.equal(run.attempts.length, 3);
+  assert.equal(run.findings.length, 2);
+  assert.equal(run.findings[0].severity, 'P1');
+  assert.equal(run.findings[0].sources.length, 2);
+  assert.equal(run.findings[0].possibleDuplicate, true);
+  run.findings[0].decision = 'accepted';
+  assert.throws(() => manager.retry(run, run.attempts[0].id));
+  fail = false;
+  done = wait();
+  manager.retry(run, run.attempts[2].id);
+  await done;
+  assert.equal(run.status, 'complete');
+  assert.deepEqual(
+    calls.map((c) => c.id),
+    ['a', 'b', 'c', 'c'],
+  );
+  assert.equal(new Set(calls.map((c) => c.packet)).size, 1);
+  assert.equal(run.findings[0].decision, 'accepted');
+  assert.equal(run.findings[0].sources.length, 2);
+  assert.notEqual(run.attempts[2].id, run.attempts[3].id);
+  assert.throws(() => manager.retry(run, run.attempts[2].id));
+  assert.equal(
+    JSON.parse(fixDraft(run.id, run.findings).split('\n').slice(1).join('\n')).findings[0].sources.length,
+    2,
+  );
+});
+
+test('review cancellation ignores late results, skips queued work and leaves the other source running', async (t) => {
+  const {dir} = await repo(t);
+  const snapshot = await capture(dir, 'worktree');
+  let finish;
+  const done = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const calls = [];
+  const m = new ReviewManager(
+    () => {
+      if (m.run.status !== 'running') finish();
+    },
+    async ({id}) => {
+      calls.push(id);
+      if (id === 'a') m.cancel(m.run.attempts[0].id);
+      return '{"schemaVersion":1,"summary":"ok","findings":[]}';
+    },
+  );
+  m.start(
+    'A',
+    ['a', 'b', 'c'].map((id) => ({provider: 'mock', id})),
+    snapshot,
+    ['a.txt'],
+  );
+  m.cancel(m.run.attempts[2].id);
+  await done;
+  assert.deepEqual(calls, ['a', 'b']);
+  assert.equal(m.run.status, 'partial');
+  assert.deepEqual(
+    m.run.attempts.map((a) => a.status),
+    ['cancelled', 'complete', 'cancelled'],
+  );
+  assert.equal(m.run.attempts[0].raw, undefined);
+});
+
+test('review probe is explicit and does not send a snapshot', async () => {
+  const calls = [];
+  const manager = new ReviewManager(
+    () => {},
+    async (model, prompt) => {
+      calls.push([model.id, prompt]);
+      return 'OK';
+    },
+  );
+  assert.equal(calls.length, 0);
+  await manager.probe({provider: 'mock', id: 'a'});
+  assert.deepEqual(calls, [['a', 'Reply with OK only.']]);
+  assert.equal(manager.run, undefined);
 });

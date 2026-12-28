@@ -2,7 +2,8 @@ import {capture, hash, type Snapshot} from './review-snapshot.js';
 import {randomUUID} from 'node:crypto';
 import {saveRun} from './review-store.js';
 import {reviewPi, type Reviewer, type ReviewModel} from './review-adapters.js';
-import {reviewPrompt, report, sanitized, type Finding} from './review-protocol.js';
+import {reviewPrompt, report, sanitized} from './review-protocol.js';
+import {aggregate, currentAttempts, uniqueModels, type Group, type Attempt} from './review-sources.js';
 import {tr} from './locale.js';
 
 export type Run = {
@@ -13,9 +14,10 @@ export type Run = {
   snapshot: Snapshot;
   paths: string[];
   id: string;
-  status: 'running' | 'complete' | 'timeout' | 'cancelled' | 'failed' | 'unstructured';
+  status: Exclude<Attempt['status'], 'queued'> | 'partial';
   summary: string;
-  findings: Finding[];
+  findings: Group[];
+  attempts: Attempt[];
   raw?: string;
 };
 export async function verify(run: Run) {
@@ -25,7 +27,9 @@ export async function verify(run: Run) {
 }
 export class ReviewManager {
   run?: Run;
-  private controller?: AbortController;
+  private controllers = new Map<string, AbortController>();
+  private testing?: AbortController;
+  private probeTask?: Promise<string>;
   private active?: Promise<void>;
   constructor(
     private notify: () => void,
@@ -43,8 +47,17 @@ export class ReviewManager {
           this.notify();
         });
   }
-  start(session: string, model: ReviewModel, snapshot: Snapshot, paths: string[], persist = false) {
-    if (this.controller) throw Error(tr('审查正在进行', 'Review in progress'));
+  start(
+    session: string,
+    selection: ReviewModel | ReviewModel[],
+    snapshot: Snapshot,
+    paths: string[],
+    persist = false,
+  ) {
+    if (this.run?.status === 'running' || this.testing) throw Error(tr('审查正在进行', 'Review in progress'));
+    const models = uniqueModels(Array.isArray(selection) ? selection : [selection]);
+    const model = models[0];
+    if (!model || models.length > 8) throw Error(tr('请选择 1 至 8 个来源', 'Select 1–8 reviewers'));
     const files = snapshot.files.filter((f) => !f.excluded && paths.includes(f.path));
     if (!files.length) throw Error(tr('没有可发送的文件', 'No files selected'));
     const prompt = reviewPrompt(files);
@@ -61,51 +74,147 @@ export class ReviewManager {
       status: 'running',
       summary: '',
       findings: [],
+      attempts: [],
     };
-    const controller = new AbortController();
-    this.controller = controller;
     this.run = run;
-    this.active = this.execute(run, prompt, controller);
+    this.schedule(run, prompt, models);
+  }
+  retry(run: Run, id: string) {
+    const source = currentAttempts(run.attempts).find((a) => a.id === id);
+    if (
+      this.run !== run ||
+      run.status === 'running' ||
+      this.testing ||
+      !source ||
+      source.status === 'complete'
+    )
+      throw Error('Cannot retry this attempt');
+    const prompt = reviewPrompt(run.snapshot.files.filter((f) => run.paths.includes(f.path) && !f.excluded));
+    if (hash(run.snapshot.id + prompt) !== run.id) throw Error('Review input changed');
+    this.schedule(run, prompt, [source.model]);
+  }
+  private schedule(run: Run, prompt: string, models: ReviewModel[]) {
+    run.status = 'running';
+    const queue = models.map((model): Attempt => {
+      const id = randomUUID();
+      this.controllers.set(id, new AbortController());
+      return {model, id, status: 'queued', summary: '', findings: []};
+    });
+    run.attempts.push(...queue);
+    const drain = async () => {
+      while (queue.length) {
+        const attempt = queue.shift()!;
+        const controller = this.controllers.get(attempt.id)!;
+        if (controller.signal.aborted) continue;
+        attempt.status = 'running';
+        attempt.started = Date.now();
+        this.notify();
+        await this.execute(run, attempt, prompt, controller);
+        this.controllers.delete(attempt.id);
+        attempt.ended = Date.now();
+        run.findings = aggregate(run.attempts, run.findings);
+        this.notify();
+      }
+    };
+    this.active = (async () => {
+      try {
+        await verify(run);
+        await Promise.all([drain(), drain()]);
+      } catch (error) {
+        for (const attempt of queue) {
+          if (attempt.status !== 'queued') continue;
+          attempt.status = 'failed';
+          attempt.ended = Date.now();
+          attempt.summary = sanitized(error instanceof Error ? error.message : 'Error').slice(0, 300);
+        }
+      } finally {
+        this.controllers.clear();
+        const all = currentAttempts(run.attempts);
+        const ok = all.filter((a) => a.status === 'complete');
+        const first = all[0]!;
+        run.status =
+          ok.length === all.length
+            ? 'complete'
+            : ok.length
+              ? 'partial'
+              : all.every((a) => a.status === 'cancelled')
+                ? 'cancelled'
+                : all.length === 1 && first.status !== 'queued' && first.status !== 'running'
+                  ? first.status
+                  : 'failed';
+        run.summary =
+          all.length === 1
+            ? first.summary
+            : ok.length + '/' + all.length + tr(' 份有效报告', ' valid reports');
+        run.raw = all.length === 1 ? first.raw : undefined;
+        this.save(run);
+        this.notify();
+      }
+    })();
     this.notify();
   }
-  private async execute(run: Run, prompt: string, controller: AbortController) {
+  private async execute(run: Run, attempt: Attempt, prompt: string, controller: AbortController) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.timeout)]);
     try {
-      await verify(run);
       signal.throwIfAborted();
-      const text = await this.reviewer(run.model, prompt, signal);
+      const text = await this.reviewer(attempt.model, prompt, signal);
       signal.throwIfAborted();
-      run.raw = sanitized(text);
+      attempt.raw = sanitized(text);
       try {
         Object.assign(
-          run,
+          attempt,
           report(
             text,
             run.snapshot.files.filter((f) => run.paths.includes(f.path) && !f.excluded),
           ),
         );
-        run.status = 'complete';
+        attempt.status = 'complete';
       } catch {
-        run.status = 'unstructured';
-        run.summary = tr('仅原文，无法统计问题', 'Raw report only. Findings unavailable.');
+        attempt.status = 'unstructured';
+        attempt.summary = tr('仅原文，无法统计问题', 'Raw report only. Findings unavailable.');
       }
     } catch (e) {
-      run.status = signal.aborted
+      attempt.status = signal.aborted
         ? signal.reason?.name === 'TimeoutError'
           ? 'timeout'
           : 'cancelled'
         : 'failed';
-      run.summary = signal.aborted
-        ? run.status
+      attempt.summary = signal.aborted
+        ? attempt.status
         : sanitized(e instanceof Error ? e.message : 'Error').slice(0, 300);
-    } finally {
-      this.controller = undefined;
-      this.save(run);
+    }
+  }
+  cancel(id: string) {
+    const attempt = this.run?.attempts.find((a) => a.id === id);
+    this.controllers.get(id)?.abort();
+    if (attempt?.status === 'queued') {
+      attempt.status = 'cancelled';
+      attempt.ended = Date.now();
       this.notify();
     }
   }
+  probe(model: ReviewModel) {
+    if (this.testing || this.run?.status === 'running') throw Error('Review busy');
+    this.testing = new AbortController();
+    const signal = AbortSignal.any([this.testing.signal, AbortSignal.timeout(30000)]);
+    this.probeTask = this.reviewer(model, 'Reply with OK only.', signal)
+      .then((text) => {
+        signal.throwIfAborted();
+        if (!text.trim()) throw Error('Empty response');
+        return tr('连接成功', 'Connected');
+      })
+      .finally(() => {
+        this.testing = undefined;
+      });
+    return this.probeTask;
+  }
+  cancelProbe() {
+    this.testing?.abort();
+  }
   async close() {
-    this.controller?.abort();
+    this.cancelProbe();
+    for (const id of this.controllers.keys()) this.cancel(id);
+    await this.probeTask?.catch(() => {});
     await this.active;
     await this.writes;
   }

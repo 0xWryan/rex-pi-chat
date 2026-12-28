@@ -20,10 +20,33 @@ export async function saveRun(run: Run) {
   const temp = target + '.' + randomUUID() + '.tmp';
   const {session, model, status, summary, raw, id, findings} = run;
   try {
-    await writeFile(temp, JSON.stringify({session, model, status, summary, raw, id, findings}), {
-      mode: 0o600,
-      flag: 'wx',
-    });
+    const attempts = run.attempts?.map(({id, model, status, summary, raw, started, ended, findings}) => ({
+      id,
+      model,
+      status,
+      summary,
+      raw,
+      started,
+      ended,
+      count: findings.length,
+    }));
+    await writeFile(
+      temp,
+      JSON.stringify({
+        session,
+        model,
+        status,
+        summary,
+        raw: attempts ? undefined : raw,
+        id,
+        findings,
+        attempts,
+      }),
+      {
+        mode: 0o600,
+        flag: 'wx',
+      },
+    );
     await rename(temp, target);
   } catch (error) {
     await unlink(temp).catch(() => {});
@@ -60,6 +83,11 @@ export async function recent(cwd: string) {
             data.id,
             data.summary,
             ...data.findings.map((f: Record<string, string>) => f.decision + ' · ' + f.title),
+            ...(Array.isArray(data.attempts)
+              ? data.attempts.map((a: {model: Run['model']; status: string; summary: string; raw?: string}) =>
+                  [a.model.provider + '/' + a.model.id, a.status, a.summary, a.raw].join('\n'),
+                )
+              : []),
             data.raw,
           ].join('\n'),
         ),

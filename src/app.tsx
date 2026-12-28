@@ -1457,6 +1457,7 @@ export function App({
 
   const callbacks = {
     reviewRunning: review.running,
+    reviewProgress: review.progress,
     onReview: review.open,
     onRowAction,
     onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
