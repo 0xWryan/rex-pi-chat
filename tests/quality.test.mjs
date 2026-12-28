@@ -208,6 +208,10 @@ test('file beyond 15k is searchable, with ranges, symbol hints and preference', 
   await writeFile(join(cwd, 'f15009'), 'one\ntest\ntail');
   assert.deepEqual(await referencePreview(cwd, 'f15009:2-2'), ['2  test']);
   assert.equal((await referencePreview(cwd, 'f15009#test'))[0], '2  test');
+  await writeFile(join(cwd, 'f15009'), 'x'.repeat(210) + '\nline'.repeat(16));
+  const preview = await referencePreview(cwd, 'f15009');
+  assert.match(preview[0], /…$/);
+  assert.match(preview.at(-1), /预览已截断/);
 });
 
 test('history hit metadata, changes, cancellation and private content', async (t) => {

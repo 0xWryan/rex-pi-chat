@@ -1081,7 +1081,7 @@ test('Peer Bus & Orchestrator regression: no delta disk churn, abortable peer ta
               {columns: 88},
             ),
           );
-          assert.match(panel, /0\/1 agents · 1 已投递/);
+          assert.match(panel, /0\/1 个子代理 · 1 已投递/);
           assert.doesNotMatch(panel, /✓/);
         }
       }

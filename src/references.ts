@@ -445,9 +445,19 @@ export async function referencePreview(cwd: string, target: string) {
       ? lines.findIndex((line) => line.includes(symbol))
       : Math.max(0, Number(from ?? 1) - 1);
     if (index < 0 || index >= lines.length) return [tr('预览范围内无匹配', 'No match in preview')];
-    return lines
-      .slice(index, Math.min(index + 14, Number(to ?? Infinity)))
-      .map((line, i) => index + i + 1 + '  ' + cleanText(line.slice(0, 200)));
+    const requestedEnd = Number(to ?? Infinity);
+    const end = Math.min(index + 14, requestedEnd);
+    const preview = lines
+      .slice(index, end)
+      .map(
+        (line, i) => index + i + 1 + '  ' + cleanText(line.slice(0, 200)) + (line.length > 200 ? '…' : ''),
+      );
+    if (
+      (requestedEnd > end && lines.length > end) ||
+      (bytesRead === buf.length && requestedEnd >= lines.length)
+    )
+      preview.push(tr('… 预览已截断', '… Preview truncated'));
+    return preview;
   } finally {
     await file.close();
   }

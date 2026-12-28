@@ -1,4 +1,4 @@
-import {diffLabels, tabs, collaborationDetail} from './workbench.js';
+import {diffLabels, collaborationDetail} from './workbench.js';
 import {tr} from './locale.js';
 import {useCursor} from 'ink';
 import {useEffect, useMemo, useState} from 'react';
@@ -15,6 +15,7 @@ import {type Chat, type Snapshot} from './chat.js';
 import {editorView} from './editor.js';
 import {diffPage} from './git.js';
 import {contextBreakdown} from './inspector.js';
+import {useResetOnChange} from './use-reset-on-change.js';
 import {measurePanel, type Choice, type ChoicePanel} from './panels.js';
 import {referencePreview, projectFiles} from './references.js';
 import {type useDialogState} from './use-dialog.js';
@@ -155,7 +156,13 @@ export function useDialogLayout(options: PanelOptions) {
       void diffPage(chat.options.cwd, selectedDiff, 0, 80, controller.signal)
         .then(({lines, more}) => {
           if (!controller.signal.aborted)
-            setDiffPreview({file: selectedDiff, lines: [...lines.map(cleanText), ...(more ? ['…'] : [])]});
+            setDiffPreview({
+              file: selectedDiff,
+              lines: [
+                ...lines.map(cleanText),
+                ...(more ? [tr('… Enter 展开 Diff', '… Enter for diff')] : []),
+              ],
+            });
         })
         .catch(() => {});
     }, 180);
@@ -234,32 +241,32 @@ export function useDialogLayout(options: PanelOptions) {
       contextSubUsage && contextSubUsage.agents > 0
         ? [
             [
-              'Subagents',
+              tr('子代理', 'Subagents'),
               tr(
-                `${contextSubUsage.agents} 个 · ${contextSubUsage.turns} turns`,
+                `${contextSubUsage.agents} 个 · ${contextSubUsage.turns} 轮`,
                 `${contextSubUsage.agents} agents · ${contextSubUsage.turns} turns`,
               ),
             ],
             ...(contextSubUsage.input || contextSubUsage.output
               ? [
                   [
-                    'Subagent tokens',
+                    tr('子代理用量', 'Subagent tokens'),
                     `↑${shortTokens(contextSubUsage.input)} / ↓${shortTokens(contextSubUsage.output)}`,
                   ] as [string, string],
                 ]
               : []),
             ...(contextSubUsage.cost > 0
-              ? [['Subagent cost', '$' + Number(contextSubUsage.cost.toPrecision(4))] as [string, string]]
+              ? [
+                  [tr('子代理费用', 'Subagent cost'), '$' + Number(contextSubUsage.cost.toPrecision(4))] as [
+                    string,
+                    string,
+                  ],
+                ]
               : []),
           ]
         : [];
     const description = () => {
-      if (tabLabels) {
-        if (historySearch) return undefined;
-        const strip = tabs(tabLabels, tab, layout.lane);
-        if (menu.kind === 'diff' && menu.description) return strip + '\n' + menu.description;
-        return strip;
-      }
+      if (tabLabels) return menu.kind === 'diff' ? menu.description : undefined;
       if (menu.kind === 'collab') {
         if (menu.collabRunId) return collabRun ? collaborationDetail(collabRun) : undefined;
         return collabRuns.length
@@ -279,7 +286,8 @@ export function useDialogLayout(options: PanelOptions) {
     return {
       sessionHub: historySearch,
       inspectOverview: menu.kind === 'inspect',
-      sessionTab: historySearch ? tab : undefined,
+      sessionTab: tabLabels ? tab : undefined,
+      tabLabels,
       title:
         menu.inspectSection?.label ??
         (menu.collabRunId
@@ -294,10 +302,10 @@ export function useDialogLayout(options: PanelOptions) {
       metrics:
         menu.kind === 'context' && state.stats
           ? [
-              ['Input', state.stats.tokens.input.toLocaleString('en-US')],
-              ['Output', state.stats.tokens.output.toLocaleString('en-US')],
-              ['Cache read', state.stats.tokens.cacheRead.toLocaleString('en-US')],
-              ['Cost', '$' + Number(state.stats.cost.toPrecision(4))],
+              [tr('输入', 'Input'), state.stats.tokens.input.toLocaleString('en-US')],
+              [tr('输出', 'Output'), state.stats.tokens.output.toLocaleString('en-US')],
+              [tr('缓存读取', 'Cache read'), state.stats.tokens.cacheRead.toLocaleString('en-US')],
+              [tr('费用', 'Cost'), '$' + Number(state.stats.cost.toPrecision(4))],
               ...subMetrics,
             ]
           : undefined,
@@ -395,10 +403,19 @@ export function useDialogLayout(options: PanelOptions) {
     codeOffset,
   ]);
 
+  const [previewOffset, setPreviewOffset] = useState(0);
+  useResetOnChange([menu?.id, tab, selection, filter, layout.lane], () => setPreviewOffset(0));
   const modal = useMemo(
-    () => (panel && !small ? measurePanel(layout, panel, selection) : undefined),
-    [panel, small, layout, selection],
+    () => (panel && !small ? measurePanel(layout, panel, selection, previewOffset) : undefined),
+    [panel, small, layout, selection, previewOffset],
   );
+  function scrollPreview(delta: number) {
+    const split = modal?.splitPreview;
+    if (!split || (!split.top && !split.more)) return false;
+    if (delta < 0 || split.more)
+      setPreviewOffset((old) => Math.max(0, Math.min(old, split.more ? Infinity : split.top) + delta));
+    return true;
+  }
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
   // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
   useEffect(() => {
@@ -435,9 +452,15 @@ export function useDialogLayout(options: PanelOptions) {
     cursor = {x: modal.x + 1 + modal.padX + 2 + panelSearchView.cursor.x, y: modal.y + modal.searchY};
   } else if (!small && !panel && findView) {
     cursor = {x: layout.laneLeft + 4 + findView.cursor.x, y: layout.statusY};
-  } else if (!small && !panel && focus === 'draft') {
+  } else if (
+    !small &&
+    !panel &&
+    focus === 'draft' &&
+    editor.cursor.y >= 0 &&
+    editor.cursor.y < layout.inputRows
+  ) {
     cursor = {x: layout.laneLeft + 4 + editor.cursor.x, y: layout.inputY + editor.cursor.y};
   }
   setCursorPosition(preview ? undefined : cursor);
-  return {panel, modal, safeSelection, panelFieldView, panelSearchView, longestCodeWidth};
+  return {panel, modal, scrollPreview, safeSelection, panelFieldView, panelSearchView, longestCodeWidth};
 }

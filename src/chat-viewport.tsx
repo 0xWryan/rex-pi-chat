@@ -9,7 +9,7 @@ import type {IconName} from './icons.js';
 import {Welcome, WorkspaceLabel, type Choice} from './panels.js';
 import {HitBox, type Point} from './pointer.js';
 import {hasTarget} from './references.js';
-import {lineSelection, type Range} from './selection.js';
+import {searchSelection, lineSelection, type Range} from './selection.js';
 import type {UiSettings} from './settings.js';
 import {ActivityLine} from './spinner.js';
 import {cellWindow, cleanText, oneLine, widthOf} from './text.js';
@@ -37,6 +37,15 @@ export type ListenStatus = 'online' | 'auto' | 'disabled' | 'failed';
 function sameHighlight(a: HighlightSlice, b: HighlightSlice): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
+  if (a.parts || b.parts) {
+    const right = b.parts;
+    return Boolean(
+      a.parts &&
+        right &&
+        a.parts.length === right.length &&
+        a.parts.every((part, i) => part.text === right[i]!.text && part.tone === right[i]!.tone),
+    );
+  }
   return a.before === b.before && a.selected === b.selected && a.after === b.after;
 }
 
@@ -175,6 +184,8 @@ export const ChatViewport = memo(
     check,
     expandedReply,
     selectionSpan,
+    matches,
+    currentMatch,
     focusedTool,
     ready,
     theme,
@@ -199,6 +210,8 @@ export const ChatViewport = memo(
     expandedReply?: ChatRow['reply'];
     check?: {id: string; action: IconName};
     selectionSpan?: Range;
+    matches?: Range[];
+    currentMatch?: Range;
     focusedTool?: string;
     ready: boolean;
     theme: typeof color;
@@ -227,7 +240,9 @@ export const ChatViewport = memo(
       );
     }
     const sticky =
-      !hasModal && !selectionSpan ? stickyPromptFor(content, items, top, visibleRows) : undefined;
+      !hasModal && !selectionSpan && !currentMatch
+        ? stickyPromptFor(content, items, top, visibleRows)
+        : undefined;
     const rows: ReactNode[] = [];
     for (let slot = 0; slot < visibleRows; slot++) {
       const y = chatY + slot;
@@ -316,7 +331,10 @@ export const ChatViewport = memo(
               check && check.id === (row.code?.id ?? items[row.anchor ?? -1]?.id) ? check.action : undefined
             }
             focused={Boolean(focusedTool && row.tool === focusedTool)}
-            highlight={lineSelection(row, index, width - 4, selectionSpan, content)}
+            highlight={
+              lineSelection(row, index, width - 4, selectionSpan, content) ??
+              (matches?.length ? searchSelection(row, index, width - 4, matches, currentMatch) : undefined)
+            }
             onAction={onAction}
             onModel={row.errorAction && ready ? onModel : undefined}
           />
@@ -337,6 +355,8 @@ export const ChatViewport = memo(
       prev.expandedReply !== next.expandedReply ||
       prev.check !== next.check ||
       prev.selectionSpan !== next.selectionSpan ||
+      prev.matches !== next.matches ||
+      prev.currentMatch !== next.currentMatch ||
       prev.focusedTool !== next.focusedTool ||
       prev.ready !== next.ready ||
       prev.theme !== next.theme ||
@@ -464,6 +484,7 @@ export const StatusBar = memo(function StatusBar({
   showStop,
   onInspect,
   onCloseFind,
+  onStepFind,
   onInsertQuote,
   onSubagents,
   onQueue,
@@ -495,6 +516,7 @@ export const StatusBar = memo(function StatusBar({
   theme: typeof color;
   onInspect?: () => void;
   onCloseFind: () => void;
+  onStepFind: (delta: number) => void;
   onInsertQuote: (text: string) => void;
   onSubagents: () => void;
   onQueue: () => void;
@@ -512,6 +534,19 @@ export const StatusBar = memo(function StatusBar({
               <Text color={color.muted}>
                 {matchCount ? (matchIndex % matchCount) + 1 + '/' + matchCount : '0/0'}
               </Text>
+              {width >= 70 && <Text color={color.muted}> Enter / Shift+Enter </Text>}
+              <Action
+                disabled={matchCount <= 1}
+                label="‹"
+                ariaLabel={tr('上一项', 'Previous')}
+                onPress={() => onStepFind(-1)}
+              />
+              <Action
+                disabled={matchCount <= 1}
+                label="›"
+                ariaLabel={tr('下一项', 'Next')}
+                onPress={() => onStepFind(1)}
+              />
               <Action label="×" ariaLabel={tr('关闭查找', 'Close search')} onPress={onCloseFind} />
             </Box>
           }

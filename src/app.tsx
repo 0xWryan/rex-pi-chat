@@ -291,6 +291,9 @@ export function App({
   });
   const {draftWidth, layout, editor, subagentDockHeight, small, content, findWidth, matches, bottom, top} =
     viewport;
+  useLayoutEffect(() => {
+    if (focus === 'subagents' && (!activeSubagentRun || !subagentDockHeight || small)) setFocus('draft');
+  }, [focus, activeSubagentRun, subagentDockHeight, small]);
   const project = oneLine(basename(chat.options.cwd)) || '/';
   const peerName = listener.getName;
   const listenerFailed = tr(
@@ -624,26 +627,27 @@ export function App({
     openMenu: (kind) => openMenu(kind),
     planWarning: () => planWarning(),
   });
-  const {panel, modal, safeSelection, panelFieldView, panelSearchView, longestCodeWidth} = useDialogLayout({
-    chat,
-    state,
-    items,
-    dialog,
-    viewport,
-    completions,
-    choices,
-    historySearch,
-    historyHits,
-    filter,
-    tab,
-    tabLabels,
-    collabRuns,
-    collabRun,
-    ctxGauge,
-    preview,
-    focus,
-    setOffset,
-  });
+  const {panel, modal, scrollPreview, safeSelection, panelFieldView, panelSearchView, longestCodeWidth} =
+    useDialogLayout({
+      chat,
+      state,
+      items,
+      dialog,
+      viewport,
+      completions,
+      choices,
+      historySearch,
+      historyHits,
+      filter,
+      tab,
+      tabLabels,
+      collabRuns,
+      collabRun,
+      ctxGauge,
+      preview,
+      focus,
+      setOffset,
+    });
 
   const {choose, closeMenu, restoreList, handleDialogKey} = useDialogController(dialog, {
     chat,
@@ -1083,7 +1087,16 @@ export function App({
     requestQuit,
   });
 
+  function stepFind(delta: number) {
+    viewport.setFindTop(undefined);
+    const n = Math.max(1, matches.length);
+    setMatchIndex((i) => (i + delta + n) % n);
+  }
   function scroll(delta: number) {
+    if (viewport.currentMatch) {
+      viewport.setFindTop((previous) => clamp((previous ?? top) + delta, 0, bottom));
+      return;
+    }
     setOffset((previous) => {
       const position = Math.min(previous ?? bottom, bottom);
       const next = clamp(position + delta, 0, bottom);
@@ -1138,13 +1151,14 @@ export function App({
     chat,
     state,
     pointer,
+    scrollPreview,
+    agentPanel,
     viewport,
     sessionEditor,
     completions,
     dialog,
     panel,
     modal,
-    safeSelection,
     uiSettings,
     nativeSelect,
     find,
@@ -1217,6 +1231,13 @@ export function App({
       clearSelection();
       if (key.escape || (key.ctrl && input === 'c')) return;
     }
+    if (
+      route === 'dialog' &&
+      modal &&
+      (key.pageUp || key.pageDown) &&
+      scrollPreview((key.pageUp ? -1 : 1) * Math.max(1, modal.dashboardRows - 1))
+    )
+      return;
     if (route === 'dialog')
       return handleDialogKey(input, key, {
         showFeedback,
@@ -1262,8 +1283,7 @@ export function App({
     if (route === 'find' && find) {
       if (key.escape || (key.ctrl && input === 'c')) setFind(undefined);
       else if (key.return || key.downArrow || key.upArrow) {
-        const n = Math.max(1, matches.length);
-        setMatchIndex((i) => (i + (key.upArrow || key.shift ? n - 1 : 1)) % n);
+        stepFind(key.upArrow || key.shift ? -1 : 1);
       } else {
         const next = edit(find, input, key, findWidth);
         setFind(next);
@@ -1367,6 +1387,8 @@ export function App({
         setFocus('draft');
       } else if (focus === 'draft' && selectTool(0)) {
         setFocus('tools');
+      } else if (activeSubagentRun && subagentDockHeight > 0) {
+        setFocus('subagents');
       } else {
         setFocus('draft');
       }
@@ -1420,6 +1442,7 @@ export function App({
     onRowAction,
     onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
     insertQuote,
+    onStash: sessionEditor.toggleStash,
     onEdit: ({x, y}: Point) => {
       setFocus('draft');
       setValue(editor.clicked(Math.max(0, x - 3), y));
@@ -1437,6 +1460,7 @@ export function App({
     ...agentPanel.selection,
     onInspectSubagent: inspectSubagent,
     onToggleTodos: () => setTodoExpanded((open) => !open),
+    onStepFind: stepFind,
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),
     onLatest: () => setOffset(undefined),
@@ -1452,7 +1476,7 @@ export function App({
     onCloseMenu: closeMenu,
     onChooseMenu: choose,
     onSessionTab: (index: number) => {
-      if (!menu || !historySearch || extension || tab === index) return;
+      if (!menu || !tabLabels || extension || tab === index) return;
       setMenu({...menu, tab: index});
       setSelection(0);
     },

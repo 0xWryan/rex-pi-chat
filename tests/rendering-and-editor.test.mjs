@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Box, renderToString} from 'ink';
+import {Box, render, renderToString} from 'ink';
+import {PassThrough} from 'node:stream';
+import {setTimeout as delay} from 'node:timers/promises';
+import {useChatLayout} from '../dist/use-chat-layout.js';
+import {useTerminalInput} from '../dist/use-terminal-input.js';
 import {createElement} from 'react';
 
 import {resolveOutlinePreviewOffset} from '../dist/app-helpers.js';
@@ -388,6 +392,91 @@ test('sticky prompt header pins active user prompt when scrolled into a long rep
   assert.equal(stickyPromptFor(rows, items, u2Start, 12), undefined);
 });
 
+test('streaming preserves drag rows and a preview page change cancels stale copies', async (t) => {
+  const tick = () => delay(25);
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  let send, viewport, modal;
+  const terminal = {
+    listen(listener) {
+      send = listener;
+      return () => {};
+    },
+  };
+  const copies = [];
+  const sessionEditor = {value: draft(), files: []};
+  const panel = {
+    variant: 'dashboard',
+    options: [{label: 'test', preview: Array.from({length: 50}, (_, i) => 'preview ' + i)}],
+  };
+  function Harness({text, page}) {
+    const items = [{kind: 'assistant', id: 'live', text}];
+    const shared = {sessionEditor, agentPanel: {}, state: {items, widgets: [], phase: 'working'}};
+    viewport = useChatLayout({
+      ...shared,
+      items,
+      activity: {},
+      columns: 100,
+      height: 30,
+      expanded: new Set(),
+      palette: color,
+      matchIndex: 0,
+    });
+    modal = page === undefined ? undefined : measurePanel(viewport.layout, panel, 0, page);
+    useTerminalInput({
+      ...shared,
+      terminal,
+      viewport,
+      completions: {},
+      dialog: {selection: 0},
+      panel: modal ? panel : undefined,
+      modal,
+      copyText: (text) => copies.push(text),
+    });
+    return null;
+  }
+  const text = 'original message';
+  const live = text + '\n\nnew output'.repeat(45);
+  const view = render(createElement(Harness, {text}), {
+    stdin,
+    stdout,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(() => {
+    view.unmount();
+    view.cleanup();
+  });
+  await tick();
+  const before = viewport.content;
+  const y = viewport.layout.chatY + before.findIndex((r) => r.text?.includes(text));
+  const x = viewport.layout.laneLeft + 2;
+  send({kind: 'click', x, y});
+  send({kind: 'drag', x: x + 30, y});
+  await tick();
+  view.rerender(createElement(Harness, {text: live}));
+  await tick();
+  assert.equal(viewport.content, before);
+  send({kind: 'release', x: x + 30, y});
+  await tick();
+  assert.match(copies[0], /original message/);
+  assert.ok(viewport.top > 0);
+  view.rerender(createElement(Harness, {text: live, page: 0}));
+  await tick();
+  const pt = modal.splitPreview.rect;
+  send({kind: 'click', x: pt.x, y: pt.y});
+  send({kind: 'drag', x: pt.x + 5, y: pt.y});
+  await tick();
+  view.rerender(createElement(Harness, {text: live, page: 10}));
+  await tick();
+  send({kind: 'release', x: pt.x + 5, y: pt.y});
+  assert.equal(copies.length, 1);
+});
+
 test('live /outline preview offset resolution and modal drag-select copy in preview & fullscreen viewer', () => {
   const items = [
     {kind: 'user', id: 'u1', text: 'Turn 1'},
@@ -410,9 +499,34 @@ test('live /outline preview offset resolution and modal drag-select copy in prev
     options: [{label: 'src/app.tsx', preview: ['Header line', 'alpha beta gamma', '中文测试行']}],
   };
   const metrics = measurePanel(layout, dashPanel, 0);
-  const surface = modalDragSurface(metrics, dashPanel, 0);
+  const surface = modalDragSurface(metrics, dashPanel);
   assert.ok(surface && surface.lines.some((l) => l.includes('alpha beta gamma')));
 
+  const longPanel = {
+    ...dashPanel,
+    options: [{label: 'long', preview: Array.from({length: 40}, (_, i) => 'row ' + i)}],
+  };
+  const scrolled = measurePanel(layout, longPanel, 0, 8);
+  const visible = modalDragSurface(scrolled, longPanel);
+  assert.equal(visible.lines[0], 'row 8');
+  assert.equal(scrolled.splitPreview.more, true);
+  const title = cleanText(
+    renderToString(
+      createElement(
+        Box,
+        {width: 100, height: 30},
+        createElement(DialogPanel, {panel: longPanel, metrics: scrolled, selected: 0}),
+      ),
+      {columns: 100},
+    ),
+  )
+    .trim()
+    .split('\n')[0];
+  assert.match(title, /预览 9–18 ↓/);
+  assert.equal(modalSelectedText(visible.lines, {start: {x: 0, y: 0}, end: {x: 4, y: 0}}), 'row 8');
+  const last = measurePanel(layout, longPanel, 0, 999);
+  assert.equal(last.splitPreview.lines.at(-1).text, 'row 39');
+  assert.equal(last.splitPreview.more, false);
   const alphaLine = surface.lines.findIndex((l) => l.includes('alpha beta gamma'));
   const startPt = modalTextEndpoint(
     surface.lines,

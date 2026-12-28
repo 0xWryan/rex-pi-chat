@@ -367,6 +367,7 @@ export function editorView(
   width: number,
   height: number,
   cached?: VisualLine[],
+  scrollTop?: number,
 ): {
   top: number;
   highlights?: Array<{start: number; end: number} | undefined>;
@@ -385,6 +386,8 @@ export function editorView(
       {text, cursor, anchor, selectionTop: value.selectionTop, affinity: value.affinity},
       width,
       height,
+      undefined,
+      scrollTop,
     );
     return {
       ...view,
@@ -413,7 +416,10 @@ export function editorView(
   const visual = cached ?? cachedLines(value.text, width);
   const active = activeLineIndex(visual, value.cursor, value.affinity);
   const line = visual[active]!;
-  const top = Math.min(active, Math.max(0, active - height + 1, value.selectionTop ?? 0));
+  const top =
+    scrollTop === undefined
+      ? Math.min(active, Math.max(0, active - height + 1, value.selectionTop ?? 0))
+      : Math.max(0, Math.min(scrollTop, visual.length - height));
   const visible = visual.slice(top, top + height);
   const range = selectionRange(value);
   // Allow the cursor at column `width` when a full line ends cleanly (all callers reserve right padding).

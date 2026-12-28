@@ -303,6 +303,15 @@ test('coalesce bursts across reads, keep direction and ignore horizontal trackpa
   input.on('data', (chunk) => reports.push(chunk.toString()));
   send(up + '\x1b[1;5F');
   assert.deepEqual(reports.slice(-2), [{kind: 'wheel', x: 69, y: 15, delta: -1}, '\x1b[1;5F']);
+  input.listen(
+    (event) => reports.push(event),
+    (_x, y) => (y < 12 ? 'chat' : 'draft'),
+  );
+  send(up + '\x1b[<64;70;8M' + '\x1b[<64;71;8M' + '\x1b[1;5F');
+  assert.deepEqual(reports.slice(-3, -1), [
+    {kind: 'wheel', x: 69, y: 15, delta: -1},
+    {kind: 'wheel', x: 69, y: 7, delta: -2},
+  ]);
   send(down);
   input.setRawMode(false);
   await new Promise((resolve) => setTimeout(resolve, 35));

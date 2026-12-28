@@ -51,13 +51,16 @@ export class TerminalInput extends PassThrough {
   private wheel?: Extract<TerminalEvent, {kind: 'wheel'}>;
   private raw = false;
   private listener?: (event: TerminalEvent) => void;
-  private wheelRegion?: (x: number) => string;
+  private wheelRegion?: (x: number, y: number) => string;
 
   constructor(private readonly terminal: ReadStream) {
     super();
   }
 
-  listen(listener: (event: TerminalEvent) => void, wheelRegion?: (x: number) => string): () => void {
+  listen(
+    listener: (event: TerminalEvent) => void,
+    wheelRegion?: (x: number, y: number) => string,
+  ): () => void {
     this.listener = listener;
     this.wheelRegion = wheelRegion;
     return () => {
@@ -134,7 +137,7 @@ export class TerminalInput extends PassThrough {
   private queueWheel(x: number, y: number, delta: number) {
     if (this.wheel) {
       const sameTarget = this.wheelRegion
-        ? this.wheelRegion(this.wheel.x) === this.wheelRegion(x)
+        ? this.wheelRegion(this.wheel.x, this.wheel.y) === this.wheelRegion(x, y)
         : this.wheel.x === x && this.wheel.y === y;
       if (sameTarget && this.wheel.delta * delta > 0) {
         this.wheel.delta += delta;

@@ -295,6 +295,21 @@ export function useSessionEditor(
     return false;
   }
 
+  function toggleStash() {
+    const res = stashDraft(value, stashedDraftRef.current);
+    if (res.action === 'empty') return;
+    draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, value, res.current, 'other');
+    stashedDraftRef.current = res.stashed;
+    setValue(res.current);
+    showFeedback(
+      res.action === 'stashed'
+        ? tr('草稿已暂存 · 发送后自动恢复或再按 Ctrl+S 取回', 'Draft stashed · Press Ctrl+S to restore')
+        : res.action === 'swapped'
+          ? tr('已切换暂存草稿', 'Swapped with stashed draft')
+          : tr('已恢复暂存草稿', 'Restored stashed draft'),
+      'info',
+    );
+  }
   function editDraft(input: string, key: Key, draftWidth: number) {
     const lower = input.toLowerCase();
     if (key.ctrl && !key.shift && lower === 'z') {
@@ -313,22 +328,7 @@ export function useSessionEditor(
       }
       return;
     }
-    if (key.ctrl && lower === 's') {
-      const res = stashDraft(value, stashedDraftRef.current);
-      if (res.action === 'empty') return;
-      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, value, res.current, 'other');
-      stashedDraftRef.current = res.stashed;
-      setValue(res.current);
-      showFeedback(
-        res.action === 'stashed'
-          ? tr('草稿已暂存 · 发送后自动恢复或再按 Ctrl+S 取回', 'Draft stashed · Press Ctrl+S to restore')
-          : res.action === 'swapped'
-            ? tr('已切换暂存草稿', 'Swapped with stashed draft')
-            : tr('已恢复暂存草稿', 'Restored stashed draft'),
-        'info',
-      );
-      return;
-    }
+    if (key.ctrl && lower === 's') return toggleStash();
     const next = edit(value, input, key, draftWidth);
     if (next.text !== value.text) {
       historyIndex.current = -1;
@@ -345,6 +345,8 @@ export function useSessionEditor(
 
   return {
     editorSessionId,
+    hasStash: Boolean(stashedDraftRef.current),
+    toggleStash,
     value,
     setValue,
     currentValue,

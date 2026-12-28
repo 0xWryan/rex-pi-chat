@@ -11,6 +11,7 @@ import {
   BUILTIN_COMMANDS,
   BUSY_SAFE_COMMANDS,
   clampDragPoint,
+  chatDragDirection,
   flattenSessionTree,
 } from '../dist/app-helpers.js';
 import {Chat} from '../dist/chat.js';
@@ -684,7 +685,7 @@ test('SubagentPanel renders aligned Grok-style multi-phase and single-phase layo
       assert.equal(widthOf(line), width, `line width ${widthOf(line)} !== ${width}: ${line}`);
     }
     assert.ok(out.includes('survey'));
-    assert.ok(out.includes('Phases'));
+    assert.ok(out.includes('阶段'));
     assert.ok(out.includes('Explore'));
     assert.equal(out.includes('angle-1'), width >= 66);
   }
@@ -713,7 +714,7 @@ test('SubagentPanel renders aligned Grok-style multi-phase and single-phase layo
       {columns: 48},
     ),
   );
-  assert.ok(narrowRight.includes('← Explore · 2 agents'));
+  assert.ok(narrowRight.includes('← Explore · 2 个子代理'));
   assert.ok(narrowRight.includes('angle-1') && narrowRight.includes('angle-2'));
   for (const line of narrowRight.split('\n')) assert.equal(widthOf(line), 48);
 
@@ -798,9 +799,9 @@ test('SubagentPanel renders aligned Grok-style multi-phase and single-phase layo
   const parLines = parOut.split('\n');
   assert.equal(parLines.length, parMetrics.totalHeight);
   for (const line of parLines) assert.equal(widthOf(line), 90);
-  assert.ok(parOut.includes('Agents · 1/2'));
+  assert.ok(parOut.includes('子代理 · 1/2'));
   assert.ok(parOut.includes('read src/rpc.ts'));
-  assert.ok(parOut.includes('[view]'));
+  assert.ok(parOut.includes('[查看]'));
 
   const modalLines = formatAgentModalLines(parallelRun.agents[0]);
   assert.ok(modalLines.some((l) => l.label.includes('✓ 完成')));
@@ -883,6 +884,12 @@ test('layoutFor reserves dockHeight cleanly and clampDragPoint stops above dock'
   // Too short terminal collapses dock to 0 so chat keeps space
   const cramped = layoutFor(100, 14, 1, false, 11);
   assert.equal(cramped.dockHeight, 0);
+  assert.equal(chatDragDirection(docked, docked.chatY, docked.chatY), 0);
+  assert.equal(chatDragDirection(docked, docked.dockY - 1, docked.dockY - 1), 0);
+  assert.equal(chatDragDirection(docked, 3, docked.chatY - 1), -1);
+  assert.equal(chatDragDirection(docked, 3, docked.dockY), 1);
+  assert.equal(chatDragDirection(cramped, 0, 0), 0);
+  assert.equal(chatDragDirection(cramped, 2, 0), -1);
 
   // Drag clamping stays inside ChatViewport (above dockY)
   const pt = clampDragPoint(20, docked.dockY + 5, docked, 0);

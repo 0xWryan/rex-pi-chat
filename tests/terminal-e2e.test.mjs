@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     os.mkdir(project)
     if sys.argv[1]=='workbench':
         pathlib.Path(project,'AGENTS.md').write_text('Inspection test rules')
-    if sys.argv[1] in ('rename','collab','session-drafts','workflow'):
+    if sys.argv[1] in ('rename','collab','session-drafts','workflow','chat-scroll'):
         session = pathlib.Path(project,'rename.jsonl')
         stamp = '2026-01-01T00:00:00.000Z'
         entries = [
@@ -96,6 +96,9 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             entries.append(dict(type='message',id='m3',parentId='m2',timestamp=stamp,message=dict(role='toolResult',
                 toolCallId='wf',toolName='subagent',isError=False,timestamp=3,details=dict(mode='parallel',results=[]),
                 content=[dict(type='text',text='Final notice\n'+'x'*124+'\nFull workflow tail')])))
+        if sys.argv[1]=='chat-scroll':
+            env['SSH_TTY']='/dev/test'
+            entries[2]['message']['content'][0]['text']='\n\n'.join('segment-%02d'%i for i in range(40))
         session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
         other = pathlib.Path(project,'other.jsonl')
         other.write_text(session.read_text().replace('test-rename','test-other').replace('Original prompt','Other prompt'))
@@ -346,8 +349,40 @@ for line in sys.stdin:
             expect('Draft kept')
             send(b'\t')
             assert b'keep-this-draft' in expect('Enter View')
+            send(b'\t')
+            expect('s steer')
+            resize(14,100)
+            os.kill(proc.pid,signal.SIGWINCH)
+            expect('Agents 2/2')
+            # The hidden dock must return focus to the draft. Tab now selects tools.
+            send(b'\t')
+            expect('Enter View')
             send(b'\x11')
             expect('Ctrl+Q')
+            send(b'\x11')
+            expect('\x1b[?1049l')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
+        if sys.argv[1]=='chat-scroll':
+            import base64, re
+            expect('segment-39',20)
+            send(b'\x1b[<0;30;20M\x1b[<32;7;1M')
+            expect('segment-10',7)
+            send(b'\x1b[<0;7;1m')
+            frame=expect('Selection copied')
+            copied=base64.b64decode(frame.split(b'\x1b]52;c;')[-1].split(b'\x1b')[0])
+            assert b'segment-11' in copied and b'segment-35' in copied, copied
+            send(b'\x06')
+            expect('Shift+Enter')
+            send(b'segment-')
+            expect('1/40')
+            send(b'\x1b[<65;20;10M'*24)
+            frame=expect('segment-')
+            assert b'segment-11' in re.sub(rb'\x1b\[[0-9;]*m',b'',frame)
+            send(b'\r')
+            expect('2/40')
+            send(b'\x1b')
+            expect('segment-')
             send(b'\x11')
             expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
@@ -366,7 +401,7 @@ for line in sys.stdin:
             send(b'private-A')
             expect('private-A')
             send(b'\x13')
-            expect('Draft stashed')
+            assert b'Stashed' in expect('Draft stashed')
             switch_to('Other')
             send(b'public-B')
             expect('public-B')
@@ -542,6 +577,10 @@ for line in sys.stdin:
             expect('replacement')
             send(b'\x1b[200~\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8\x1b[201~')
             expect('row8')
+            send(b'\x1b[<64;14;25M'*4)
+            expect('eplacement')
+            send(b'\x1b[<65;14;25M'*4)
+            expect('ow4')
             # Hold above the input until the first line scrolls into the selection.
             send(b'\x1b[<0;13;26M\x1b[<32;9;21M')
             expect('eplacement↵')  # Ink may reuse the leading 'r' from row2.
@@ -701,6 +740,7 @@ for (const mode of [
   'collab',
   'workflow',
   'session-drafts',
+  'chat-scroll',
   'startup-send',
   'startup-retry',
   'startup-edit',

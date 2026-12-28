@@ -1,9 +1,20 @@
+import {type useSubagentPanel} from './use-subagent-panel.js';
+import {subagentPanelLayout} from './subagent-panel.js';
 import {defaultKeys, type Shortcut} from './shortcuts.js';
 import {tr} from './locale.js';
 import {usePaste} from 'ink';
-import {useEffect, useEffectEvent, useRef, useState, type RefObject} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import {
   clamp,
+  chatDragDirection,
   clampDragPoint,
   MAX_ATTACHMENT_SESSIONS,
   mergeAttachments,
@@ -39,6 +50,7 @@ import {useResetOnChange} from './use-reset-on-change.js';
 
 type TerminalOptions = {
   terminal: TerminalInput;
+  agentPanel: ReturnType<typeof useSubagentPanel>;
   chat: Chat;
   state: Snapshot;
   pointer: Pointer;
@@ -48,7 +60,7 @@ type TerminalOptions = {
   dialog: ReturnType<typeof useDialogState>;
   panel?: ChoicePanel;
   modal?: ReturnType<typeof measurePanel>;
-  safeSelection: number;
+
   uiSettings: UiSettings;
   nativeSelect: boolean;
   find?: Draft;
@@ -68,6 +80,7 @@ type TerminalOptions = {
   openMenu: (kind: MenuKind) => void;
   closeMenu: () => void;
   scroll: (delta: number) => void;
+  scrollPreview: (delta: number) => boolean;
   copyText: (text: string, success: () => void) => void;
 };
 
@@ -83,7 +96,7 @@ export function useTerminalInput(options: TerminalOptions) {
     dialog,
     panel,
     modal,
-    safeSelection,
+
     uiSettings,
     nativeSelect,
     find,
@@ -103,9 +116,12 @@ export function useTerminalInput(options: TerminalOptions) {
     openMenu,
     closeMenu,
     scroll,
+    scrollPreview,
+    agentPanel,
     copyText,
   } = options;
-  const {columns, height, layout, editor, draftWidth, small, top, content, currentMatch} = viewport;
+  const {columns, height, layout, editor, draftWidth, small, top, content, bottom, subagentDockHeight} =
+    viewport;
   const {menu, setSelection, setField, setQuery, showOptions} = dialog;
   const {
     value,
@@ -135,8 +151,25 @@ export function useTerminalInput(options: TerminalOptions) {
   const sessionId = state.state?.sessionId;
   const [highlight, setHighlight] = useState<Range>();
   const [modalHighlight, setModalHighlight] = useState<Range>();
-  const modalDragRef = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
-  const drag = useRef<{origin: Point; screenOrigin: Point; moved: boolean} | undefined>(undefined);
+  const modalDragRef = useRef<
+    {origin: Point; screenOrigin: Point; moved: boolean; lines: string[]} | undefined
+  >(undefined);
+  const clearModalSelection = useCallback(() => {
+    modalDragRef.current = undefined;
+    setModalHighlight(undefined);
+  }, []);
+  // A selection belongs to the visible page, not the same coordinates on a new page.
+  useResetOnChange([dialog.selection, modal?.splitPreview?.top, panel?.codeOffset], clearModalSelection);
+  useLayoutEffect(() => {
+    const active = modalDragRef.current;
+    if (!active) return;
+    const lines = modal && panel ? modalDragSurface(modal, panel)?.lines : undefined;
+    if (!lines || lines.length !== active.lines.length || lines.some((line, i) => line !== active.lines[i]))
+      clearModalSelection();
+  }, [modal, panel, clearModalSelection]);
+  const drag = useRef<{pointer: Point; origin: Point; screenOrigin: Point; moved: boolean} | undefined>(
+    undefined,
+  );
   const draftDrag = useRef<
     | {
         view: ReturnType<typeof editorView>;
@@ -150,13 +183,14 @@ export function useTerminalInput(options: TerminalOptions) {
       }
     | undefined
   >(undefined);
-  useResetOnChange([sessionId, columns, height, menu, extension, nativeSelect, preview], () => {
-    endDraftDrag();
-    drag.current = undefined;
-    modalDragRef.current = undefined;
-    setHighlight(undefined);
-    setModalHighlight(undefined);
-  });
+  useResetOnChange(
+    [sessionId, columns, height, layout.chatRows, menu, extension, nativeSelect, preview, find],
+    () => {
+      endDraftDrag();
+      clearSelection();
+      clearModalSelection();
+    },
+  );
   function copyDraftSelection() {
     const {start, end} = selectionRange(value);
     if (end > start)
@@ -343,6 +377,48 @@ export function useTerminalInput(options: TerminalOptions) {
     setValue({...hit, anchor: hit.cursor === anchor ? undefined : anchor, selectionTop: active.top});
   });
 
+  const wheelRegion = useEffectEvent((x: number, y: number) => {
+    const rect = modal?.splitPreview?.rect;
+    if (rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height)
+      return 'preview';
+    if (panel || slashOpen || mentionOpen) return 'menu';
+    const local = x - layout.laneLeft;
+    if (local < 0 || local >= layout.lane) return 'chat';
+    if (
+      !find &&
+      y >= layout.inputY &&
+      y < layout.inputY + layout.inputRows &&
+      editor.lineCount > layout.inputRows
+    )
+      return 'draft';
+    if (agentPanel.activeSubagentRun && y >= layout.dockY && y < layout.dockY + subagentDockHeight) {
+      const {multiPhase, twoCol, leftWidth} = subagentPanelLayout(
+        agentPanel.activeSubagentRun,
+        layout.lane,
+        subagentDockHeight,
+      );
+      if (!multiPhase) return 'right';
+      return twoCol ? (local < leftWidth + 3 ? 'left' : 'right') : agentPanel.subagentCol;
+    }
+    return 'chat';
+  });
+  const dragTick = useEffectEvent(() => {
+    const active = drag.current;
+    if (!active?.moved || panel || preview) return;
+    const {x, y} = active.pointer;
+    const delta = chatDragDirection(layout, active.screenOrigin.y, y);
+    const next = clamp(top + delta, 0, bottom);
+    if (next === top) return;
+    scroll(delta);
+    setHighlight(range(active.origin, clampDragPoint(x, y, layout, next)));
+  });
+  const dragging = Boolean(highlight);
+  useEffect(() => {
+    if (!dragging) return;
+    const timer = setInterval(dragTick, 80);
+    return () => clearInterval(timer);
+  }, [dragging]);
+
   const terminalEvent = useEffectEvent((event: TerminalEvent) => {
     if (event.kind === 'scheme') {
       setPalette(applyScheme(event.scheme));
@@ -372,6 +448,7 @@ export function useTerminalInput(options: TerminalOptions) {
       if (expandedReply && event.kind === 'click' && !inChat) setExpandedReply(undefined);
       const inDraft = !panel && !find && x >= 1 && x < layout.lane - 1 && y >= 0 && y < layout.inputRows;
       if (event.kind === 'context') {
+        clearSelection();
         endDraftDrag();
         if (inDraft && value.text) {
           setFocus('draft');
@@ -396,8 +473,7 @@ export function useTerminalInput(options: TerminalOptions) {
       if (event.kind === 'click') {
         endDraftDrag();
         if (inDraft) {
-          drag.current = undefined;
-          setHighlight(undefined);
+          clearSelection();
           setFocus('draft');
           const origin = {x: Math.max(0, x - 4), y};
           const hit = editor.clicked(origin.x, y, 'drag');
@@ -421,25 +497,23 @@ export function useTerminalInput(options: TerminalOptions) {
         return;
       }
       if (modal && panel) {
-        const surface = modalDragSurface(modal, panel, safeSelection);
+        const surface = modalDragSurface(modal, panel);
         if (event.kind === 'click') {
-          modalDragRef.current = undefined;
-          setModalHighlight(undefined);
+          clearModalSelection();
           const origin = surface
             ? modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, false)
             : undefined;
-          if (origin) {
-            modalDragRef.current = {origin, screenOrigin: {x: event.x, y: event.y}, moved: false};
+          if (origin && surface) {
+            modalDragRef.current = {
+              origin,
+              screenOrigin: {x: event.x, y: event.y},
+              moved: false,
+              lines: surface.lines,
+            };
             return;
           }
         } else if (modalDragRef.current) {
-          if (!surface) {
-            if (event.kind === 'release') {
-              modalDragRef.current = undefined;
-              setModalHighlight(undefined);
-            }
-            return;
-          }
+          if (!surface) return clearModalSelection();
           const {origin, screenOrigin} = modalDragRef.current;
           modalDragRef.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
           const head =
@@ -448,7 +522,7 @@ export function useTerminalInput(options: TerminalOptions) {
           if (modalDragRef.current.moved) setModalHighlight(span);
           if (event.kind === 'release') {
             const moved = modalDragRef.current.moved;
-            modalDragRef.current = undefined;
+            clearModalSelection();
             if (!moved) pointer.press(event, 'dialog');
             else {
               const text = modalSelectedText(surface.lines, span);
@@ -456,7 +530,6 @@ export function useTerminalInput(options: TerminalOptions) {
                 copyText(text, () =>
                   setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success'}),
                 );
-              setModalHighlight(undefined);
             }
           }
           return;
@@ -464,20 +537,26 @@ export function useTerminalInput(options: TerminalOptions) {
       }
       const point = clampDragPoint(event.x, event.y, layout, top);
       if (event.kind === 'click') {
-        drag.current = undefined;
-        setHighlight(undefined);
+        clearSelection();
         if (inChat) {
-          drag.current = {origin: point, screenOrigin: {x: event.x, y: event.y}, moved: false};
+          viewport.setDragRows(content);
+          drag.current = {
+            pointer: {x: event.x, y: event.y},
+            origin: point,
+            screenOrigin: {x: event.x, y: event.y},
+            moved: false,
+          };
           return;
         }
       } else if (drag.current) {
         const {origin, screenOrigin} = drag.current;
+        drag.current.pointer = {x: event.x, y: event.y};
         drag.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
         const span = range(origin, point);
         if (drag.current.moved) setHighlight(span);
         if (event.kind === 'release') {
           const moved = drag.current.moved;
-          drag.current = undefined;
+          clearSelection();
           if (!moved) {
             // Only collapsed replies register a stats button. Dispatch can open a different reply.
             if (expandedReply) setExpandedReply(undefined);
@@ -489,7 +568,6 @@ export function useTerminalInput(options: TerminalOptions) {
                 setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}),
               );
             }
-            setHighlight(undefined);
           }
         }
         return;
@@ -507,6 +585,11 @@ export function useTerminalInput(options: TerminalOptions) {
       }
     } else if (event.kind === 'wheel') {
       if (panel) {
+        if (wheelRegion(event.x, event.y) === 'preview') {
+          clearModalSelection();
+          scrollPreview(event.delta);
+          return;
+        }
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
         setSelection((old) => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
       } else if (slashOpen) {
@@ -517,8 +600,14 @@ export function useTerminalInput(options: TerminalOptions) {
         setMentionSelection((old) =>
           clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1),
         );
-      } else if (!(find && currentMatch)) {
-        scroll(event.delta);
+      } else {
+        const region = wheelRegion(event.x, event.y);
+        if (region === 'draft')
+          viewport.setDraftTop((old) =>
+            clamp((old ?? editor.top) + event.delta, 0, editor.lineCount - layout.inputRows),
+          );
+        else if (region === 'left' || region === 'right') agentPanel.scrollColumn(region, event.delta);
+        else scroll(event.delta);
       }
     } else if (event.kind === 'click') {
       if (panel) {
@@ -537,7 +626,7 @@ export function useTerminalInput(options: TerminalOptions) {
   });
 
   // Trackpad gestures can drift across cells without changing the scroll target.
-  const wheelRegion = useEffectEvent(() => (panel || slashOpen || mentionOpen ? 'menu' : 'chat'));
+
   useEffect(() => {
     const unsubscribe = terminal.listen(terminalEvent, wheelRegion);
     if (process.stdout.isTTY) process.stdout.write(schemeOn);
@@ -547,6 +636,7 @@ export function useTerminalInput(options: TerminalOptions) {
     };
   }, [terminal]);
   function clearSelection() {
+    viewport.setDragRows(undefined);
     setHighlight(undefined);
     drag.current = undefined;
   }

@@ -41,7 +41,7 @@ import {
 import {indexSubagents, parseAsyncWidgetSnapshot} from '../dist/subagents.js';
 import pkg from '../package.json' with {type: 'json'};
 import {LAYER, Pointer} from '../dist/pointer.js';
-import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
+import {findMatches, searchSelection, lineSelection, range, selectedText} from '../dist/selection.js';
 import {listSessions, readLocal, readSessionOrigin, searchHistory} from '../dist/sessions.js';
 import {ActivityLine, Spinner} from '../dist/spinner.js';
 import {cleanText, clip, hasSelectedModel, widthOf} from '../dist/text.js';
@@ -225,6 +225,41 @@ test('dense matches retain cell coordinates across long wrapped paragraphs', () 
   assert.deepEqual(hits.at(-1).end, {x: 59, y: 1999});
   const across = findMatches(rows, 80, 'a中');
   assert.deepEqual(across[19], {start: {x: 59, y: 0}, end: {x: 0, y: 1}});
+  for (const i of [0, 1, 1999]) {
+    const {parts} = searchSelection(rows[i], i, 80, across, across[19]);
+    assert.equal(parts.map((p) => p.text).join(''), rows[i].text);
+    assert.deepEqual(
+      parts.filter((p) => p.tone === 'active').map((p) => p.text),
+      i === 0 ? ['a'] : i === 1 ? ['中'] : [],
+    );
+  }
+});
+
+test('search preserves graphemes, code margins, and indentation', () => {
+  for (const row of [
+    {text: '  中x中', indent: 2},
+    {text: '  中x中', codeLine: '中x中'},
+    {text: '👨‍👧‍👦中é中'},
+  ]) {
+    const hits = findMatches([row], 60, '中');
+    const {parts} = searchSelection(row, 0, 60, hits, hits[1]);
+    assert.equal(parts.map((p) => p.text).join(''), row.text);
+    assert.deepEqual(
+      parts.filter((p) => p.tone !== 'plain').map((p) => p.text),
+      ['中', '中'],
+    );
+  }
+});
+
+test('search highlights all visible hits and distinguishes the selected occurrence', () => {
+  const rows = [{text: '中文🙂 中文 中文'}];
+  const hits = findMatches(rows, 60, '中文');
+  const parts = searchSelection(rows[0], 0, 60, hits, hits[1]).parts;
+  assert.equal(parts.map((p) => p.text).join(''), rows[0].text);
+  assert.deepEqual(
+    parts.filter((p) => p.tone !== 'plain').map((p) => p.tone),
+    ['match', 'active', 'match'],
+  );
 });
 
 test('findMatches does not concatenate unrelated tool/thinking/table/notice lines and clips truncated headers', () => {

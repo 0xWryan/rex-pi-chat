@@ -367,6 +367,12 @@ export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, b
   return clamp(next + Math.min(size - 1, relative), 0, bottom);
 }
 
+export function chatDragDirection(layout: Layout, originY: number, y: number) {
+  // A flush top edge has no outside cell. Require an upward drag into it.
+  if (y < layout.chatY || (layout.chatY === 0 && y === 0 && originY > 0)) return -1;
+  return y >= layout.chatY + layout.chatRows ? 1 : 0;
+}
+
 export function clampDragPoint(eventX: number, eventY: number, layout: Layout, top: number): Point {
   const chatBottom = layout.chatY + layout.chatRows;
   const clampedY = clamp(eventY, layout.chatY, Math.max(layout.chatY, chatBottom - 1));

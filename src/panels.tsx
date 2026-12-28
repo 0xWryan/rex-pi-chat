@@ -160,6 +160,7 @@ export type ChoicePanel = {
   sessionHub?: boolean;
   inspectOverview?: boolean;
   sessionTab?: number;
+  tabLabels?: string[];
   title?: string;
   groupLabel?: string;
   description?: string;
@@ -285,6 +286,7 @@ export const Composer = memo(function Composer({
   focused = true,
   planMode = false,
   onEdit,
+  onStash,
   onModel,
   onThinking,
   filenames = [],
@@ -303,6 +305,7 @@ export const Composer = memo(function Composer({
   focused?: boolean;
   planMode?: boolean;
   theme?: typeof color;
+  onStash?: () => void;
   onEdit: (point: Point) => void;
   filenames?: string[];
   onManage?: () => void;
@@ -400,19 +403,26 @@ export const Composer = memo(function Composer({
   const leftLabel = widthOf(combined) + 6 <= modelOffset ? combined : (badge ?? '');
   const leftTone = badge && modeBadge ? modeBadge.tone : color.muted;
   const showLeftBadge = Boolean(leftLabel);
-  const position = view.lineCount > 1 && inner >= 22 ? view.activeLine + 1 + '/' + view.lineCount : '';
+  const direction =
+    view.activeLine < view.top ? ' ↑' : view.activeLine >= view.top + layout.inputRows ? ' ↓' : '';
+  const position =
+    view.lineCount > 1 && inner >= 22 ? view.activeLine + 1 + '/' + view.lineCount + direction : '';
+  const stashLabel = tr('暂存草稿 · Ctrl+S', 'Stashed · Ctrl+S');
+  const ruleWidth = inner - (position ? widthOf(position) + 3 : 0);
+  const stash = ruleWidth >= widthOf(stashLabel) + 3 ? stashLabel : 'Ctrl+S';
+  const fill = Math.max(0, ruleWidth - (onStash ? widthOf(stash) + 3 : 0));
 
   return (
     <Box width={width} height={layout.formHeight} flexDirection="column">
-      {position ? (
+      <Box height={1}>
         <Text color={rule}>
-          {'╭─ '}
-          <Text color={color.secondary}>{position}</Text>
-          {' ' + '─'.repeat(Math.max(0, inner - 3 - position.length)) + '╮'}
+          {position ? '╭─ ' : '╭'}
+          {position && <Text color={color.secondary}>{position} </Text>}
+          {'─'.repeat(fill)}
         </Text>
-      ) : (
-        <Text color={rule}>{'╭' + '─'.repeat(inner) + '╮'}</Text>
-      )}
+        {onStash && <Action label={stash} onPress={onStash} />}
+        <Text color={rule}>{onStash ? '─╮' : '╮'}</Text>
+      </Box>
       <Box height={layout.inputRows}>
         <Text color={rule}>{Array(layout.inputRows).fill('│').join('\n')}</Text>
         <HitBox
@@ -681,7 +691,7 @@ function choiceWindow(
   return {first: start, count: end - start, maxSelect, headings, listHeight: used};
 }
 
-export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number) {
+export function measurePanel(layout: Layout, panel: ChoicePanel, selected: number, previewOffset = 0) {
   const actions = panel.variant === 'actions';
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
@@ -717,8 +727,12 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const searchRows = panel.search ? 1 + topPad : 0;
   const descriptionRows =
     panel.variant === 'context' ? 1 : maxHeight >= 10 ? (panel.descriptionRows ?? 2) : 2;
-  const description = panel.description ? wrap(panel.description, bodyWidth).slice(0, descriptionRows) : [];
-  const descriptionHeight = panel.sessionHub ? 1 : description.length;
+  const hasTabs = Boolean(panel.tabLabels || panel.sessionHub);
+  const description =
+    panel.description && !panel.sessionHub
+      ? wrap(panel.description, bodyWidth).slice(0, descriptionRows - Number(hasTabs))
+      : [];
+  const descriptionHeight = Number(hasTabs) + description.length;
   const stats = panel.metrics ?? [];
   const descriptionGap = descriptionHeight > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
   const hasGroup = Boolean(panel.groupLabel && roomy);
@@ -754,8 +768,33 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const height = leading + (fieldRows || dashboardRows) + footerRows;
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
+  const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
+  const previewLines = splitActive
+    ? formatSplitPreview(
+        panel.options?.[Math.max(0, Math.min(selected, window.maxSelect))]?.preview,
+        previewWidth,
+        diffView,
+        previewOffset + dashboardRows + 1,
+      )
+    : [];
+  const previewTop = Math.max(0, Math.min(previewOffset, previewLines.length - dashboardRows));
+  const splitPreview = splitActive
+    ? {
+        lines: previewLines.slice(previewTop, previewTop + dashboardRows),
+        top: previewTop,
+        more: previewLines.length > previewTop + dashboardRows,
+        rect: {
+          x: x + 1 + padX + listWidth + 3,
+          y: y + leading,
+          width: previewWidth,
+          height: dashboardRows,
+        },
+      }
+    : undefined;
+
   return {
     splitActive,
+    splitPreview,
     listWidth,
     width,
     padX,
@@ -871,7 +910,7 @@ function ContextMeter({gauge, width, showMeter}: {gauge: ContextGauge; width: nu
     <>
       <Row width={width}>
         <Between
-          left={<Text color={color.secondary}>Used</Text>}
+          left={<Text color={color.secondary}>{tr('已用', 'Used')}</Text>}
           right={<Cut text={used} width={width - 5} />}
         />
       </Row>
@@ -920,30 +959,10 @@ function ContextBreakdownBar({segments, width}: {segments: readonly ContextSegme
 export function modalDragSurface(
   metrics: ReturnType<typeof measurePanel>,
   panel: ChoicePanel,
-  selected: number,
 ): {rect: ModalDragRect; lines: string[]; scroll: number} | undefined {
-  const {x, y, padX, bodyWidth, leading, count, first, maxSelect, dashboardRows, headings, groupGap} =
-    metrics;
-  const safeSelected = Math.max(0, Math.min(selected, maxSelect));
+  const {x, y, padX, bodyWidth, leading, count, first, splitPreview} = metrics;
   const options = panel.options?.slice(first, first + count) ?? [];
-  const diffView = panel.variant === 'diff';
-  const splitDashboard = metrics.splitActive;
-  if (splitDashboard) {
-    const {listWidth} = metrics;
-    const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
-    let listRowCount = options.length;
-    for (let i = 0; i < options.length; i++) {
-      if (headings[i]) listRowCount += 1 + (i > 0 && groupGap ? 1 : 0);
-    }
-    const totalRows = Math.max(listRowCount, dashboardRows);
-    const currentOption = panel.options?.[safeSelected];
-    const previewLines = formatSplitPreview(currentOption?.preview, previewWidth, diffView, totalRows);
-    return {
-      rect: {x: x + 1 + padX + listWidth + 3, y: y + leading, width: previewWidth, height: totalRows},
-      lines: previewLines.map((l) => l.text),
-      scroll: 0,
-    };
-  }
+  if (splitPreview) return {rect: splitPreview.rect, lines: splitPreview.lines.map((l) => l.text), scroll: 0};
   if (panel.codeOffset !== undefined && options.length > 0) {
     const visible = options.map((o) => cellWindow(o.label, panel.codeOffset!, bodyWidth));
     return {
@@ -1044,8 +1063,19 @@ export const DialogPanel = memo(function DialogPanel({
   const paged = count < totalOptions && !panel.sessionHub;
   const add = panel.sessionHub ? (width >= 40 ? tr('+ 新建', '+ New') : '[+]') : '';
   const addWidth = add ? widthOf(add) + 2 : 0;
-  const pageBadge =
-    paged && width >= 44 ? `${first + 1}-${Math.min(totalOptions, first + count)}/${totalOptions}` : '';
+  const split = metrics.splitPreview;
+  const pageBadge = [
+    paged && width >= 44 && `${first + 1}-${Math.min(totalOptions, first + count)}/${totalOptions}`,
+    split &&
+      (split.top || split.more) &&
+      tr('预览 ', 'Preview ') +
+        (split.top + 1) +
+        '–' +
+        (split.top + split.lines.length) +
+        (split.more ? ' ↓' : ''),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const pageBadgeReserve = pageBadge ? widthOf(pageBadge) + 2 : 0;
   const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve - addWidth));
   const rule = '─'.repeat(
@@ -1114,9 +1144,12 @@ export const DialogPanel = memo(function DialogPanel({
                     ['Enter', tr('选择', 'Select')],
                     ['Esc', tr('关闭', 'Close')],
                   ];
+  if (metrics.splitPreview && (metrics.splitPreview.more || metrics.splitPreview.top))
+    hints.splice(1, 0, ['PgUp/Dn', tr('预览', 'Preview')]);
   const short = bodyWidth < (panel.sessionHub ? 38 : 32);
-  const tabEdge = (n: number) => Math.round((n * bodyWidth) / sessionTabs.length);
-  const tabSize = Math.floor(bodyWidth / sessionTabs.length);
+  const labels = panel.tabLabels ?? sessionTabs;
+  const tabEdge = (n: number) => Math.round((n * bodyWidth) / labels.length);
+  const tabSize = Math.floor(bodyWidth / labels.length);
   function sessionRow(option: Choice, index: number, hovered: boolean) {
     const session = option.session!;
     const prefix = (hovered ? '▸' : ' ') + (option.active ? '●' : ' ') + (session.pinned ? '★' : ' ') + ' ';
@@ -1263,13 +1296,16 @@ export const DialogPanel = memo(function DialogPanel({
             {topPad > 0 && blank}
           </>
         )}
-        {panel.sessionHub ? (
+        {(panel.sessionHub || panel.tabLabels) && (
           <Row width={bodyWidth}>
-            {sessionTabs.map((label, i) => {
+            {labels.map((label, i) => {
               const active = i === (panel.sessionTab ?? 0);
               const cells = tabEdge(i + 1) - tabEdge(i);
               const brackets = active && widthOf(label) + 2 < tabSize;
-              const text = widthOf(label) < tabSize ? label : ['Rec.', 'Pins', 'Fork', 'Arch'][i]!;
+              const text =
+                !panel.sessionHub || widthOf(label) < tabSize
+                  ? label
+                  : tr(['近', '藏', '叉', '档'][i]!, ['Rec.', 'Pins', 'Fork', 'Arch'][i]!);
               return (
                 <HitBox
                   key={label}
@@ -1294,17 +1330,16 @@ export const DialogPanel = memo(function DialogPanel({
               );
             })}
           </Row>
-        ) : (
-          description.map((text, index) => (
-            <Row width={bodyWidth} key={index}>
-              <Cut text={text} width={bodyWidth} tone={color.muted} />
-            </Row>
-          ))
         )}
+        {description.map((text, index) => (
+          <Row width={bodyWidth} key={index}>
+            <Cut text={text} width={bodyWidth} tone={color.muted} />
+          </Row>
+        ))}
         {metrics.descriptionGap > 0 && blank}
         {panel.gauge && (
           <>
-            {topPad > 0 && <GroupRule label="Context window" width={bodyWidth} />}
+            {topPad > 0 && <GroupRule label={tr('上下文窗口', 'Context window')} width={bodyWidth} />}
             <ContextMeter gauge={panel.gauge} width={bodyWidth} showMeter={metrics.showMeter} />
             {metrics.showBreakdown && panel.breakdown && (
               <ContextBreakdownBar segments={panel.breakdown} width={bodyWidth} />
@@ -1314,7 +1349,7 @@ export const DialogPanel = memo(function DialogPanel({
         )}
         {metrics.stats.length > 0 && (
           <>
-            {metrics.statsHeading && <GroupRule label="Usage" width={bodyWidth} />}
+            {metrics.statsHeading && <GroupRule label={tr('用量', 'Usage')} width={bodyWidth} />}
             {metrics.stats.map(([name, value]) => (
               <Row key={name} width={bodyWidth}>
                 <Between
@@ -1352,7 +1387,6 @@ export const DialogPanel = memo(function DialogPanel({
         )}
         {splitDashboard
           ? (() => {
-              const currentOption = panel.options?.[safeSelected];
               const listNodes: React.ReactNode[] = [];
               options.forEach((option, index) => {
                 const hovered = first + index === safeSelected;
@@ -1427,12 +1461,7 @@ export const DialogPanel = memo(function DialogPanel({
                 );
               });
               const totalRows = Math.max(listNodes.length, metrics.dashboardRows);
-              const previewLines = formatSplitPreview(
-                currentOption?.preview,
-                previewWidth,
-                diffView,
-                totalRows,
-              );
+              const previewLines = metrics.splitPreview!.lines;
               return (
                 <Box width={bodyWidth} flexDirection="column">
                   {Array.from({length: totalRows}, (_, rowIdx) => {

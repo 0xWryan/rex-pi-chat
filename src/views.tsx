@@ -1857,11 +1857,30 @@ export const TranscriptRow = memo(function TranscriptRow({
   const surface = focused ? color.selected : row.surface;
   const highlighted = highlight && (
     <Text color={row.tone ?? color.text} bold={row.bold} italic={row.italic}>
-      {highlight.before}
-      <Text color={color.canvas} backgroundColor={color.brand}>
-        {highlight.selected}
-      </Text>
-      {highlight.after}
+      {highlight.parts ? (
+        highlight.parts.map(({tone, text}, i) =>
+          tone === 'plain' ? (
+            text
+          ) : (
+            <Text
+              key={i}
+              color={tone === 'active' ? color.canvas : color.text}
+              backgroundColor={tone === 'active' ? color.brand : color.selected}
+              underline={tone === 'match'}
+            >
+              {text}
+            </Text>
+          ),
+        )
+      ) : (
+        <>
+          {highlight.before}
+          <Text color={color.canvas} backgroundColor={color.brand}>
+            {highlight.selected}
+          </Text>
+          {highlight.after}
+        </>
+      )}
     </Text>
   );
   if (row.divider) {

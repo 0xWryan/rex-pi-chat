@@ -330,7 +330,7 @@ test('Item 4: SubagentPanel renders pending supervisor badges, aggregated tokens
   for (const line of out.split('\n')) assert.equal(widthOf(line), 88);
   assert.ok(out.includes('待决策'));
   assert.ok(out.includes('↑4.2k ↓1.1k'));
-  assert.ok(out.includes('s steer'));
+  assert.ok(out.includes('s 引导'));
 });
 
 test('Item 5: session details distinguish MCP config and commands and read documents only on selection', async (t) => {

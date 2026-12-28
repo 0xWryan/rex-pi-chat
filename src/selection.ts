@@ -5,7 +5,73 @@ import {cleanText, clip, fastCharWidth, widthOf} from './text.js';
 const segments = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
 export type Range = {start: Point; end: Point};
-type Slice = {before: string; selected: string; after: string};
+type Slice = {
+  before: string;
+  selected: string;
+  after: string;
+  parts?: {text: string; tone: 'active' | 'match' | 'plain'}[];
+};
+
+// Matches are ordered by their document position. Skip off-screen results.
+export function searchSelection(
+  row: ChatRow,
+  index: number,
+  width: number,
+  matches: Range[],
+  current?: Range,
+): Slice | undefined {
+  let lo = 0,
+    hi = matches.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (matches[mid]!.end.y < index) lo = mid + 1;
+    else hi = mid;
+  }
+  if (!matches[lo] || matches[lo]!.start.y > index) return;
+  const info = rowSearchInfo(row, width);
+  const {body, shift, prefix} = info;
+  // Convert inclusive terminal columns to UTF-16 boundaries once per immutable row.
+  if (!info.cells) {
+    const cells: number[] = [];
+    if (info.fast) {
+      for (let i = 0; i < body.length; i++) {
+        cells.push(i);
+        if (fastCharWidth(body.charCodeAt(i)) === 2) cells.push(i);
+      }
+    } else {
+      for (const {segment, index: offset} of segments.segment(body)) {
+        for (let n = widthOf(segment); n > 0; n--) cells.push(offset);
+      }
+    }
+    info.cells = cells;
+  }
+  const cells = info.cells;
+  const base = prefix + shift;
+  const line = shift
+    ? cleanText(clip(row.text, rowDisplayGeometry(row, width).budget)).replace(/\u00a0/g, ' ')
+    : body;
+  const parts: NonNullable<Slice['parts']> = [];
+  let first: Slice | undefined;
+  let offset = 0;
+  for (let i = lo; i < matches.length && matches[i]!.start.y <= index; i++) {
+    const span = matches[i]!;
+    const from = span.start.y === index ? Math.max(0, span.start.x - base) : 0;
+    const to = span.end.y === index ? span.end.x - base : cells.length - 1;
+    if (from >= cells.length || to < from) continue;
+    let next = to + 1;
+    while (next < cells.length && cells[next] === cells[to]) next++;
+    const start = cells[from]!;
+    const end = cells[next] ?? body.length;
+    if (offset > shift + start) continue;
+    const selected = body.slice(start, end);
+    first ??= {before: line.slice(0, shift + start), selected, after: line.slice(shift + end)};
+    if (shift + start > offset) parts.push({text: line.slice(offset, shift + start), tone: 'plain'});
+    parts.push({text: selected, tone: span === current ? 'active' : 'match'});
+    offset = shift + end;
+  }
+  if (offset < line.length) parts.push({text: line.slice(offset), tone: 'plain'});
+  return first && {...first, parts};
+}
 
 export function range(a: Point, b: Point): Range {
   return a.y < b.y || (a.y === b.y && a.x <= b.x) ? {start: a, end: b} : {start: b, end: a};
@@ -178,6 +244,7 @@ export function selectedText(rows: ChatRow[], width: number, span: Range): strin
 }
 
 type SearchRowCache = {
+  cells?: number[];
   width: number;
   prefix: number;
   shift: number;

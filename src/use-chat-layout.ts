@@ -4,6 +4,7 @@ import {type Picture} from './attachments.js';
 import {createEditorLayout, editorView, type Draft} from './editor.js';
 import {extractTurnTodos, streamOutputChars, type TodoSummary} from './inspector.js';
 import {extensionWidgetsHeight, todoDockHeight} from './panels.js';
+import {useResetOnChange} from './use-reset-on-change.js';
 import {findMatches} from './selection.js';
 import {subagentPanelLayout} from './subagent-panel.js';
 import {type useSubagentPanel} from './use-subagent-panel.js';
@@ -126,8 +127,12 @@ export function useChatLayout(options: LayoutOptions) {
     [searching, expanded],
   );
   const [layoutChat] = useState(createChatLayout);
+  // Keep row coordinates stable while the pointer is down, even if streamed
+  // Markdown reflows. Resume the latest transcript in one render on release.
+  const [dragRows, setDragRows] = useState<ReturnType<typeof layoutChat>>();
   const content = useMemo(
     () =>
+      dragRows ??
       layoutChat(
         items,
         layout.lane - 4,
@@ -140,6 +145,7 @@ export function useChatLayout(options: LayoutOptions) {
         palette,
       ),
     [
+      dragRows,
       layoutChat,
       items,
       layout.lane,
@@ -153,7 +159,7 @@ export function useChatLayout(options: LayoutOptions) {
   );
 
   const findQuery = find?.text.trim() ?? '';
-  const findWidth = Math.max(6, layout.lane - 22);
+  const findWidth = Math.max(6, layout.lane - (layout.lane >= 70 ? 48 : 28));
   const findView = useMemo(() => (find ? editorView(find, findWidth, 1) : undefined), [find, findWidth]);
   const matches = useMemo(
     () => (findQuery && items.length ? findMatches(content, layout.lane - 4, findQuery) : []),
@@ -165,8 +171,10 @@ export function useChatLayout(options: LayoutOptions) {
   const old = scrollState.current;
   const reflow =
     !currentMatch && offset !== undefined && old.sessionId === sessionId && old.width !== layout.lane;
+  const [findTop, setFindTop] = useState<number>();
+  useResetOnChange([sessionId, find?.text, matchIndex, layout.lane], () => setFindTop(undefined));
   const top = currentMatch
-    ? clamp(currentMatch.start.y - Math.floor(layout.chatRows / 3), 0, bottom)
+    ? clamp(findTop ?? currentMatch.start.y - Math.floor(layout.chatRows / 3), 0, bottom)
     : reflow
       ? reflowOffset(old.content, content, old.top, bottom)
       : offset === undefined
@@ -177,12 +185,16 @@ export function useChatLayout(options: LayoutOptions) {
     if (reflow) setOffset(normalizeOffset(top, bottom));
   }, [content, sessionId, top, reflow, bottom, layout.lane, setOffset]);
 
+  const [draftTop, setDraftTop] = useState<number>();
+  useResetOnChange([value, draftWidth, layout.inputRows, sessionId], () => setDraftTop(undefined));
   const editor = useMemo(
     () =>
-      fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
-        ? fullEditor
-        : layoutEditor(value, draftWidth, layout.inputRows),
-    [layoutEditor, fullEditor, layout.inputRows, value, draftWidth],
+      draftTop !== undefined
+        ? editorView(value, draftWidth, layout.inputRows, undefined, draftTop)
+        : fullEditor.lineCount <= layout.inputRows || layout.inputRows === 5
+          ? fullEditor
+          : layoutEditor(value, draftWidth, layout.inputRows),
+    [draftTop, layoutEditor, fullEditor, layout.inputRows, value, draftWidth],
   );
   return {
     columns,
@@ -206,6 +218,9 @@ export function useChatLayout(options: LayoutOptions) {
     findView,
     matches,
     currentMatch,
+    setDragRows,
+    setDraftTop,
+    setFindTop,
     bottom,
     top,
   };

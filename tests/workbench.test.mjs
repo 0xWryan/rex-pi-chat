@@ -83,6 +83,11 @@ test('Tool log distinguishes running, waiting, failed and completed, redacts err
   assert.equal(toolRows(items, 3)[0].toolItem.status, 'done');
   const failed = toolRows(items, 2)[0];
   assert.match(failed.detail, /19ms/);
+  for (const output of ['a'.repeat(1601), 'a\n'.repeat(17)]) {
+    const row = toolRows([{...items[0], output}], 0)[0];
+    assert.match(row.preview.at(-1), /预览已截断.*Enter/);
+  }
+  assert.doesNotMatch(failed.preview.join(' '), /预览已截断/);
   assert.doesNotMatch(failed.preview.join(' '), /secret/);
   assert.doesNotMatch(toolDetail(failed.toolItem).join(' '), /secret/);
   assert.match(toolDetail(failed.toolItem).join(' '), /more/);

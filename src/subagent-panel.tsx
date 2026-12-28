@@ -232,7 +232,8 @@ export const SubagentPanel = memo(function SubagentPanel({
 
   // Top frame border with embedded title & controls (matching Grok & rex-pi-chat DialogPanel)
   // Exact cells: "╭─ "(3) + title + " "(1) + fill + [nav: " ‹ › ─"(6)] + " "(1) + "[×]"(3) + " ─╮"(3)
-  const titleText = runCount > 1 ? `Subagent Runs (${runIndex + 1}/${runCount})` : 'Subagent Runs';
+  const titleText =
+    tr('子代理任务', 'Subagent Runs') + (runCount > 1 ? ' (' + (runIndex + 1) + '/' + runCount + ')' : '');
   const navControls = runCount > 1 && width >= 48;
   const fixedCells = 11 + (navControls ? 6 : 0);
   const maxTitleWidth = Math.max(4, width - fixedCells);
@@ -253,7 +254,7 @@ export const SubagentPanel = memo(function SubagentPanel({
       run.status === 'paused' || run.status === 'unreported' || !counts.total
         ? agentStatusLabels[run.status]
         : '',
-      counts.total ? `${finished}/${counts.total} agents` : '',
+      counts.total ? `${finished}/${counts.total} ${tr('个子代理', 'agents')}` : '',
       counts.unreported && run.status !== 'unreported'
         ? counts.unreported + ' ' + agentStatusLabels.unreported
         : '',
@@ -413,19 +414,26 @@ export const SubagentPanel = memo(function SubagentPanel({
   let rightHeader = '';
   let rightNodes: React.ReactNode[] = [];
 
+  const agentTitle =
+    (activePhase?.title ?? tr('子代理', 'Agents')) +
+    ' · ' +
+    tr(
+      visibleAgents.length + ' 个子代理',
+      visibleAgents.length + (visibleAgents.length === 1 ? ' agent' : ' agents'),
+    );
   if (multiPhase) {
     if (!twoCol && column === 'right') {
-      leftHeader = `← ${activePhase?.title ?? 'Agents'} · ${visibleAgents.length} agent${visibleAgents.length === 1 ? '' : 's'}`;
+      leftHeader = '← ' + agentTitle;
       const agentWin = visibleWindow(visibleAgents, safeAgentIdx, listCapacity);
       leftNodes = agentWin.slice.map((agent, idx) =>
         renderAgentRow(agent, agentWin.start + idx, leftWidth, focused),
       );
     } else {
-      leftHeader = twoCol ? 'Phases' : 'Phases  (→ agents)';
+      leftHeader = twoCol ? tr('阶段', 'Phases') : tr('阶段  (→ 子代理)', 'Phases  (→ agents)');
       const phaseWin = visibleWindow(run.phases, safePhaseIdx, listCapacity);
       leftNodes = phaseWin.slice.map((phase, idx) => renderPhaseRow(phase, phaseWin.start + idx, leftWidth));
       if (twoCol) {
-        rightHeader = `${activePhase?.title ?? 'Agents'} · ${visibleAgents.length} agent${visibleAgents.length === 1 ? '' : 's'}`;
+        rightHeader = agentTitle;
         const agentWin = visibleWindow(visibleAgents, safeAgentIdx, listCapacity);
         rightNodes = agentWin.slice.map((agent, idx) =>
           renderAgentRow(agent, agentWin.start + idx, rightWidth, focused && column === 'right'),
@@ -434,7 +442,7 @@ export const SubagentPanel = memo(function SubagentPanel({
     }
   } else {
     leftHeader = counts.total
-      ? `Agents · ${finished}/${counts.total}`
+      ? `${tr('子代理', 'Agents')} · ${finished}/${counts.total}`
       : tr('暂无子代理报告', 'No worker reports');
     const agentWin = visibleWindow(visibleAgents, safeAgentIdx, listCapacity);
     leftNodes = agentWin.slice.map((agent, idx) =>
@@ -475,23 +483,22 @@ export const SubagentPanel = memo(function SubagentPanel({
   }
 
   // Footer hints bar (Grok-style)
+  const navigation = multiPhase
+    ? column === 'left'
+      ? tr('↑↓ 阶段 · → 子代理', '↑↓ phase · → agents')
+      : tr('↑↓ 子代理 · ← 阶段', '↑↓ agent · ← phases')
+    : tr('↑↓ 子代理', '↑↓ agent');
   const hint = focused
-    ? multiPhase
-      ? twoCol
-        ? busy
-          ? '↑↓ phase · ←→ col · Enter detail · s steer · c copy  │  x stop  │  Esc close'
-          : '↑↓ phase · ←→ col · Enter detail · s steer · c copy  │  Esc close'
-        : column === 'right'
-          ? busy
-            ? '↑↓ agent · ← phases · Enter · s steer · c copy  │  x stop  │  Esc close'
-            : '↑↓ agent · ← phases · Enter · s steer · c copy  │  Esc close'
-          : busy
-            ? '↑↓ phase · → agents  │  x stop  │  Esc close'
-            : '↑↓ phase · → agents  │  Esc close'
-      : busy
-        ? '↑↓ agent · Enter full · s steer · c copy · o open  │  x stop  │  Esc hide'
-        : '↑↓ agent · Enter full · s steer · c copy · o open  │  Esc close'
-    : 'Click or Ctrl+A inspect  │  s steer · c copy  │  [×] hide';
+    ? [
+        navigation,
+        tr('Enter 详情 · s 引导 · c 复制', 'Enter detail · s steer · c copy'),
+        !multiPhase && tr('o 打开', 'o open'),
+        busy && tr('x 停止', 'x stop'),
+        tr('Esc 收起', busy && !multiPhase ? 'Esc hide' : 'Esc close'),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : tr('点击或 Tab 聚焦 · [×] 收起', 'Click or Tab to focus · [×] hide');
 
   return (
     <Box width={width} flexDirection="column" flexShrink={0}>
@@ -638,7 +645,7 @@ export const SubagentPanel = memo(function SubagentPanel({
                 right={
                   currentAgent && !multiPhase ? (
                     <Action
-                      label="[view]"
+                      label={tr('[查看]', '[view]')}
                       padding={0}
                       tone={color.secondary}
                       onPress={() => {

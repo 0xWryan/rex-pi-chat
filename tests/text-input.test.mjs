@@ -20,6 +20,15 @@ import {
 import {MAX_OSC52_BYTES, osc52Sequence, TerminalInput} from '../dist/terminal.js';
 import * as textMod from '../dist/text.js';
 
+test('scrolling draft lines preserves the insertion point and maps clicks to visible rows', () => {
+  const value = draft('aa\nbb\ncc\ndd\nee\nff');
+  const view = editorView(value, 20, 3, undefined, 1);
+  assert.deepEqual(view.rows, ['bb', 'cc', 'dd']);
+  assert.equal(view.clicked(0, 1).cursor, 6);
+  assert.equal(value.cursor, value.text.length);
+  assert.equal(editorView(value, 20, 3).top, 3);
+});
+
 test('numeric prefixes do not expose a keyword or type suffix to highlighting', () => {
   const code = 'const x = 123return + 123Foo + 0XFF;';
   const styled = highlightCodeLine(code, 'ts');

@@ -329,15 +329,21 @@ export function useWorkbenchMenus(context: ActionContext, options: WorkbenchOpti
               }),
             ) ?? [])
         : menu?.kind === 'tasks'
-          ? jobs.list.map(
-              (j): Choice => ({
+          ? jobs.list.map((j): Choice => {
+              const lines = j.log.trimEnd().split('\n');
+              const truncated = j.truncated || lines.length > 16;
+              return {
                 label: '#' + j.id + ' ' + oneLine(j.command),
                 detail: j.status + ' · ' + Math.floor(((j.end ?? Date.now()) - j.start) / 1000) + 's',
-                preview: [j.truncated ? '…' : j.status, ...j.log.trimEnd().split('\n').slice(-16)],
+                preview: [
+                  j.status,
+                  ...(truncated ? [tr('… 仅显示末尾日志', '… Log tail only')] : []),
+                  ...lines.slice(-16),
+                ],
                 search: j.log,
                 action: () => jobActions(j),
-              }),
-            )
+              };
+            })
           : (liveRows ?? menu?.options);
   function openKeys() {
     const keys = [

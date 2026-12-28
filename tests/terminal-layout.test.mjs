@@ -594,6 +594,76 @@ test('footer presets persist and progressively drop details on narrow panes', as
   assert.equal(footerMetrics(32, gauge, 'detailed', undefined, 0.42, '+23 -4').extra, '');
 });
 
+test('composer points toward the off-screen insertion line', () => {
+  const layout = layoutFor(80, 30, 10);
+  for (const [activeLine, top, expected] of [
+    [0, 4, '1/10 ↑'],
+    [9, 0, '10/10 ↓'],
+    [5, 3, '6/10 '],
+  ]) {
+    const view = {rows: Array(5).fill('row'), lineCount: 10, activeLine, top};
+    const line = screen(
+      Composer,
+      {layout, view, value: 'row', ready: true, model: 'Example', thinking: 'High', onStash: () => {}},
+      80,
+    ).split('\n')[0];
+    assert.ok(line.includes(expected), line);
+    assert.equal(widthOf(line.trimEnd()), layout.lane);
+  }
+});
+
+test('composer keeps multiline position alongside the stash button', () => {
+  for (const width of [32, 80]) {
+    const layout = layoutFor(width, 30, 4);
+    const row = screen(
+      Composer,
+      {
+        layout,
+        value: 'a\nb\nc\nd',
+        view: {rows: ['a', 'b', 'c', 'd'], activeLine: 1, lineCount: 4},
+        ready: true,
+        model: 'Example',
+        thinking: 'High',
+        onStash: () => {},
+      },
+      width,
+    ).split('\n')[0];
+    assert.match(row, /^╭─ 2\/4 .*暂存草稿 · Ctrl\+S ─╮/);
+    assert.equal(widthOf(row.trimEnd()), layout.lane);
+  }
+});
+
+test('search navigation requires multiple matches and close stays clickable', () => {
+  for (const matchCount of [0, 1, 2]) {
+    const hits = [];
+    const props = {
+      width: 80,
+      theme: color,
+      find: true,
+      findRow: 'word',
+      matchIndex: 0,
+      matchCount,
+      onStepFind: (delta) => hits.push(delta),
+      onCloseFind: () => hits.push('close'),
+    };
+    const line = screen(StatusBar, props, props.width);
+    const pointer = new Pointer();
+    const stdout = new PassThrough();
+    stdout.columns = props.width;
+    const view = render(
+      createElement(PointerContext.Provider, {value: pointer}, createElement(StatusBar, props)),
+      {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
+    );
+    try {
+      for (const label of ['‹', '›', '×']) pointer.press({x: widthOf(line.split(label)[0]), y: 0}, 'main');
+      assert.deepEqual(hits, matchCount > 1 ? [-1, 1, 'close'] : ['close']);
+    } finally {
+      view.unmount();
+      view.cleanup();
+    }
+  }
+});
+
 test('session details shares one idle row with agent and queue actions and yields to activity', () => {
   const hits = [];
   const props = {

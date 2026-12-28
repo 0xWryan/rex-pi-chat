@@ -147,14 +147,7 @@ export function useSubagentPanel(
       : activeSubagentRun.agents;
     const safeAgent = clamp(subagentAgentIdx, 0, Math.max(0, phaseAgents.length - 1));
     if (key.upArrow || key.downArrow) {
-      const delta = key.upArrow ? -1 : 1;
-      if (multiPhase && subagentCol === 'left') {
-        const nextPhase = clamp(safePhase + delta, 0, Math.max(0, activeSubagentRun.phases.length - 1));
-        setSubagentPhaseIdx(nextPhase);
-        setSubagentAgentIdx(0);
-      } else {
-        setSubagentAgentIdx(clamp(safeAgent + delta, 0, Math.max(0, phaseAgents.length - 1)));
-      }
+      scrollColumn(subagentCol, key.upArrow ? -1 : 1);
     } else if (multiPhase && key.rightArrow) {
       setSubagentCol('right');
     } else if (multiPhase && key.leftArrow) {
@@ -210,6 +203,23 @@ export function useSubagentPanel(
     }
   }
 
+  function scrollColumn(column: SubagentPanelColumn, delta: number) {
+    if (!activeSubagentRun) return;
+    const {phases, agents} = activeSubagentRun;
+    if (phases.length > 1) {
+      setSubagentCol(column);
+      if (column === 'left') {
+        const next = clamp(subagentPhaseIdx + delta, 0, phases.length - 1);
+        if (next !== subagentPhaseIdx) {
+          setSubagentPhaseIdx(next);
+          setSubagentAgentIdx(0);
+        }
+        return;
+      }
+    }
+    const count = phases.length > 1 ? (phases[subagentPhaseIdx]?.agents.length ?? 0) : agents.length;
+    setSubagentAgentIdx((index) => clamp(index + delta, 0, Math.max(0, count - 1)));
+  }
   const selection = {
     onSelectSubagentPhase: (index: number) => {
       setSubagentCol('left');
@@ -225,6 +235,7 @@ export function useSubagentPanel(
   };
   return {
     selection,
+    scrollColumn,
     handleKey,
     reset,
     closeFinished,

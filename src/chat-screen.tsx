@@ -40,6 +40,7 @@ type ScreenActions = {
   onJumpRow: (rowIndex: number) => void;
   insertQuote: (text: string) => void;
   onEdit: (pt: Point) => void;
+  onStash: () => void;
   onBranch: () => void;
   onModel: () => void;
   onThinking: () => void;
@@ -57,6 +58,7 @@ type ScreenActions = {
   onNextSubagentRun: () => void;
   onToggleTodos: () => void;
   onCloseFind: () => void;
+  onStepFind: (delta: number) => void;
   onQueue: () => void;
   onLatest: () => void;
   onInspect: () => void;
@@ -198,6 +200,7 @@ export function ChatScreen(props: ScreenProps) {
       onJumpRow: (rowIndex: number) => callbacksRef.current.onJumpRow(rowIndex),
       insertQuote: (text: string) => callbacksRef.current.insertQuote(text),
       onEdit: (pt: Point) => callbacksRef.current.onEdit(pt),
+      onStash: () => callbacksRef.current.onStash(),
       onBranch: () => callbacksRef.current.onBranch(),
       onModel: () => callbacksRef.current.onModel(),
       onThinking: () => callbacksRef.current.onThinking(),
@@ -214,6 +217,7 @@ export function ChatScreen(props: ScreenProps) {
       onPrevSubagentRun: () => callbacksRef.current.onPrevSubagentRun(),
       onNextSubagentRun: () => callbacksRef.current.onNextSubagentRun(),
       onToggleTodos: () => callbacksRef.current.onToggleTodos(),
+      onStepFind: (delta: number) => callbacksRef.current.onStepFind(delta),
       onCloseFind: () => callbacksRef.current.onCloseFind(),
       onQueue: () => callbacksRef.current.onQueue(),
       onLatest: () => callbacksRef.current.onLatest(),
@@ -333,7 +337,7 @@ export function ChatScreen(props: ScreenProps) {
     !switching;
   const scrollPercent = showLatest && bottom > 0 ? Math.round((top / bottom) * 100) : undefined;
   const bottomPad = height - 1 - layout.footerY;
-  const selectionSpan = highlight ?? currentMatch;
+
   const focusedTool = focus === 'tools' ? toolFocus : undefined;
 
   return (
@@ -352,7 +356,9 @@ export function ChatScreen(props: ScreenProps) {
               items={items}
               check={check}
               expandedReply={expandedReply}
-              selectionSpan={selectionSpan}
+              selectionSpan={highlight}
+              matches={matches.length ? matches : undefined}
+              currentMatch={currentMatch}
               focusedTool={focusedTool}
               ready={ready}
               theme={palette}
@@ -439,6 +445,7 @@ export function ChatScreen(props: ScreenProps) {
               showStop={showStop}
               theme={palette}
               onCloseFind={ui.onCloseFind}
+              onStepFind={ui.onStepFind}
               onInsertQuote={ui.insertQuote}
               onSubagents={ui.onSubagents}
               onQueue={ui.onQueue}
@@ -464,6 +471,7 @@ export function ChatScreen(props: ScreenProps) {
                 planMode={planMode}
                 theme={palette}
                 onEdit={ui.onEdit}
+                onStash={sessionEditor.hasStash ? ui.onStash : undefined}
                 onModel={ui.onModel}
                 onThinking={ui.onThinking}
                 filenames={filenames}

@@ -105,6 +105,10 @@ export function toolRows(items: Item[], tab: number, now = Date.now()): Choice[]
       t.duration ?? (active && t.startedAt ? Math.max(0, now - t.startedAt) : undefined),
     );
     const title = oneLine(t.name) + (summary ? '  ' + summary : '');
+    const output = redactError(cleanText(t.output.slice(0, 1600)))
+      .trimEnd()
+      .split('\n');
+    const truncated = t.output.length > 1600 || output.length > 16;
     rows.push({
       label: title,
       detail: statusLabels[t.status] + timing,
@@ -114,9 +118,10 @@ export function toolRows(items: Item[], tab: number, now = Date.now()): Choice[]
         statusLabels[t.status] + timing,
         title,
         '',
-        ...redactError(cleanText(t.output.slice(0, 1600)))
-          .split('\n')
-          .slice(0, 16),
+        ...output.slice(0, 16),
+        ...(truncated
+          ? [tr('… 预览已截断 · Enter 查看详情', '… Preview truncated · Enter for details')]
+          : []),
       ],
       toolItem: t,
     });
@@ -186,6 +191,7 @@ export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
     }
     label = clip(label, 100);
     const progress = progressLabel(run);
+    const summary = workflowPreview(run);
     const row: Choice = {
       collabRunId: run.id,
       collabRunAliases: run.aliases,
@@ -202,7 +208,7 @@ export function collaborationRows(runs: readonly SubagentRun[]): Choice[] {
       preview: [
         label,
         '',
-        ...(run.output ? [workflowPreview(run).slice(0, 600), ''] : []),
+        ...(run.output ? [summary.slice(0, 600) + (summary.length > 600 ? '…' : ''), ''] : []),
         ...run.agents.flatMap((a) => [a.name + ' · ' + statusLabels[a.status], latestActivity(a), '']),
       ],
     };
@@ -221,7 +227,8 @@ export function agentRows(run: SubagentRun): Choice[] {
   return rows.map((agent: SubagentAgent) => {
     const state = statusLabels[agent.status] + elapsed(agent.durationMs);
     const task = redactError(oneLine(agent.task));
-    const output = redactError(oneLine(agent.error || agent.output)).slice(-600);
+    const full = redactError(oneLine(agent.error || agent.output));
+    const output = (full.length > 600 ? '… ' : '') + full.slice(-600);
     return {
       collabAgent: agent,
       label: agent.name + (task ? ' · ' + task : ''),
@@ -243,7 +250,9 @@ export function promptRows(history: readonly string[], insert: (text: string) =>
     .filter(Boolean)
     .map((text) => ({
       label: oneLine(text),
-      preview: text.split('\n').slice(0, 24),
+      preview: text
+        .split('\n', 25)
+        .map((line, i) => (i === 24 ? tr('… 预览已截断', '… Preview truncated') : line)),
       action: () => insert(text),
     }));
 }
