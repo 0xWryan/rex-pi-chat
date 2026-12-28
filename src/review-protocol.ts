@@ -31,6 +31,39 @@ export function reviewPrompt(files: ReviewFile[]) {
     JSON.stringify(files.map(({path, patch}) => ({path, patch})))
   );
 }
+type IndexedPatch = {lines: string[]; old: Map<number, number>; new: Map<number, number>};
+const previews = new WeakMap<ReviewFile, IndexedPatch>();
+export function patchPreview(file: ReviewFile, finding?: Finding) {
+  let patch = previews.get(file);
+  if (!patch) {
+    const lines = cleanText(file.patch).split('\n');
+    patch = {lines, old: new Map(), new: new Map()};
+    let before = 0,
+      after = 0,
+      inside = false;
+    for (const [index, row] of lines.entries()) {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
+      if (hunk) {
+        before = Number(hunk[1]);
+        after = Number(hunk[2]);
+        inside = true;
+      } else if (inside) {
+        if (row.startsWith('-') || row.startsWith(' ')) patch.old.set(before++, index);
+        if (row.startsWith('+') || row.startsWith(' ')) patch.new.set(after++, index);
+      }
+    }
+    previews.set(file, patch);
+  }
+  if (!finding) return patch.lines;
+  const pos = finding.verified ? patch[finding.side].get(finding.line) : undefined;
+  const start = Math.max(0, (pos ?? 0) - 10);
+  const end = pos === undefined ? 21 : pos + 11;
+  return [
+    ...(start ? ['…'] : []),
+    ...patch.lines.slice(start, end),
+    ...(end < patch.lines.length ? ['…'] : []),
+  ];
+}
 function inPatch(patch: string, line: number, side: string) {
   for (const m of patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
     const i = side === 'old' ? 1 : 3;

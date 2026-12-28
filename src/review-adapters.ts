@@ -3,8 +3,12 @@ import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {agentDir} from './agent-dir.js';
+import {createHash} from 'node:crypto';
+import {tr} from './locale.js';
 
-export type ReviewModel = {provider: string; id: string};
+// Symbols stay out of saved reports and IPC JSON.
+export const route = Symbol('review route');
+export type ReviewModel = {provider: string; id: string; [route]?: {digest: string; origin?: string}};
 export type Reviewer = (model: ReviewModel, prompt: string, signal: AbortSignal) => Promise<string>;
 
 async function config(file: string) {
@@ -16,6 +20,26 @@ async function config(file: string) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw Error('Cannot read Pi configuration');
   }
+}
+
+function routeDigest(provider: string, id: string, settings: unknown, auth: Record<string, unknown>) {
+  // Pi can derive an endpoint override from provider credentials.
+  const credential = Object.hasOwn(auth, provider) ? [auth[provider]] : [];
+  return createHash('sha256')
+    .update(JSON.stringify([provider, id, settings, credential]))
+    .digest('hex');
+}
+export async function bindRoutes(models: ReviewModel[]) {
+  const providers = (await config('models.json')).providers ?? {};
+  const auth = await config('auth.json');
+  return models.map((model): ReviewModel => {
+    if (model[route]) return model;
+    const {provider, id} = model;
+    const settings = Object.hasOwn(providers, provider) ? providers[provider] : undefined;
+    const url = settings?.modelOverrides?.[id]?.baseUrl ?? settings?.baseUrl;
+    const origin = typeof url === 'string' && URL.canParse(url) ? new URL(url).origin : undefined;
+    return {provider, id, [route]: {digest: routeDigest(provider, id, settings, auth), origin}};
+  });
 }
 
 const providerKeys = new Map<string, string[]>([
@@ -64,6 +88,13 @@ export const reviewPi: Reviewer = async (model, prompt, signal) => {
     const models = (await config('models.json')).providers ?? {};
     const auth = await config('auth.json');
     const selected = Object.hasOwn(models, provider) ? models[provider] : undefined;
+    if (model[route]?.digest !== routeDigest(provider, model.id, selected, auth))
+      throw Error(
+        tr(
+          '模型配置已变化，请重新发起审查并确认接收方',
+          'Model configuration changed. Start a new review and confirm recipients.',
+        ),
+      );
     if (selected) {
       if (typeof selected.apiKey === 'string')
         selected.apiKey = forwardKey(selected.apiKey, env, 'PI_REVIEW_MODEL_KEY');

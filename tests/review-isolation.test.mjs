@@ -4,7 +4,8 @@ import {createServer} from 'node:http';
 import {mkdtemp, writeFile, rm, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {reviewPi, reviewEnvironment} from '../dist/review-adapters.js';
+import {bindRoutes, reviewPi, reviewEnvironment} from '../dist/review-adapters.js';
+import {uniqueModels} from '../dist/review-sources.js';
 
 test('review environment forwards network settings and only selected provider keys', () => {
   const source = {
@@ -88,13 +89,20 @@ test('Pi review sends only the packet to a local model, without tools, ambient i
       },
     }),
   );
-  const model = {provider: 'local', id: 'fixture'};
+  const target = {provider: 'local', id: 'fixture'};
   await writeFile(join(d, 'auth.json'), JSON.stringify({local: null}));
-  await assert.rejects(reviewPi(model, 'test', AbortSignal.timeout(5000)), /Invalid Pi credential/);
+  const [invalid] = await bindRoutes([target]);
+  await assert.rejects(reviewPi(invalid, 'test', AbortSignal.timeout(5000)), /Invalid Pi credential/);
   await writeFile(
     join(d, 'auth.json'),
     JSON.stringify({local: {type: 'api_key', key: '$REVIEW_FIXTURE_CUSTOM'}}),
   );
+  await assert.rejects(
+    reviewPi(invalid, 'test', AbortSignal.timeout(5000)),
+    /配置已变化|configuration changed/,
+  );
+  const [model] = uniqueModels(await bindRoutes([target]));
+  assert.deepEqual(JSON.parse(JSON.stringify(model)), target);
   assert.equal(
     await reviewPi(
       model,
@@ -110,4 +118,14 @@ test('Pi review sends only the packet to a local model, without tools, ambient i
   assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_MARKER/);
   assert.deepEqual((await readdir(d)).sort(), ['AGENTS.md', 'auth.json', 'models.json']);
   await assert.rejects(reviewPi(model, 'STALL', AbortSignal.timeout(1000)), {name: 'TimeoutError'});
+  const count = requests.length;
+  await writeFile(
+    join(d, 'models.json'),
+    JSON.stringify({providers: {local: {baseUrl: 'http://127.0.0.1:' + server.address().port + '/changed'}}}),
+  );
+  await assert.rejects(
+    reviewPi(model, 'sample diff', AbortSignal.timeout(5000)),
+    /配置已变化|configuration changed/,
+  );
+  assert.equal(requests.length, count);
 });

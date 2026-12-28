@@ -5,9 +5,11 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtemp, writeFile, symlink, rm, mkdir, readdir} from 'node:fs/promises';
 import {capture, verifyWorkingCopy, hash} from '../dist/review-snapshot.js';
-import {report, fixDraft, reviewPrompt, sanitized} from '../dist/review-protocol.js';
+import {report, fixDraft, reviewPrompt, sanitized, patchPreview} from '../dist/review-protocol.js';
 import {recent, saveRun} from '../dist/review-store.js';
 import {ReviewManager, verify} from '../dist/review-manager.js';
+import {aggregate} from '../dist/review-sources.js';
+import {bindRoutes, reviewPi} from '../dist/review-adapters.js';
 import {slashItems} from '../dist/command-palette.js';
 
 async function repo(t) {
@@ -303,6 +305,135 @@ test('review cancellation ignores late results, skips queued work and leaves the
     ['cancelled', 'complete', 'cancelled'],
   );
   assert.equal(m.run.attempts[0].raw, undefined);
+});
+
+test('retry cannot silently extend accepted groups or overwrite separate unverified decisions', () => {
+  const issue = {
+    severity: 'P2',
+    path: 'a.txt',
+    line: 1,
+    side: 'new',
+    title: 'issue',
+    description: 'bug',
+    evidence: 'old',
+    verified: true,
+  };
+  const unknown = {...issue, line: 100, verified: false};
+  const source = (id, findings) => ({id, model: {provider: 'mock', id}, status: 'complete', findings});
+  const first = [source('a', [issue, unknown]), source('b', [unknown])];
+  const previous = aggregate(first);
+  previous[0].decision = 'accepted';
+  previous[1].decision = 'ignored';
+  const next = aggregate([...first, source('c', [{...issue, severity: 'P0'}])], previous);
+  assert.equal(next[0].severity, 'P0');
+  assert.equal(next[0].reconsider, true);
+  assert.deepEqual(
+    next.map((f) => f.decision),
+    ['pending', 'ignored', 'pending'],
+  );
+  assert.throws(() => fixDraft('id', next));
+  assert.equal(aggregate([...first, source('c', [issue])], previous)[0].decision, 'pending');
+});
+
+test('review previews index once per snapshot file and focus on the correct diff side', () => {
+  let reads = 0;
+  const file = {
+    get patch() {
+      reads++;
+      return (
+        '@@ -50,40 +90,40 @@\n' +
+        Array.from({length: 40}, (_, i) => '-old' + i + '\n').join('') +
+        Array.from({length: 40}, (_, i) => '+new' + i + '\n').join('')
+      );
+    },
+  };
+  for (let i = 0; i < 400; i++) {
+    const side = i % 2 ? 'old' : 'new';
+    const lines = patchPreview(file, {verified: true, side, line: side === 'old' ? 70 : 110});
+    assert.equal(lines[11], side === 'old' ? '-old20' : '+new20');
+    assert.equal(lines.length, 23);
+  }
+  assert.equal(patchPreview(file).length, 82);
+  assert.equal(reads, 1);
+});
+
+test('closing during shared verification aborts capture and never starts a reviewer', async (t) => {
+  const {dir} = await repo(t);
+  const snapshot = await capture(dir, 'worktree');
+  const controller = new AbortController();
+  const pending = capture(dir, 'worktree', 10, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, {name: 'AbortError'});
+  let calls = 0;
+  const manager = new ReviewManager(
+    () => {},
+    async () => {
+      calls++;
+    },
+  );
+  manager.start(
+    'a',
+    ['a', 'b'].map((id) => ({provider: 'mock', id})),
+    snapshot,
+    ['a.txt'],
+  );
+  const signal = manager.verification.signal;
+  manager.cancel(manager.run.attempts[0].id);
+  assert.equal(signal.aborted, false);
+  await manager.close();
+  assert.equal(signal.aborted, true);
+  assert.equal(manager.run.status, 'cancelled');
+  assert.equal(calls, 0);
+});
+
+test('queued and retried reviewers keep their original route even after the provider changes', async (t) => {
+  const {dir} = await repo(t);
+  const old = process.env.PI_CODING_AGENT_DIR;
+  const config = await mkdtemp(join(tmpdir(), 'review-config-'));
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(config, {recursive: true, force: true});
+  });
+  process.env.PI_CODING_AGENT_DIR = config;
+  const setRoute = (path) =>
+    writeFile(
+      join(config, 'models.json'),
+      JSON.stringify({providers: {third: {baseUrl: 'http://127.0.0.1:1/' + path}}}),
+    );
+  await setRoute('A');
+  const sources = await bindRoutes(
+    ['first', 'second', 'third'].map((provider) => ({provider, id: 'fixture'})),
+  );
+  const snap = await capture(dir, 'worktree');
+  let finish;
+  const wait = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  let changed;
+  const manager = new ReviewManager(
+    () => {
+      if (manager.run.status !== 'running') finish();
+    },
+    async (model, packet, signal) => {
+      if (model.provider === 'third') return reviewPi(model, packet, signal);
+      changed ??= setRoute('B');
+      await changed;
+      return '{"schemaVersion":1,"summary":"ok","findings":[]}';
+    },
+  );
+  let done = wait();
+  manager.start('a', sources, snap, ['a.txt']);
+  await done;
+  const run = manager.run;
+  assert.equal(run.status, 'partial');
+  assert.match(run.attempts[2].summary, /配置已变化|configuration changed/);
+  done = wait();
+  manager.retry(run, run.attempts[2].id);
+  await done;
+  assert.match(run.attempts[3].summary, /配置已变化|configuration changed/);
+  assert.equal(run.status, 'partial');
 });
 
 test('review probe is explicit and does not send a snapshot', async () => {

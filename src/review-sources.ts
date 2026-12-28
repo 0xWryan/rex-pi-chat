@@ -1,7 +1,7 @@
 import {access, stat} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {delimiter, isAbsolute, join} from 'node:path';
-import {type ReviewModel} from './review-adapters.js';
+import {route, type ReviewModel} from './review-adapters.js';
 import {type Finding} from './review-protocol.js';
 
 export const modelKey = ({provider, id}: ReviewModel) => JSON.stringify([provider, id]);
@@ -9,7 +9,8 @@ export const modelLabel = ({provider, id}: ReviewModel) => provider + '/' + id;
 
 export function uniqueModels(models: ReviewModel[]) {
   const unique = new Map<string, ReviewModel>();
-  for (const {provider, id} of models) {
+  for (const model of models) {
+    const {provider, id} = model;
     if (
       typeof provider !== 'string' ||
       typeof id !== 'string' ||
@@ -18,7 +19,9 @@ export function uniqueModels(models: ReviewModel[]) {
       /[\x00-\x1f\x7f-\x9f]/.test(provider + id)
     )
       continue;
-    unique.set(modelKey({provider, id}), {provider, id});
+    const key = modelKey(model);
+    if (!unique.has(key))
+      unique.set(key, model[route] ? {provider, id, [route]: model[route]} : {provider, id});
   }
   return [...unique.values()];
 }
@@ -58,7 +61,8 @@ export function currentAttempts(attempts: Attempt[]) {
 }
 
 export type Group = Finding & {
-  sources: {model: ReviewModel; finding: Finding}[];
+  sources: {id: string; model: ReviewModel; finding: Finding}[];
+  reconsider?: boolean;
   possibleDuplicate?: boolean;
 };
 const normalize = (s: string) => s.trim().replace(/\s+/gu, ' ');
@@ -73,24 +77,26 @@ function identity(f: Finding) {
   ]);
 }
 export function aggregate(attempts: Attempt[], previous: Group[] = []) {
-  const decisions = new Map(previous.map((group) => [identity(group), group.decision]));
+  const prior = new Map<string, Group>();
+  for (const group of previous) for (const source of group.sources) prior.set(source.id, group);
   const groups: Group[] = [];
   const seen = new Map<string, Group>();
   for (const attempt of currentAttempts(attempts)) {
     if (attempt.status !== 'complete') continue;
-    for (const f of attempt.findings) {
+    for (const [index, f] of attempt.findings.entries()) {
+      const source = {id: attempt.id + ':' + index, model: attempt.model, finding: f};
       const key = identity(f);
       const existing = f.verified ? seen.get(key) : undefined;
       if (existing) {
         if (!existing.sources.some((s) => modelKey(s.model) === modelKey(attempt.model)))
-          existing.sources.push({model: attempt.model, finding: f});
+          existing.sources.push(source);
         if (f.severity < existing.severity) existing.severity = f.severity;
         continue;
       }
       const group: Group = {
         ...f,
-        decision: decisions.get(key) ?? 'pending',
-        sources: [{model: attempt.model, finding: f}],
+        decision: 'pending',
+        sources: [source],
       };
       if (f.verified) {
         for (const other of groups) {
@@ -108,6 +114,18 @@ export function aggregate(attempts: Attempt[], previous: Group[] = []) {
       }
       groups.push(group);
     }
+  }
+  for (const group of groups) {
+    const before = group.sources.map((s) => prior.get(s.id)).find(Boolean);
+    if (!before) continue;
+    if (
+      before.severity === group.severity &&
+      before.sources.length === group.sources.length &&
+      group.sources.every((s) => prior.get(s.id) === before)
+    ) {
+      group.decision = before.decision;
+      group.reconsider = before.reconsider;
+    } else if (before.decision !== 'pending' || before.reconsider) group.reconsider = true;
   }
   return groups.sort(
     (a, b) => a.severity.localeCompare(b.severity) || a.path.localeCompare(b.path) || a.line - b.line,

@@ -20,14 +20,15 @@ export type Run = {
   attempts: Attempt[];
   raw?: string;
 };
-export async function verify(run: Run) {
-  const latest = await capture(run.snapshot.root, run.snapshot.scope, run.snapshot.context);
+export async function verify(run: Run, signal?: AbortSignal) {
+  const latest = await capture(run.snapshot.root, run.snapshot.scope, run.snapshot.context, signal);
   if (latest.id !== run.snapshot.id)
     throw Error(tr('代码已变化，请重新审查', 'Changes detected. Start a new review.'));
 }
 export class ReviewManager {
   run?: Run;
   private controllers = new Map<string, AbortController>();
+  private verification?: AbortController;
   private testing?: AbortController;
   private probeTask?: Promise<string>;
   private active?: Promise<void>;
@@ -94,6 +95,8 @@ export class ReviewManager {
     this.schedule(run, prompt, [source.model]);
   }
   private schedule(run: Run, prompt: string, models: ReviewModel[]) {
+    const verification = new AbortController();
+    this.verification = verification;
     run.status = 'running';
     const queue = models.map((model): Attempt => {
       const id = randomUUID();
@@ -118,7 +121,7 @@ export class ReviewManager {
     };
     this.active = (async () => {
       try {
-        await verify(run);
+        await verify(run, verification.signal);
         await Promise.all([drain(), drain()]);
       } catch (error) {
         for (const attempt of queue) {
@@ -128,6 +131,7 @@ export class ReviewManager {
           attempt.summary = sanitized(error instanceof Error ? error.message : 'Error').slice(0, 300);
         }
       } finally {
+        this.verification = undefined;
         this.controllers.clear();
         const all = currentAttempts(run.attempts);
         const ok = all.filter((a) => a.status === 'complete');
@@ -187,6 +191,7 @@ export class ReviewManager {
   cancel(id: string) {
     const attempt = this.run?.attempts.find((a) => a.id === id);
     this.controllers.get(id)?.abort();
+    if ([...this.controllers.values()].every((c) => c.signal.aborted)) this.verification?.abort();
     if (attempt?.status === 'queued') {
       attempt.status = 'cancelled';
       attempt.ended = Date.now();
@@ -201,7 +206,7 @@ export class ReviewManager {
       .then((text) => {
         signal.throwIfAborted();
         if (!text.trim()) throw Error('Empty response');
-        return tr('连接成功', 'Connected');
+        return tr('上次测试成功', 'Last test succeeded');
       })
       .finally(() => {
         this.testing = undefined;

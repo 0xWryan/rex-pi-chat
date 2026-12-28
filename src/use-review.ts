@@ -7,7 +7,7 @@ import {tr} from './locale.js';
 import {oneLine, errorText, cleanText} from './text.js';
 import {capture, commits, verifyWorkingCopy, type Scope, type Snapshot} from './review-snapshot.js';
 import {ReviewManager, verify, type Run} from './review-manager.js';
-import {fixDraft, reviewPrompt} from './review-protocol.js';
+import {fixDraft, reviewPrompt, patchPreview} from './review-protocol.js';
 import {recent} from './review-store.js';
 import {openProjectFile} from './references.js';
 import {
@@ -19,7 +19,12 @@ import {
   type Attempt,
   type Group as Finding,
 } from './review-sources.js';
-import type {ReviewModel} from './review-adapters.js';
+import {bindRoutes, route, type ReviewModel} from './review-adapters.js';
+
+function recipient(m: ReviewModel) {
+  const origin = m[route]?.origin;
+  return modelLabel(m) + (origin ? ' · ' + origin : '');
+}
 
 export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
   const {serial, setSelection, setMenu, setQuery, setCodeOffset} = dialog;
@@ -167,13 +172,16 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         if (Buffer.byteLength(reviewPrompt(included)) <= 96 * 1024) break;
         snapshot = await capture(cwd, scope, context);
       }
-      return snapshot;
+      const active = chat.snapshot().state?.model;
+      return {snapshot, selection: await bindRoutes(active ? [active] : [])};
     }
-    void load(collect(), (snapshot) =>
+    void load(collect(), ({snapshot, selection}) =>
       confirm(
         snapshot,
         new Set(snapshot.files.filter((f) => !f.optional && !f.excluded).map((f) => f.path)),
         true,
+        0,
+        selection,
       ),
     );
   }
@@ -181,9 +189,11 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     const chosen = new Map(selected.map((m) => [modelKey(m), m]));
     const health = new Map<string, string>();
     void load(
-      Promise.all([chat.models(), externalSources()]),
-      ([models, external]) => {
-        const catalog = uniqueModels([...selected, ...models]);
+      Promise.all([
+        chat.models().then((models) => bindRoutes(uniqueModels([...selected, ...models]))),
+        externalSources(),
+      ]),
+      ([catalog, external]) => {
         let filter = draft(),
           editing = false;
         function draw(index = 0) {
@@ -193,7 +203,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           const rows: Choice[] = choices.map((model, i) => {
             const id = modelKey(model);
             return {
-              label: (chosen.has(id) ? '☑ ' : '□ ') + modelLabel(model),
+              label: (chosen.has(id) ? '☑ ' : '□ ') + recipient(model),
               detail: health.get(id) ?? tr('未测试', 'Untested'),
               action: () => {
                 if (chosen.has(id)) chosen.delete(id);
@@ -306,14 +316,13 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     snapshot: Snapshot,
     paths: Set<string>,
     persist: boolean,
-    index = 0,
-    selection?: ReviewModel[],
+    index: number,
+    sources: ReviewModel[],
   ) {
     const state = chat.snapshot().state;
     const active = state?.model;
     const session = state?.sessionId;
     const model = active && {id: active.id, provider: active.provider};
-    const sources = selection ?? (model ? [model] : []);
     const redraw = (i: number, save = persist) => confirm(snapshot, paths, save, i, sources);
     const files = snapshot.files.filter((f) => paths.has(f.path));
     const prompt = reviewPrompt(files);
@@ -348,7 +357,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           if (sources.length === 1 && modelKey(sources[0]!) === modelKey(model)) return start();
           page(
             [
-              ...sources.map((m) => ({label: modelLabel(m)})),
+              ...sources.map((m) => ({label: recipient(m)})),
               {
                 label: tr(
                   '确认发送给以上来源 · 可能分别计费',
@@ -373,7 +382,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       {
         label: tr('选择审查模型', 'Select reviewers') + ' · ' + sources.length,
         detail: sources.map((m) => m.id).join(', '),
-        preview: sources.map(modelLabel),
+        preview: sources.map(recipient),
         action: () =>
           chooseSources(
             sources,
@@ -384,7 +393,9 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       ...snapshot.files.map((file, i) => ({
         label: (file.excluded ? '× ' : paths.has(file.path) ? '☑ ' : '□ ') + oneLine(file.path),
         detail: file.excluded,
-        preview: cleanText(file.patch).split('\n'),
+        get preview() {
+          return patchPreview(file);
+        },
         action: file.excluded
           ? undefined
           : () => {
@@ -396,7 +407,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     ];
     page(
       rows,
-      (sources.map(modelLabel).join(', ') || '—') +
+      (sources.map(recipient).join(', ') || '—') +
         ' · ' +
         (snapshot.base.slice(0, 8) || '∅') +
         ' · ' +
@@ -495,6 +506,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     const valid = attempts.filter((a) => a.status === 'complete');
     const count = valid.reduce((n, a) => n + a.findings.length, 0);
     const multi = attempts.length > 1;
+    const byPath = new Map(run.snapshot.files.map((file) => [file.path, file]));
     let query = draft(),
       searching = false;
     const local = () => run.session === chat.snapshot().state?.sessionId;
@@ -523,7 +535,8 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         return () => draw(i, visible[i], offset);
       }
       const rows: Choice[] = visible.map((f, i) => {
-        const preview = [
+        const file = byPath.get(f.path);
+        const preview = (full = false) => [
           f.path + ':' + f.line + ' · ' + f.side,
           f.description,
           f.evidence,
@@ -531,7 +544,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           ...(f.possibleDuplicate
             ? [tr('可能重复，保留独立判断', 'Possible duplicate · kept separate')]
             : []),
-          ...cleanText(run.snapshot.files.find((x) => x.path === f.path)?.patch ?? '').split('\n'),
+          ...(file ? patchPreview(file, full ? undefined : f) : []),
         ];
         return {
           label:
@@ -539,18 +552,22 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
             f.severity +
             ' ' +
             (multi ? f.sources.length + '/' + valid.length + ' ' : '') +
+            (f.reconsider ? tr('需重新确认 · ', 'Reconfirm · ') : '') +
             (f.possibleDuplicate ? '≈ ' : '') +
             oneLine(f.title),
           detail: (f.verified ? '' : '? ') + f.path + ':' + f.line,
-          preview,
-          action: () => view(preview.join('\n'), returnToRow(i)),
+          get preview() {
+            return preview();
+          },
+          action: () => view(preview(true).join('\n'), returnToRow(i)),
         };
       });
       function decide(f: Finding, d: Finding['decision']) {
         if (!local()) return;
         f.decision = f.decision === d ? 'pending' : d;
+        f.reconsider = false;
         manager.save(run);
-        draw(visible.indexOf(f));
+        draw(visible.indexOf(f), f, latest.current.dialog.previewOffset);
       }
       function fix(back = returnToRow()) {
         try {
