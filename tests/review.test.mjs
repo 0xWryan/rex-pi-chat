@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtemp, writeFile, symlink, rm, mkdir} from 'node:fs/promises';
-import {capture, verifyWorkingCopy} from '../dist/review-snapshot.js';
-import {report, fixDraft, reviewPrompt} from '../dist/review-protocol.js';
+import {mkdtemp, writeFile, symlink, rm, mkdir, readdir} from 'node:fs/promises';
+import {capture, verifyWorkingCopy, hash} from '../dist/review-snapshot.js';
+import {report, fixDraft, reviewPrompt, sanitized} from '../dist/review-protocol.js';
+import {recent, saveRun} from '../dist/review-store.js';
 import {ReviewManager, verify} from '../dist/review-manager.js';
 import {slashItems} from '../dist/command-palette.js';
 
@@ -72,6 +73,11 @@ test('strict report validation, terminal sanitization, scoped decisions and stal
     evidence: 'old',
   };
   const envelope = (findings) => JSON.stringify({schemaVersion: 1, summary: 'ok', findings});
+  const body = envelope([{...f, evidence: 'const literal = "} {"'}]);
+  assert.equal(report('Summary\n```json\n' + body + '\n```\nDone', snapshot.files).findings.length, 1);
+  assert.equal(report('Result ' + body + ' done', snapshot.files).findings.length, 1);
+  for (const line of [0, -1]) assert.throws(() => report(envelope([{...f, line}]), snapshot.files));
+  assert.throws(() => report('Result ' + body + '\n```json\n' + body + '\n```', snapshot.files));
   const {findings} = report(envelope([f, {...f, line: 55}]), snapshot.files);
   assert.equal(findings[0].title, 'Issue');
   assert.equal(findings[1].verified, false);
@@ -82,6 +88,7 @@ test('strict report validation, terminal sanitization, scoped decisions and stal
   assert.throws(() => fixDraft('id', findings));
   findings[0].decision = 'accepted';
   assert.match(fixDraft('id', findings), /Issue/);
+  assert.doesNotMatch(fixDraft('id', findings), /"decision"|"verified"/);
   let done;
   const finished = new Promise((resolve) => {
     done = resolve;
@@ -132,4 +139,56 @@ test('review alias preserves a Pi command and waits for discovery', () => {
   assert.equal(items([], false).length, 0);
   assert.equal(items([], true).length, 1);
   assert.equal(items([{name: 'review', source: 'extension'}], true)[0].fromPi, true);
+});
+
+test('review preserves source references and small changes to large tracked files', async (t) => {
+  const {dir, git, write} = await repo(t);
+  const path = 'credential-helper.ts';
+  const many = '// padding\n'.repeat(55000);
+  await write(path, many + 'const x = 0;\n');
+  git('add', path);
+  git('commit', '-qm', 'large');
+  const code =
+    'const opts = {apiKey: foo.apiKey, password: bar(), authorization: headerValue, access_token: tokenData};';
+  assert.equal(sanitized(code), code);
+  await write(path, many + code + '\n');
+  await write('secret-scanner.ts', code);
+  await write('private.ts', 'const opts = {password: "example-value"};');
+  await write('credentials.json', '{}');
+  const snapshot = await capture(dir, 'worktree');
+  const file = snapshot.files.find((f) => f.path === path);
+  assert.ok(file.patch.includes(code) && file.current);
+  assert.ok(snapshot.files.find((f) => f.path === 'secret-scanner.ts').patch.includes(code));
+  for (const name of ['private.ts', 'credentials.json'])
+    assert.ok(snapshot.files.find((f) => f.path === name).excluded);
+  git('add', path);
+  await verifyWorkingCopy(await capture(dir, 'staged'), [path]);
+});
+test('review history skips corrupt records and cleans temp files after failed rename', async (t) => {
+  const {dir} = await repo(t);
+  const snapshot = await capture(dir, 'worktree');
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(dir, 'agent');
+  t.after(() => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+  });
+  const folder = join(process.env.PI_CODING_AGENT_DIR, 'pi-chat', 'reviews', hash(snapshot.root));
+  const run = {
+    snapshot,
+    model: {id: 'fixture'},
+    record: '1700000000000-aaa',
+    findings: [],
+    status: 'complete',
+    summary: 'intact',
+  };
+  await saveRun(run);
+  await writeFile(join(folder, '1700000000001-bbb.json'), '{');
+  await writeFile(join(folder, '1700000000002-ccc.json'), '{"model":null}');
+  await mkdir(join(folder, '1700000000003-ddd.json'));
+  await assert.rejects(saveRun({...run, record: '1700000000003-ddd'}));
+  assert.ok(!(await readdir(folder)).some((f) => f.endsWith('.tmp')));
+  const rows = await recent(dir);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].text, /intact/);
 });

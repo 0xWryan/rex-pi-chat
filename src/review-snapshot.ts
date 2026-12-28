@@ -25,17 +25,22 @@ export type Snapshot = {
 const exec = promisify(execFile);
 export const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 const sensitive =
-  /(^|\/)(\.env[^/]*|id_(rsa|ed25519).*|[^/]*(secret|credential)[^/]*|[^/]*\.(pem|key|p12|pfx)|\.npmrc|\.netrc|auth\.json)$/i;
+  /(^|\/)(\.env[^/]*|id_(rsa|ed25519).*|[^/]*(secret|credential)[^/]*\.(json|ya?ml|toml|ini|conf|xml|properties|env|txt)|\.?(secrets?|credentials?)|[^/]*\.(pem|key|p12|pfx)|\.npmrc|\.netrc|auth\.json)$/i;
 export const secret =
-  /-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[\w-]{12,}|(?:password|api[_-]?key|authorization|access_token)["']?\s*[:=]\s*["']?[^\s"']{8,}/i;
+  /-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[\w-]{12,}|\bBearer\s+[\w.~+/-]{8,}|\b(?:password|api[_-]?key|authorization|access_token|token)["']?[ \t]*[:=][ \t]*(?:"[^"\r\n]{8,}"|'[^'\r\n]{8,}'|\x60[^\x60\r\n]{8,}\x60|(?=[a-z0-9_+/-]*\d)[a-z0-9_+/-]{8,}[ \t]*$)/im;
 const limit = 512 * 1024;
 async function git(cwd: string, ...args: string[]) {
-  const {stdout} = await exec('git', ['--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args], {
-    cwd,
-    maxBuffer: 4 * 1024 * 1024,
-    timeout: 15000,
-    encoding: 'utf8',
-  });
+  const {stdout} = await exec(
+    'git',
+    ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args],
+    {
+      env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+      cwd,
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: 15000,
+      encoding: 'utf8',
+    },
+  );
   return stdout;
 }
 export async function commits(cwd: string) {
@@ -48,15 +53,35 @@ export async function commits(cwd: string) {
       return {commit: commit!, parents, title: title ?? ''};
     });
 }
-async function regular(root: string, path: string) {
+export async function reviewRoot(cwd: string) {
+  return realpath((await git(cwd, 'rev-parse', '--show-toplevel')).replace(/\r?\n$/, ''));
+}
+async function regular(root: string, path: string, mode: 'body'): Promise<Buffer>;
+async function regular(root: string, path: string, mode: 'digest' | 'sha1' | 'sha256'): Promise<string>;
+async function regular(
+  root: string,
+  path: string,
+  mode: 'body' | 'digest' | 'sha1' | 'sha256',
+): Promise<Buffer | string> {
   const file = join(root, path);
   if ((await realpath(file)) !== file) throw Error('symlink');
   const stat = await lstat(file);
-  if (!stat.isFile() || stat.size > limit) throw Error('large');
+  if (!stat.isFile() || (mode === 'body' && stat.size > limit)) throw Error('large');
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const now = await handle.stat();
-    if (now.ino !== stat.ino || now.dev !== stat.dev || now.size > limit) throw Error('changed');
+    if (now.ino !== stat.ino || now.dev !== stat.dev || now.size !== stat.size) throw Error('changed');
+    if (mode !== 'body') {
+      const digest = createHash(mode === 'digest' ? 'sha256' : mode);
+      if (mode !== 'digest') digest.update('blob ' + now.size + '\0');
+      for await (const chunk of handle.createReadStream({autoClose: false})) {
+        if (chunk.includes(0)) throw Error('binary');
+        digest.update(chunk);
+      }
+      const end = await handle.stat();
+      if (end.size !== now.size || end.mtimeMs !== now.mtimeMs) throw Error('changed');
+      return digest.digest('hex');
+    }
     const data = await handle.readFile();
     if (data.includes(0) || data.length > limit) throw Error('binary');
     return data;
@@ -65,7 +90,7 @@ async function regular(root: string, path: string) {
   }
 }
 export async function capture(cwd: string, scope: Scope, context = 10): Promise<Snapshot> {
-  const root = await realpath((await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd());
+  const root = await reviewRoot(cwd);
   const history = typeof scope === 'object';
   const head = history
     ? scope.commit
@@ -134,7 +159,7 @@ export async function capture(cwd: string, scope: Scope, context = 10): Promise<
     }
     try {
       if (meta === '?' || meta === 'new') {
-        const body = (await regular(root, path)).toString('utf8');
+        const body = (await regular(root, path, 'body')).toString('utf8');
         row.current = hash(body);
         const lines = body.replace(/\n$/, '').split('\n');
         row.patch =
@@ -155,9 +180,7 @@ export async function capture(cwd: string, scope: Scope, context = 10): Promise<
       )
         throw Error('excluded');
       if (scope === 'worktree' && !meta.endsWith(' D') && !row.current) {
-        const current = await regular(root, path).catch(() => undefined);
-        if (scope === 'worktree' && !current) throw Error('unreadable');
-        if (current) row.current = hash(current);
+        row.current = await regular(root, path, 'digest');
       }
       total += Buffer.byteLength(row.patch);
     } catch {
@@ -189,13 +212,7 @@ export async function verifyWorkingCopy(snapshot: Snapshot, paths: string[]) {
     const revision = scope === 'staged' ? '' : scope.commit;
     const oid = (await git(root, 'rev-parse', '--verify', '--end-of-options', revision + ':' + path)).trim();
     if (!/^[a-f0-9]{40,64}$/.test(oid)) throw Error('Invalid object');
-    const {stdout} = await exec('git', ['cat-file', 'blob', oid], {
-      cwd: root,
-      encoding: 'buffer',
-      maxBuffer: limit,
-      timeout: 5000,
-    });
-    if (!stdout.equals(await regular(root, path)))
+    if (oid !== (await regular(root, path, oid.length === 40 ? 'sha1' : 'sha256')))
       throw Error(
         tr('工作树与审查版本不同，请重新审查工作区', 'Working copy differs. Review the working tree.'),
       );

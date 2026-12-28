@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import type {ActionContext} from './action-context.js';
 import type {Menu} from './app-helpers.js';
 import type {Choice} from './panels.js';
-import {draft, edit, insert} from './editor.js';
+import {draft, edit, insert, recordDraftChange} from './editor.js';
 import {tr} from './locale.js';
 import {oneLine, errorText, cleanText} from './text.js';
 import {capture, commits, verifyWorkingCopy, type Scope, type Snapshot} from './review-snapshot.js';
@@ -14,6 +14,8 @@ import {openProjectFile} from './references.js';
 export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
   const {serial, setSelection, setMenu, setQuery, setCodeOffset} = dialog;
   const cwd = chat.options.cwd;
+  const latest = useRef({dialog, showFeedback});
+  latest.current = {dialog, showFeedback};
   const [, refresh] = useState(0);
   const waiting = useRef<{id: number; done: () => void} | undefined>(undefined);
   const [manager] = useState(
@@ -21,7 +23,23 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       new ReviewManager(() => {
         refresh((x) => x + 1);
         const view = waiting.current;
-        if (view && serial.current === view.id && manager.run?.status !== 'running') view.done();
+        const run = manager.run;
+        if (!view || !run || run.status === 'running') return;
+        waiting.current = undefined;
+        if (serial.current === view.id) view.done();
+        else if (run.session === chat.snapshot().state?.sessionId) {
+          const message =
+            run.status === 'complete'
+              ? tr(
+                  '审查完成 · ' + run.findings.length + ' 项',
+                  'Review complete · ' + run.findings.length + ' findings',
+                )
+              : tr('审查结束', 'Review ended') + ' · ' + run.status;
+          latest.current.showFeedback(
+            message + ' · /code-review',
+            run.status === 'complete' ? 'success' : 'info',
+          );
+        }
       }),
   );
   useEffect(
@@ -38,10 +56,13 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     back?: () => void,
     reviewKey?: Menu['reviewKey'],
     index = 0,
+    restoreTop = 0,
+    existingId?: number,
   ) {
-    const id = ++serial.current;
+    const id = existingId === serial.current ? existingId : ++serial.current;
     setMenu({
       id,
+      restoreTop,
       kind: 'review',
       options: options.map((o) => ({...o, keepOpen: true})),
       description,
@@ -66,13 +87,13 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       back,
     });
   }
-  async function load<T>(request: Promise<T>, then: (result: T) => void) {
-    const id = page([], tr('正在读取…', 'Loading…'), home);
+  async function load<T>(request: Promise<T>, then: (result: T) => void, back = home) {
+    const id = page([], tr('正在读取…', 'Loading…'), back);
     try {
       const result = await request;
       if (serial.current === id) then(result);
     } catch (e) {
-      if (serial.current === id) page([{label: tr('返回', 'Back'), action: home}], errorText(e), home);
+      if (serial.current === id) page([{label: tr('返回', 'Back'), action: back}], errorText(e), back);
     }
   }
   function home() {
@@ -221,13 +242,29 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     let query = draft(),
       searching = false;
     const local = () => run.session === chat.snapshot().state?.sessionId;
-    function draw(index = 0) {
+    let listId: number | undefined;
+    function draw(index = 0, selected?: Finding, top = 0) {
       const visible = run.findings.filter((f) =>
         [f.title, f.path, f.description, f.evidence]
           .join(' ')
           .toLowerCase()
           .includes(query.text.toLowerCase()),
       );
+      if (selected) {
+        const position = visible.indexOf(selected);
+        if (position < 0) {
+          index = 0;
+          top = 0;
+          listId = undefined;
+        } else {
+          if (index !== position) listId = undefined;
+          index = position;
+        }
+      }
+      function returnToRow(i = latest.current.dialog.selection) {
+        const offset = latest.current.dialog.previewOffset;
+        return () => draw(i, visible[i], offset);
+      }
       const rows: Choice[] = visible.map((f, i) => {
         const preview = [
           f.path + ':' + f.line + ' · ' + f.side,
@@ -243,7 +280,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
             oneLine(f.title),
           detail: (f.verified ? '' : '? ') + f.path + ':' + f.line,
           preview,
-          action: () => view(preview.join('\n'), () => draw(i)),
+          action: () => view(preview.join('\n'), returnToRow(i)),
         };
       });
       function decide(f: Finding, d: Finding['decision']) {
@@ -252,13 +289,25 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         manager.save(run);
         draw(visible.indexOf(f));
       }
-      function fix() {
+      function fix(back = returnToRow()) {
         try {
-          const text = fixDraft(run.id, run.findings);
           const count = run.findings.filter((f) => f.verified && f.decision === 'accepted').length;
+          const excluded = run.findings.filter((f) => !f.verified && f.decision === 'accepted').length;
+          const hidden = count - visible.filter((f) => f.verified && f.decision === 'accepted').length;
+          const summary =
+            tr('纳入 ' + count + ' 项', 'Included ' + count) +
+            (hidden ? tr('（含隐藏 ' + hidden + ' 项）', ' (' + hidden + ' hidden)') : '') +
+            (excluded
+              ? tr(' · 定位未核实，排除 ' + excluded + ' 项', ' · Unverified locations excluded: ' + excluded)
+              : '');
+          if (!count && excluded) {
+            page([{label: tr('返回', 'Back'), action: back}], summary, back);
+            return;
+          }
+          const text = fixDraft(run.id, run.findings);
           page(
             [
-              {label: tr('预览草稿', 'Preview draft'), action: () => view(text, fix)},
+              {label: tr('预览草稿', 'Preview draft'), action: () => view(text, () => fix(back))},
               {
                 label: tr('追加到输入框', 'Append to draft'),
                 action: () =>
@@ -276,25 +325,32 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
                       serial.current++;
                       setMenu(undefined);
                       setFocus('draft');
-                      sessionEditor.setValue((old) =>
-                        insert(
-                          {...old, cursor: old.text.length, anchor: undefined},
-                          (old.text ? '\n\n' : '') + text,
-                        ),
+                      const {currentValue, historyIndex, draftHistoryRef, setValue} = sessionEditor;
+                      const old = currentValue.current;
+                      const next = insert(
+                        {...old, cursor: old.text.length, anchor: undefined},
+                        (old.text ? '\n\n' : '') + text,
                       );
+                      historyIndex.current = -1;
+                      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, old, next);
+                      setValue(next);
                     },
+                    back,
                   ),
               },
             ],
-            tr('全部筛选范围内有效采纳项', 'Accepted across all filters') + ' · ' + count,
-            draw,
+            summary,
+            back,
           );
         } catch (e) {
           warn(e);
         }
       }
       if (run.raw)
-        rows.push({label: tr('查看原始报告', 'View raw report'), action: () => view(run.raw!, draw)});
+        rows.push({
+          label: tr('查看原始报告', 'View raw report'),
+          action: () => view(run.raw!, returnToRow()),
+        });
       if (local() && run.findings.length)
         rows.push({label: tr('生成修复草稿', 'Prepare fix draft'), action: fix});
       if (local() && run.status !== 'complete')
@@ -305,7 +361,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       rows.push({label: tr('新建审查', 'New review'), action: home});
       const status =
         run.status === 'complete' ? run.findings.length + ' ' + tr('个问题', 'findings') : run.status;
-      page(
+      listId = page(
         rows,
         searching
           ? '/ ' + query.text + '▏'
@@ -321,24 +377,24 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           const i = row ? rows.findIndex((r) => r.action === row.action) : 0;
           const f = visible[i];
           if (searching) {
-            if (key.escape || key.return) searching = false;
+            if (key.escape || key.return || (key.ctrl && input === 'c')) searching = false;
             else query = edit(query, input, key, 60);
-            draw();
+            draw(i, f, latest.current.dialog.previewOffset);
             return true;
           }
           if (key.escape && query.text) {
             query = draft();
-            draw();
+            draw(i, f, latest.current.dialog.previewOffset);
             return true;
           }
           if (input === '/' || (key.ctrl && input === 'f')) {
             searching = true;
-            draw();
+            draw(i, f, latest.current.dialog.previewOffset);
             return true;
           }
           if (key.ctrl || key.meta) return false;
           if (input.toLowerCase() === 'v' && run.raw) {
-            view(run.raw, draw);
+            view(run.raw, returnToRow(i));
             return true;
           }
           if (!local()) return false;
@@ -363,6 +419,8 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           return false;
         },
         index,
+        top,
+        listId,
       );
     }
     draw();

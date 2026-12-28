@@ -9,41 +9,80 @@ export type Reviewer = (model: ReviewModel, prompt: string, signal: AbortSignal)
 
 async function config(file: string) {
   try {
-    return JSON.parse(await readFile(join(agentDir(), file), 'utf8'));
+    const data = JSON.parse(await readFile(join(agentDir(), file), 'utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error();
+    return data;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw Error('Cannot read Pi configuration');
   }
 }
 
+const providerKeys = new Map<string, string[]>([
+  ['google', ['GEMINI_API_KEY']],
+  ['google-vertex', ['GOOGLE_CLOUD_API_KEY']],
+  ['github-copilot', ['COPILOT_GITHUB_TOKEN']],
+  ['azure', ['AZURE_OPENAI_API_KEY']],
+  ['anthropic', ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']],
+  ['vercel-ai-gateway', ['AI_GATEWAY_API_KEY']],
+  ['moonshotai', ['MOONSHOT_API_KEY']],
+]);
+export function reviewEnvironment(dir: string, provider: string, source: NodeJS.ProcessEnv = process.env) {
+  const env: Record<string, string> = {HOME: dir, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: '1', TMPDIR: dir};
+  const keys = providerKeys.get(provider) ?? [provider.toUpperCase().replaceAll('-', '_') + '_API_KEY'];
+  for (const name of [
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'NODE_USE_ENV_PROXY',
+    ...keys,
+  ]) {
+    if (source[name]) env[name] = source[name];
+  }
+  return env;
+}
+
+// Resolve custom key references under a private name so configuration cannot set Node startup flags.
+function forwardKey(value: unknown, env: Record<string, string>, alias: string) {
+  if (typeof value !== 'string') return value;
+  const name = value.match(/^\$?([a-zA-Z_]\w*)$/)?.[1] ?? value.match(/^\$\{([a-zA-Z_]\w*)\}$/)?.[1];
+  if (!name || !Object.hasOwn(process.env, name) || !process.env[name]) return value;
+  env[alias] = process.env[name];
+  return '$' + alias;
+}
 export const reviewPi: Reviewer = async (model, prompt, signal) => {
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-review-'));
   try {
     const {provider} = model;
-    const env: Record<string, string> = {HOME: dir, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: '1', TMPDIR: dir};
+    const env = reviewEnvironment(dir, provider);
     const models = (await config('models.json')).providers ?? {};
     const auth = await config('auth.json');
     const selected = Object.hasOwn(models, provider) ? models[provider] : undefined;
-    const key = provider.toUpperCase().replaceAll('-', '_') + '_API_KEY';
-    if (process.env[key]) env[key] = process.env[key];
     if (selected) {
+      if (typeof selected.apiKey === 'string')
+        selected.apiKey = forwardKey(selected.apiKey, env, 'PI_REVIEW_MODEL_KEY');
       // Command-valued credentials can run shell commands even without agent tools.
       const json = JSON.stringify({providers: {[provider]: selected}}, (_, v) => {
         if (typeof v === 'string' && v.trimStart().startsWith('!'))
           throw Error('Shell-based provider configuration is unsupported');
         return v;
       });
-      if (
-        typeof selected.apiKey === 'string' &&
-        /^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN)$/.test(selected.apiKey) &&
-        process.env[selected.apiKey]
-      )
-        env[selected.apiKey] = process.env[selected.apiKey]!;
       await writeFile(join(dir, 'models.json'), json, {mode: 0o600});
     }
     if (Object.hasOwn(auth, provider)) {
       const credential = auth[provider];
+      if (!credential || typeof credential !== 'object' || Array.isArray(credential))
+        throw Error('Invalid Pi credential');
+      if (credential.type === 'api_key') {
+        if (typeof credential.key !== 'string' || !credential.key.trim()) throw Error('Invalid Pi API key');
+        credential.key = forwardKey(credential.key, env, 'PI_REVIEW_AUTH_KEY');
+      }
       if (credential.type === 'oauth' && !(credential.expires > Date.now() + 600000))
         throw Error('Refresh Pi login before reviewing');
       if (typeof credential.key === 'string' && credential.key.trimStart().startsWith('!'))

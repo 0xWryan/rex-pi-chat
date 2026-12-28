@@ -4,17 +4,51 @@ import {createServer} from 'node:http';
 import {mkdtemp, writeFile, rm, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {reviewPi} from '../dist/review-adapters.js';
+import {reviewPi, reviewEnvironment} from '../dist/review-adapters.js';
+
+test('review environment forwards network settings and only selected provider keys', () => {
+  const source = {
+    HTTPS_PROXY: 'test',
+    http_proxy: 'test',
+    NO_PROXY: 'localhost',
+    NODE_EXTRA_CA_CERTS: '/example',
+    SSL_CERT_FILE: '/ca',
+    GEMINI_API_KEY: 'google',
+    COPILOT_GITHUB_TOKEN: 'copilot',
+    NODE_OPTIONS: 'ignored',
+    GH_TOKEN: 'unrelated',
+  };
+  const env = reviewEnvironment('/sandbox', 'google', source);
+  for (const name of [
+    'HTTPS_PROXY',
+    'http_proxy',
+    'NO_PROXY',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'GEMINI_API_KEY',
+  ])
+    assert.equal(env[name], source[name]);
+  for (const name of ['NODE_OPTIONS', 'GH_TOKEN', 'COPILOT_GITHUB_TOKEN']) assert.equal(env[name], undefined);
+  assert.equal(reviewEnvironment('/sandbox', 'github-copilot', source).COPILOT_GITHUB_TOKEN, 'copilot');
+});
 
 test('Pi review sends only the packet to a local model, without tools, ambient instructions or session history', async (t) => {
   const d = await mkdtemp(join(tmpdir(), 'review-fixture-'));
   const old = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = d;
   const requests = [];
+  const auth = [];
+  const oldKey = process.env.REVIEW_FIXTURE_CUSTOM;
+  process.env.REVIEW_FIXTURE_CUSTOM = 'mock-value';
+  t.after(() => {
+    if (oldKey === undefined) delete process.env.REVIEW_FIXTURE_CUSTOM;
+    else process.env.REVIEW_FIXTURE_CUSTOM = oldKey;
+  });
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     requests.push(JSON.parse(raw));
+    auth.push(req.headers.authorization);
     if (raw.includes('STALL')) return;
     res.writeHead(200, {'content-type': 'text/event-stream'});
     for (const choice of [
@@ -49,18 +83,31 @@ test('Pi review sends only the packet to a local model, without tools, ambient i
         local: {
           baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
           api: 'openai-completions',
-          apiKey: 'dummy',
-          models: [{id: 'fixture', name: 'fixture', contextWindow: 32000, maxTokens: 4096}],
+          models: [{id: 'fixture', name: 'fixture', contextWindow: 65536, maxTokens: 4096}],
         },
       },
     }),
   );
   const model = {provider: 'local', id: 'fixture'};
-  assert.equal(await reviewPi(model, 'packet ' + join(d, 'AGENTS.md'), AbortSignal.timeout(15000)), 'OK');
+  await writeFile(join(d, 'auth.json'), JSON.stringify({local: null}));
+  await assert.rejects(reviewPi(model, 'test', AbortSignal.timeout(5000)), /Invalid Pi credential/);
+  await writeFile(
+    join(d, 'auth.json'),
+    JSON.stringify({local: {type: 'api_key', key: '$REVIEW_FIXTURE_CUSTOM'}}),
+  );
+  assert.equal(
+    await reviewPi(
+      model,
+      'packet ' + join(d, 'AGENTS.md') + 'x'.repeat(80 * 1024),
+      AbortSignal.timeout(15000),
+    ),
+    'OK',
+  );
+  assert.equal(auth[0], 'Bearer mock-value');
   assert.equal(requests.length, 1);
   assert.equal(requests[0].tools?.length ?? 0, 0);
   assert.equal(requests[0].messages.length, 2);
   assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_MARKER/);
-  assert.deepEqual((await readdir(d)).sort(), ['AGENTS.md', 'models.json']);
+  assert.deepEqual((await readdir(d)).sort(), ['AGENTS.md', 'auth.json', 'models.json']);
   await assert.rejects(reviewPi(model, 'STALL', AbortSignal.timeout(1000)), {name: 'TimeoutError'});
 });

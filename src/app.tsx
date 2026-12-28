@@ -193,6 +193,7 @@ export function App({
   const lastNotifiedSupervisorRef = useRef<string | undefined>(undefined);
   const lastEscapeAtRef = useRef(0);
   const quitArmedAtRef = useRef(0);
+  const quittingRef = useRef(false);
 
   const uiSettingsRef = useRef(uiSettings);
   uiSettingsRef.current = uiSettings;
@@ -1130,6 +1131,7 @@ export function App({
   }
 
   function requestQuit(saved: Draft = value) {
+    if (quittingRef.current) return;
     const risk =
       review.running ||
       jobs.list.some((j) => !j.end) ||
@@ -1153,12 +1155,9 @@ export function App({
       );
       return;
     }
+    quittingRef.current = true;
     sessionEditor.saveBeforeQuit(saved);
-    if (review.running) {
-      void review.close()?.finally(() => exit());
-      return;
-    }
-    exit();
+    void review.close().finally(() => exit());
   }
 
   const terminalInput = useTerminalInput({
