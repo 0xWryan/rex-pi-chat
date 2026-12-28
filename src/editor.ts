@@ -1,3 +1,4 @@
+import {tr} from './locale.js';
 import type {Key} from 'ink';
 
 import {cleanText, fastCharWidth, widthOf} from './text.js';
@@ -55,7 +56,19 @@ function adjustFolds(folds: Fold[], editStart: number, editEnd: number, insertLe
 
 function foldLabel(text: string, fold: Fold): string {
   const count = text.slice(fold.start, fold.end).split('\n').length;
-  return '[Pasted · ' + count + ' lines]';
+  return tr('[已粘贴 · ' + count + ' 行]', '[Pasted · ' + count + (count === 1 ? ' line]' : ' lines]'));
+}
+
+export function adjacentFold(value: Draft) {
+  return allFolds(value).find((f) => f.end === value.cursor || f.start === value.cursor);
+}
+export function expandFold(value: Draft) {
+  const target = adjacentFold(value);
+  if (!target) return value;
+  return withFolds(
+    {text: value.text, cursor: target.start},
+    allFolds(value).filter((f) => f !== target),
+  );
 }
 
 type FoldedChip = {origStart: number; origEnd: number; viewStart: number; viewEnd: number; label: string};
@@ -300,6 +313,26 @@ function columnTarget(line: VisualLine, column: number): {cursor: number; affini
   return lineEndTarget(line);
 }
 
+// Prefer code identifiers and path-like tokens, then use locale word boundaries.
+export function wordBounds(text: string, index: number, line = false): Fold {
+  const start = text.lastIndexOf('\n', index - 1) + 1;
+  const stop = text.indexOf('\n', index);
+  const end = stop < 0 ? text.length : stop;
+  if (line || index >= end) return {start: line ? start : index, end};
+  const body = text.slice(start, end);
+  for (const m of body.matchAll(
+    /https?:\/\/[^\s<>"'，。；！？]+|(?:[~.]{0,2}\/|@)?[\w$-]+(?:[./-][\w$-]+)*(?::\d+(?:[-:]\d+)?)?/gu,
+  )) {
+    const left = start + m.index;
+    const right = left + m[0].replace(/[.,;)]+$/, '').length;
+    if (left <= index && index < right) return {start: left, end: right};
+  }
+  const token = wordSegmenter.segment(body).containing(index - start);
+  return token
+    ? {start: start + token.index, end: start + token.index + token.segment.length}
+    : {start: index, end: index};
+}
+
 function wordBefore(text: string, cursor: number): number {
   if (cursor <= 0) return 0;
   let end = cursor;
@@ -370,6 +403,8 @@ export function editorView(
   scrollTop?: number,
 ): {
   top: number;
+  chipRanges?: Fold[][];
+  canExpand?: boolean;
   highlights?: Array<{start: number; end: number} | undefined>;
   lineCount: number;
   activeLine: number;
@@ -391,13 +426,26 @@ export function editorView(
     );
     return {
       ...view,
+      canExpand: !!adjacentFold(value),
+      chipRanges: cachedLines(text, width)
+        .slice(view.top, view.top + height)
+        .map((row) =>
+          chips
+            .filter((c) => c.viewEnd > row.start && c.viewStart < row.end)
+            .map((c) => ({
+              start: Math.max(0, c.viewStart - row.start),
+              end: Math.min(row.end, c.viewEnd) - row.start,
+            })),
+        ),
       clicked(x, y, mode) {
         const hit = view.clicked(x, y);
         const pos = hit.cursor;
         const clickedChip = chips.find((chip) => pos >= chip.viewStart && pos < chip.viewEnd);
         if (clickedChip) {
           if (mode === 'drag') {
-            const right = pos - clickedChip.viewStart >= clickedChip.label.length / 2;
+            const right =
+              widthOf(clickedChip.label.slice(0, pos - clickedChip.viewStart)) * 2 >=
+              widthOf(clickedChip.label);
             return moveCursor(value, right ? clickedChip.origEnd : clickedChip.origStart);
           }
           // Clicking inside a folded chip expands only that chip while keeping other folds intact.
@@ -463,6 +511,7 @@ export function edit(value: Draft, input: string, key: Key, width: number): Draf
   if (value.anchor !== undefined && (key.backspace || key.delete)) return insert(value, '');
   const {text, cursor} = value;
   const folds = allFolds(value);
+  if (key.meta && !key.ctrl && input.toLowerCase() === 'e' && folds.length) return expandFold(value);
   if (key.return) return key.shift || key.meta ? insert(value, '\n') : value;
   const lower = input.toLowerCase();
 

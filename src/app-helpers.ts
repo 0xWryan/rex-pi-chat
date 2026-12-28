@@ -92,6 +92,10 @@ export type MenuKind =
   | 'supervisor';
 
 export type Menu = {
+  sourceText?: string;
+  loading?: boolean;
+  restoreTop?: number;
+  fullDiff?: () => Promise<string>;
   id: number;
   tab?: number;
   job?: number;

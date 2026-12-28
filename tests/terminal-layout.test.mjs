@@ -677,7 +677,7 @@ test('session details shares one idle row with agent and queue actions and yield
     onQueue: () => hits.push('queue'),
   };
   const idle = screen(StatusBar, props, props.width);
-  assert.match(idle, /^\s*会话详情.*子代理 2\/2.*队列 1/);
+  assert.match(idle, /^\s*\[会话详情\].*子代理 2\/2.*队列 1/);
   assert.doesNotMatch(idle, /\n/);
   const pointer = new Pointer();
   const stdout = new PassThrough();

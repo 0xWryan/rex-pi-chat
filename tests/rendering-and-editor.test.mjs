@@ -1,3 +1,4 @@
+import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Box, render, renderToString} from 'ink';
@@ -8,7 +9,7 @@ import {useTerminalInput} from '../dist/use-terminal-input.js';
 import {createElement} from 'react';
 
 import {resolveOutlinePreviewOffset} from '../dist/app-helpers.js';
-import {ChatViewport, stickyPromptFor} from '../dist/chat-viewport.js';
+import {ChatViewport, ScrollTrack, stickyPromptFor} from '../dist/chat-viewport.js';
 import {
   allFolds,
   createDraftHistory,
@@ -24,6 +25,7 @@ import {
   selectionRange,
   stashDraft,
   undoDraft,
+  wordBounds,
 } from '../dist/editor.js';
 import {
   formatLatexMath,
@@ -42,9 +44,10 @@ import {
   range,
   selectedText,
 } from '../dist/selection.js';
-import {cleanText, clip, widthOf, wrap} from '../dist/text.js';
+import {Pointer, PointerContext} from '../dist/pointer.js';
+import {cleanText, clip, widthOf, wrap, tokenizePromptLine, unstyledRuns} from '../dist/text.js';
 import {ansi, color} from '../dist/theme.js';
-import {chatRows, laneWidth, layoutFor, PromptText} from '../dist/views.js';
+import {chatRows, laneWidth, layoutFor, PromptText, TranscriptRow} from '../dist/views.js';
 
 test('table cell-aware selection and clean copy strip borders and reassemble wrapped cells', () => {
   const md = [
@@ -183,6 +186,72 @@ test('stateful multiline code highlighting tracks block comments, template strin
   );
 });
 
+async function enableInkColors(t) {
+  const {default: chalk} = await import(createRequire(import.meta.resolve('ink')).resolve('chalk'));
+  const level = chalk.level;
+  t.after(() => {
+    chalk.level = level;
+  });
+  chalk.level = 3;
+}
+
+test('clickable transcript preserves OSC 8 URLs, styled paths and repeated visible labels', async (t) => {
+  await enableInkColors(t);
+  setOsc8Override(true);
+  t.after(() => setOsc8Override(undefined));
+  const row = renderMarkdown(
+    '[GitHub](https://example.com) https://example.com **src/app.tsx** `src/app.tsx` src/app.tsx',
+    110,
+  )[0];
+  const rendered = renderToString(createElement(TranscriptRow, {row, width: 110, onPress() {}}), {
+    columns: 110,
+  });
+  assert.equal(cleanText(rendered), 'GitHub https://example.com src/app.tsx src/app.tsx src/app.tsx');
+  const baseline = renderToString(createElement(TranscriptRow, {row, width: 110}), {columns: 110});
+  assert.ok(rendered.startsWith(baseline.slice(0, baseline.lastIndexOf('src/app.tsx'))));
+  assert.notEqual(rendered, baseline);
+  assert.equal(rendered.match(/\x1b\]8;id=pi-\d+;https:\/\/example\.com\x1b\\/g)?.length, 2);
+  const runs = [...unstyledRuns(row.text)];
+  assert.deepEqual(
+    runs.map(({raw, visible, end}) => row.text.slice(raw, raw + end - visible).trim()).filter(Boolean),
+    ['src/app.tsx'],
+  );
+});
+
+test('preview highlights only contiguous hits while the picker keeps fuzzy matching', async (t) => {
+  await enableInkColors(t);
+  const panel = {
+    title: 'Diff',
+    variant: 'dashboard',
+    search: draft('app'),
+    options: [{label: 'a-p-p', preview: ['header', 'a p p', 'apple']}],
+  };
+  const metrics = measurePanel(layoutFor(100, 30, 1), panel, 0);
+  const out = renderToString(
+    createElement(Box, {width: 100, height: 30}, createElement(DialogPanel, {panel, metrics, selected: 0})),
+    {columns: 100},
+  );
+  assert.ok(out.includes('a p p'));
+  assert.ok(!out.includes('a-p-p'));
+  assert.ok(cleanText(out).includes('apple') && !out.includes('apple'));
+});
+
+test('paste chips keep command, shell and mention styles', () => {
+  for (const [prefix, kind] of [
+    ['/plan ', 'command'],
+    ['!echo ', 'shell'],
+  ]) {
+    const value = insert(pasteDraft(draft(prefix), 'x\n'.repeat(14)), ' @src/app.tsx');
+    const view = editorView(value, 80, 5);
+    const tokens = tokenizePromptLine(view.rows[0], true, view.chipRanges[0]);
+    assert.deepEqual(
+      tokens.map((t) => t.kind).filter((k) => k !== 'plain'),
+      [kind, 'chip', 'mention'],
+    );
+    assert.equal(tokens.map((t) => t.text).join(''), view.rows[0]);
+  }
+});
+
 test('OSC 8 hyperlink policy, fast width, cross-line wrap id preservation, and table compactness', (t) => {
   t.after(() => setOsc8Override(undefined));
   assert.equal(resolveOsc8Support({TERM_PROGRAM: 'iTerm.app'}, true).enabled, true);
@@ -287,15 +356,15 @@ test('multi-fold paste preserves independent chips, undo/redo coalesces typing, 
   assert.equal(folds.length, 2);
   const view = editorView(val, 80, 5);
   assert.ok(
-    view.rows[0].includes('[Pasted · 16 lines]') && view.rows[0].includes('[Pasted · 19 lines]'),
+    view.rows[0].includes('[已粘贴 · 16 行]') && view.rows[0].includes('[已粘贴 · 19 行]'),
     view.rows[0],
   );
 
   // Clicking first chip expands ONLY the first chip while preserving the second fold
-  const chip1Pos = widthOf(view.rows[0].slice(0, view.rows[0].indexOf('[Pasted · 16 lines]'))) + 2;
+  const chip1Pos = widthOf(view.rows[0].slice(0, view.rows[0].indexOf('[已粘贴 · 16 行]'))) + 2;
   const expandedFirst = view.clicked(chip1Pos, 0);
   assert.equal(allFolds(expandedFirst).length, 1);
-  assert.ok(editorView(expandedFirst, 80, 30).rows.join('\n').includes('[Pasted · 19 lines]'));
+  assert.ok(editorView(expandedFirst, 80, 30).rows.join('\n').includes('[已粘贴 · 19 行]'));
 
   // Atomic Backspace at second chip's end deletes only the second chip, preserving the first
   const atChip2End = {...val, cursor: folds[1].end};
@@ -392,6 +461,92 @@ test('sticky prompt header pins active user prompt when scrolled into a long rep
   assert.equal(stickyPromptFor(rows, items, u2Start, 12), undefined);
 });
 
+test('sticky prompt takes priority over hidden tools and delayed actions use the latest state', async (t) => {
+  const pointer = new Pointer(),
+    calls = [];
+  const stdout = new PassThrough();
+  stdout.columns = 80;
+  let send, controls;
+  const terminal = {
+    listen(fn) {
+      send = fn;
+      return () => {};
+    },
+  };
+  const items = [
+    {kind: 'user', id: 'u', text: 'Question'},
+    {kind: 'tool', id: 'tool', name: 'read'},
+  ];
+  const content = [
+    {text: 'Question', bubble: {turn: 0}, anchor: 0},
+    {text: 'hidden', tool: 'tool', anchor: 1},
+    {text: 'visible', tool: 'tool', anchor: 1},
+  ];
+  const layout = {...layoutFor(80, 20, 1), lane: 80, laneLeft: 0, chatY: 0, chatRows: 8};
+  function Harness({version}) {
+    controls = useTerminalInput({
+      terminal,
+      pointer,
+      viewport: {content, layout, top: 1, setDragRows() {}},
+      sessionEditor: {value: draft(), files: []},
+      state: {items},
+      dialog: {},
+      completions: {},
+      onRowAction: (row) => calls.push([row.text, version]),
+      onChatContext: () => calls.push('context'),
+      copyText: () => calls.push('copy'),
+    });
+    return createElement(
+      PointerContext.Provider,
+      {value: pointer},
+      createElement(ChatViewport, {
+        content,
+        items,
+        width: 80,
+        chatY: 0,
+        chatRows: 8,
+        top: 1,
+        laneLeft: 0,
+        theme: color,
+        onJumpRow: (i) => calls.push(i),
+        onAction() {},
+      }),
+    );
+  }
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  const view = render(createElement(Harness, {version: 1}), {
+    stdin,
+    stdout,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(() => {
+    view.unmount();
+    view.cleanup();
+  });
+  await delay(30);
+  assert.ok(send, cleanText(stdout.read()?.toString() ?? ''));
+  const click = (y) => {
+    send({kind: 'click', x: 5, y});
+    send({kind: 'release', x: 5, y});
+  };
+  click(0);
+  click(0);
+  send({kind: 'context', x: 5, y: 0});
+  assert.deepEqual(calls, [0, 0]);
+  click(1);
+  view.rerender(createElement(Harness, {version: 2}));
+  await delay(360);
+  assert.deepEqual(calls, [0, 0, ['visible', 2]]);
+  click(1);
+  controls.resetClicks();
+  await delay(360);
+  assert.equal(calls.length, 3);
+});
+
 test('streaming preserves drag rows and a preview page change cancels stale copies', async (t) => {
   const tick = () => delay(25);
   const stdin = new PassThrough();
@@ -407,7 +562,17 @@ test('streaming preserves drag rows and a preview page change cancels stale copi
     },
   };
   const copies = [];
-  const sessionEditor = {value: draft(), files: []};
+  const contexts = [];
+  const value = draft('replace this');
+  const sessionEditor = {
+    value,
+    currentValue: {current: value},
+    setValue(next) {
+      draftSelection = next;
+    },
+    files: [],
+  };
+  let draftSelection;
   const panel = {
     variant: 'dashboard',
     options: [{label: 'test', preview: Array.from({length: 50}, (_, i) => 'preview ' + i)}],
@@ -434,6 +599,9 @@ test('streaming preserves drag rows and a preview page change cancels stale copi
       dialog: {selection: 0},
       panel: modal ? panel : undefined,
       modal,
+      pointer: {press() {}},
+      setFocus() {},
+      onChatContext: (index) => contexts.push(index),
       copyText: (text) => copies.push(text),
     });
     return null;
@@ -452,9 +620,25 @@ test('streaming preserves drag rows and a preview page change cancels stale copi
     view.cleanup();
   });
   await tick();
+  const draftPoint = {x: viewport.layout.laneLeft + 6, y: viewport.layout.inputY};
+  for (let i = 0; i < 3; i++) {
+    send({kind: 'click', ...draftPoint});
+    send({kind: 'release', ...draftPoint});
+  }
+  assert.deepEqual(copies, ['replace', 'replace this']);
+  assert.deepEqual(selectionRange(draftSelection), {start: 0, end: value.text.length});
+  copies.length = 0;
   const before = viewport.content;
   const y = viewport.layout.chatY + before.findIndex((r) => r.text?.includes(text));
   const x = viewport.layout.laneLeft + 2;
+  for (let i = 0; i < 3; i++) {
+    send({kind: 'click', x: x + 3, y});
+    send({kind: 'release', x: x + 3, y});
+  }
+  assert.deepEqual(copies, ['original', 'original message']);
+  copies.length = 0;
+  send({kind: 'context', x, y});
+  assert.deepEqual(contexts, [y - viewport.layout.chatY]);
   send({kind: 'click', x, y});
   send({kind: 'drag', x: x + 30, y});
   await tick();
@@ -613,12 +797,44 @@ test('prepending commands preserves the full draft and shifts folds even with a 
   assert.deepEqual(prependDraft(selectAll(folded), 'xy').fold, {start: 5, end: folded.text.length + 2});
 });
 
+test('scroll thumb follows viewport and disappears when all rows fit', () => {
+  const track = (top, total = 20) =>
+    renderToString(createElement(ScrollTrack, {top, total, height: 5})).replaceAll('\n', '');
+  assert.equal(track(0), '┃││││');
+  assert.equal(track(15), '││││┃');
+  assert.equal(track(0, 5), '');
+});
+
+test('word and line selection preserve paths, emoji and URLs', () => {
+  for (const token of ['src/editor.ts:12:3', 'ERR_NAME', '👩‍💻', 'https://example.org/a?q=2']) {
+    const text = 'a\n' + token + ' ok';
+    const {start, end} = wordBounds(text, 3);
+    assert.equal(text.slice(start, end), token);
+    assert.deepEqual(wordBounds(text, 3, true), {start: 2, end: text.length});
+  }
+});
+
+test('Alt+E expands only a real adjacent paste and undo restores it', () => {
+  const folded = pasteDraft(draft(), 'line\n'.repeat(15));
+  const view = editorView(folded, 45, 5);
+  assert.equal(view.chipRanges[0].length, 1);
+  assert.equal(editorView(draft(view.rows[0]), 45, 5).chipRanges, undefined);
+  for (const cursor of [0, folded.text.length]) {
+    const value = {...folded, cursor};
+    const next = edit(value, 'e', {meta: true}, 45);
+    assert.equal(next.text, value.text);
+    assert.equal(next.fold, undefined);
+    const history = recordDraftChange(createDraftHistory(), value, next);
+    assert.deepEqual(undoDraft(history, next).draft.fold, value.fold);
+  }
+});
+
 test('drag snaps to fold boundaries while a click expands the chip', () => {
   const body = 'line\n'.repeat(14);
   const value = insert(pasteDraft(draft('pre '), body), 'tail');
   const view = editorView(value, 45, 5);
   const left = view.clicked(6, 0, 'drag');
-  const right = view.clicked(21, 0, 'drag');
+  const right = view.clicked(widthOf(view.rows[0].split('tail')[0]) - 1, 0, 'drag');
   assert.equal(left.cursor, 4);
   assert.equal(right.cursor, 4 + body.length);
   assert.deepEqual(left.fold, value.fold);

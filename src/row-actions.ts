@@ -1,3 +1,4 @@
+import {toolDetail, toolText} from './workbench.js';
 import {tr} from './locale.js';
 import {basename} from 'node:path';
 import {normalizeOffset} from './app-helpers.js';
@@ -17,7 +18,7 @@ import {openProjectFile, projectFilePath, targetAt} from './references.js';
 import {changeStats, turnPreviews} from './turn-changes.js';
 import {workflowResult} from './subagent-presentation.js';
 import {findSubagentRun, type SubagentAgent, type SubagentRun} from './subagents.js';
-import {cleanText, errorText, oneLine} from './text.js';
+import {cleanText, errorText, oneLine, redactError} from './text.js';
 import {type ChatRow} from './views.js';
 import {openInRex} from './workspace.js';
 import {diffChoices, type RowAction} from './chat-viewport.js';
@@ -210,6 +211,13 @@ export function createRowActions(context: ActionContext, actions: RowActions) {
               copyText(item.text, () => showFeedback(tr('已复制消息', 'Message copied'), 'success')),
           },
         ];
+        options.push(
+          {label: tr('引用到草稿', 'Quote in draft'), action: () => insertQuote(item.text)},
+          {
+            label: tr('全屏查看', 'View fullscreen'),
+            action: () => void onRowAction({text: '', copy: item.text}, 'info'),
+          },
+        );
         if (ready && !item.localOnly)
           options.unshift({
             label: tr('编辑', 'Edit'),
@@ -297,11 +305,13 @@ export function createRowActions(context: ActionContext, actions: RowActions) {
           `全屏查看 · ${rendered.length} 行 · ←→ 横移 · Esc 返回`,
           `Fullscreen · ${rendered.length} lines · ←→ Pan · Esc Back`,
         );
-        return showOptions(
+        showOptions(
           'code',
           rendered.map((r) => ({label: cleanText(r.text)})),
           subtitle,
         );
+        setMenu((old) => (old ? {...old, sourceText: row.copy} : old));
+        return;
       }
     } else if (action === 'press') {
       if (row.picture) return viewPicture(row.picture);
@@ -337,5 +347,74 @@ export function createRowActions(context: ActionContext, actions: RowActions) {
     }
   }
 
-  return {onRowAction, insertQuote, toggleTool};
+  function onChatContext(index: number) {
+    const row = content[index];
+    if (!row) return;
+    if (row.bubble) return void onRowAction(row, 'info');
+    if (row.turnFiles) return reviewTurn(row);
+    const item = items[row.anchor ?? -1];
+    const options: Choice[] = [];
+    function addCopy(label: string, text: string) {
+      if (text)
+        options.push({
+          label,
+          action: () => copyText(text, () => showFeedback(tr('已复制', 'Copied'), 'success')),
+        });
+    }
+    function quote(text: string) {
+      if (text) options.push({label: tr('引用到草稿', 'Quote in draft'), action: () => insertQuote(text)});
+    }
+    if (item?.kind === 'tool') {
+      const {args, output} = toolText(item);
+      if (row.tool)
+        options.push({label: tr('展开 / 收起', 'Expand / collapse'), action: () => toggleTool(row.tool!)});
+      options.push({
+        label: tr('查看完整输出', 'View output'),
+        action: () => {
+          setCodeOffset(0);
+          showOptions(
+            'code',
+            toolDetail(item).map((label) => ({label})),
+            item.name,
+          );
+        },
+      });
+      addCopy(tr('复制输出', 'Copy output'), output);
+      addCopy(tr('复制工具参数', 'Copy arguments'), args);
+      quote(output);
+    } else if (item?.kind === 'assistant') {
+      let header = row;
+      if (row.codeLine !== undefined || row.codeEnd) {
+        for (let i = index - 1; i >= 0 && content[i]?.anchor === row.anchor; i--) {
+          if (content[i]!.code) {
+            header = content[i]!;
+            break;
+          }
+        }
+      }
+      const block = header.code;
+      const text = block?.source ?? item.text;
+      addCopy(block ? tr('复制代码', 'Copy code') : tr('复制回复', 'Copy reply'), text);
+      options.push({
+        label: tr('全屏查看', 'View fullscreen'),
+        action: () => void onRowAction(block ? header : {...row, copy: item.text}, 'info'),
+      });
+      quote(text);
+      if (block) addCopy(tr('复制完整回复', 'Copy entire reply'), item.text);
+      if (item.reply && ready)
+        options.push({
+          label: tr('从此轮分叉', 'Fork from turn'),
+          action: () => void onRowAction({...row, forkTurn: item.reply?.turnIndex}, 'fork'),
+        });
+    } else if (item?.kind === 'error' || item?.kind === 'notice') {
+      const text = redactError(cleanText(item.text));
+      addCopy(tr('复制', 'Copy'), text);
+      quote(text);
+      if (item.kind === 'error')
+        options.push({label: tr('展开 / 收起', 'Expand / collapse'), action: () => toggleTool(item.id)});
+    } else if (row.tool)
+      options.push({label: tr('展开 / 收起', 'Expand / collapse'), action: () => toggleTool(row.tool!)});
+    if (options.length) showOptions('message', options);
+  }
+  return {onRowAction, onChatContext, insertQuote, toggleTool};
 }

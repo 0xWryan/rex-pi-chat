@@ -798,7 +798,7 @@ test('only the rightmost reply button opens fullscreen', () => {
       pointer.press({x, y: 0}, 'main');
       assert.deepEqual(
         hits,
-        x < 4 ? ['copy'] : x < 8 ? ['fork'] : x < 12 ? ['stats'] : x >= 77 ? ['fullscreen'] : [],
+        x < 4 ? ['copy'] : x < 8 ? ['fork'] : x < 13 ? ['stats'] : x >= 77 ? ['fullscreen'] : [],
         'column ' + x,
       );
     }
@@ -816,7 +816,7 @@ test('reply actions and statistics share one line even with long model names', (
     const footer = (statsOpen) =>
       cleanText(renderToString(createElement(TranscriptRow, {row, width, statsOpen}), {columns: width}));
     const collapsed = footer(false);
-    assert.match(collapsed, /^⧉   ⤨   ··· +⛶ *$/);
+    assert.match(collapsed, /^⧉   ⤨   \[···\] +⛶ *$/);
     assert.equal(widthOf(collapsed.slice(0, collapsed.indexOf('⛶'))), width - 2);
     const line = footer(true);
     assert.doesNotMatch(line, /⋯/);
@@ -873,14 +873,18 @@ test('session hub keeps new, close and selected-row actions in narrow and wide t
     assert.ok(out.includes(metrics.width < 40 ? '[+]' : '+ 新建'), out);
     assert.equal(out.match(/···/g)?.length, 1, out);
     assert.ok(out.includes('●') && out.includes('▸') && out.includes('★'), out);
-    assert.equal(metrics.splitActive, false);
-    assert.ok(metrics.width <= 72);
-    assert.doesNotMatch(out, /最近提问|最初的问题|\d+-\d+\/30|Ctrl\+O/);
+    assert.equal(metrics.splitActive, layout.lane >= 88);
+    if (metrics.splitActive) {
+      assert.match(out, /最初的问题/);
+      assert.match(out, /最后的问题/);
+    } else assert.ok(metrics.width <= 72);
+    if (!metrics.splitActive) assert.doesNotMatch(out, /最初的问题/);
+    assert.doesNotMatch(out, /最近提问|\d+-\d+\/30|Ctrl\+O/);
     assert.ok(out.split('\n').every((line) => widthOf(line) <= columns));
     if (columns >= 60) {
       const times = out
         .split('\n')
-        .filter((line) => line.includes('项目 '))
+        .filter((line) => line.includes('项目 ') && !line.includes('条消息'))
         .slice(1, 3);
       assert.equal(times.length, 2);
       assert.equal(widthOf(times[0].split('1m')[0]), widthOf(times[1].split('2m')[0]));
@@ -1770,7 +1774,7 @@ test('collapsed pasted text stays editable and is never sent as a placeholder', 
   const raw = '中文\n'.repeat(18);
   const next = pasteDraft(draft('prefix'), raw);
   const view = editorView(next, 50, 3);
-  assert.match(view.rows[0], /Pasted/);
+  assert.match(view.rows[0], /已粘贴/);
   assert.equal(view.clicked(10, 0).fold, undefined);
   assert.equal(insert(next, 'suffix').text, 'prefix' + raw + 'suffix');
   assert.equal(edit(next, '', {backspace: true}, 50).text, 'prefix');

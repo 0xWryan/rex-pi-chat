@@ -76,17 +76,23 @@ const statusLabels = {
 function elapsed(ms?: number) {
   return ms === undefined ? '' : ' · ' + formatDuration(ms);
 }
-export function toolDetail(t: ToolItem, now = Date.now()) {
+export function toolText(t: ToolItem) {
   const args = toolArguments(t.args);
-  const output = cleanText(t.output.trimEnd());
+  return {
+    args: redactError(cleanText(args.detail || args.summary || '')),
+    output: redactError(cleanText(t.output.trimEnd())),
+  };
+}
+export function toolDetail(t: ToolItem, now = Date.now()) {
+  const {args, output} = toolText(t);
   const active = t.status === 'running' || t.status === 'waiting';
   const duration = t.duration ?? (active && t.startedAt ? Math.max(0, now - t.startedAt) : undefined);
   return [
     t.name + ' · ' + statusLabels[t.status] + elapsed(duration),
-    redactError(cleanText(args.detail || args.summary || '')),
+    args,
     '',
     t.status === 'failed' ? tr('错误详情', 'Error details') : tr('执行结果', 'Result'),
-    redactError(output || '—'),
+    output || '—',
   ]
     .join('\n')
     .split('\n');
@@ -135,7 +141,14 @@ function latestActivity(agent: SubagentAgent) {
 }
 
 export function rowIdentity(row?: Choice) {
-  return row?.session?.id ?? row?.collabRunId ?? row?.collabAgent?.id;
+  return (
+    row?.session?.id ??
+    row?.collabRunId ??
+    row?.collabAgent?.id ??
+    row?.toolItem?.id ??
+    row?.diffFile?.path ??
+    row?.label
+  );
 }
 
 export function resolveRowIndex(rows: readonly Choice[], fallback: number, id: string) {

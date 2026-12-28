@@ -13,6 +13,16 @@ def make_expect(master):
         marker = b'' if text.startswith(('\x1b','[pi-chat startup]')) else b'\x1b[?2026l'
         while True:
             start = pending.find(token)
+            # A highlighted label can have style changes inside the expected word.
+            if start < 0 and marker and marker in pending:
+                import re
+                end = 0
+                for frame in pending.split(marker)[:-1]:
+                    end += len(frame)+len(marker)
+                    if token in re.sub(rb'\x1b\[[0-9;]*m',b'',frame):
+                        matched=bytes(pending[:end])
+                        del pending[:end]
+                        return matched
             if start >= 0:
                 end = pending.find(marker, start+len(token))
                 if end >= 0:
@@ -110,6 +120,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         key=hashlib.sha256(('draft:'+os.path.realpath(project)+':new').encode()).hexdigest()
         (local_dir/key).write_text('saved-draft-before-update')
     if sys.argv[1]=='workbench':
+        env['SSH_TTY']='/dev/test'
         subprocess.run(['git','init','-q'],cwd=project,check=True,env=env)
         for name in ('delta-a.txt','delta-b.txt'):
             pathlib.Path(project,name).write_text(name)
@@ -525,6 +536,14 @@ for line in sys.stdin:
             expect('delta')
             send(b'\r')
             expect('Tab Next')
+            send(b'\x06')
+            expect('Page 0/0')
+            send(b'delta')
+            expect('1/1')
+            send(b'\x1b')
+            expect('Ctrl+F')
+            send(b'c')
+            expect('\x1b]52;c;K2RlbHRhLWEudHh0')
             send(b'\t')
             expect('2/2')
             send(b'\x1b')
@@ -594,6 +613,14 @@ for line in sys.stdin:
             assert b'\x1b]52;c;' + base64.b64encode(selected) + b'\x1b\\' in cut
             send(b'after-scroll')
             expect('after-scroll')
+            send(b'\x1b[200~'+b'first\n'*15+b'\x1b[201~')
+            expect('16 lines]')
+            send(b'\x1b[200~'+b'second\n'*18+b'\x1b[201~')
+            expect('19 lines]')
+            send(b'\x1be')  # Alt+E expands the second paste
+            expect('second')
+            send(b'\x1a')
+            expect('19 lines]')
             assert not list(pathlib.Path(home+'/.pi/agent/pi-chat').glob('seen-*'))
         elif sys.argv[1]=='failed':
             # The welcome hint also says "Listener failed". Match the warning itself.

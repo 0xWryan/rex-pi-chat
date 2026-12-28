@@ -584,7 +584,7 @@ export function App({
     clearFeedback,
     viewPicture,
   });
-  const {onRowAction, insertQuote, toggleTool} = createRowActions(actionContext, {
+  const {onRowAction, onChatContext, insertQuote, toggleTool} = createRowActions(actionContext, {
     sessions,
     setExpandedReply,
     setCheck,
@@ -989,6 +989,7 @@ export function App({
     setMenu({
       id,
       kind: 'subagent',
+      loading: hasTraceFile,
       options: initial,
       description: hasTraceFile
         ? tr(`${agent.name} · 正在加载完整轨迹…`, `${agent.name} · Loading trace…`)
@@ -1009,7 +1010,13 @@ export function App({
             ...(back ? {back} : {}),
           });
         })
-        .catch(() => undefined);
+        .catch(() =>
+          setMenu((old) =>
+            old?.id === id
+              ? {...old, loading: false, description: tr('轨迹加载失败', 'Trace unavailable')}
+              : old,
+          ),
+        );
     }
   }
 
@@ -1151,6 +1158,8 @@ export function App({
     chat,
     state,
     pointer,
+    onRowAction,
+    onChatContext,
     scrollPreview,
     agentPanel,
     viewport,
@@ -1184,6 +1193,7 @@ export function App({
 
   function keyInput(input: string, key: Key) {
     if (key.eventType === 'release') return;
+    terminalInput.resetClicks();
     endDraftDrag();
     const route = routeKey(input, key, {
       preview: Boolean(preview),
@@ -1481,7 +1491,11 @@ export function App({
       setSelection(0);
     },
     onSearchClick: ({x}: Point) => {
-      if (panelSearchView && modal) setQuery(panelSearchView.clicked(Math.max(0, x - 2), 0));
+      if (panelSearchView && modal) {
+        const next = panelSearchView.clicked(Math.max(0, x - 2), 0);
+        if (dialog.viewer) dialog.setViewer({...dialog.viewer, query: next});
+        else setQuery(next);
+      }
     },
     onFieldClick: ({x, y}: Point) => {
       if (panelFieldView && modal) setField(panelFieldView.clicked(Math.max(0, x), y));

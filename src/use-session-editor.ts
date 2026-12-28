@@ -10,6 +10,7 @@ import {
 import {maxBytes, recoverDraftFiles, type Attachment} from './attachments.js';
 import type {Chat} from './chat.js';
 import {
+  allFolds,
   createDraftHistory,
   draft,
   edit,
@@ -330,6 +331,8 @@ export function useSessionEditor(
     }
     if (key.ctrl && lower === 's') return toggleStash();
     const next = edit(value, input, key, draftWidth);
+    if (next.text === value.text && allFolds(next).length !== allFolds(value).length)
+      draftHistoryRef.current = recordDraftChange(draftHistoryRef.current, value, next);
     if (next.text !== value.text) {
       historyIndex.current = -1;
       const kind =

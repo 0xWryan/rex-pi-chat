@@ -1,3 +1,4 @@
+import {rankChoices, viewerMatches, revealHit} from './dialog-search.js';
 import {diffLabels, collaborationDetail} from './workbench.js';
 import {tr} from './locale.js';
 import {useCursor} from 'ink';
@@ -80,6 +81,13 @@ export function useDialogLayout(options: PanelOptions) {
   } = options;
   const {layout, small, content, findView, bottom, editor} = viewport;
   const {menu, field, query, selection, codeOffset, outlineRestoreRef} = dialog;
+  const {viewer, previewOffset, setPreviewOffset, setSelection, setCodeOffset} = dialog;
+  const needle = viewer?.query.text;
+  const hits = useMemo(
+    () => (needle ? viewerMatches(menu?.options ?? [], needle) : []),
+    [needle, menu?.options],
+  );
+  const currentHit = hits[viewer?.index ?? 0];
   const {preferredFiles, addReference} = completions;
   const extension = state.dialog;
   const archivedTab = tab === 3;
@@ -116,17 +124,16 @@ export function useDialogLayout(options: PanelOptions) {
   const filtered = useMemo(
     () =>
       searchLabel && filter
-        ? scoped?.filter(
-            (option) =>
-              (historySearch &&
-                option.session &&
-                historyHits?.filter === filter &&
-                historyHits.kind === menu?.kind &&
-                historyHits.archived === archivedTab &&
-                historyHits.ids.has(option.session.id)) ||
-              (option.label + ' ' + (option.detail ?? '') + ' ' + (option.search ?? ''))
-                .toLocaleLowerCase()
-                .includes(filter),
+        ? scoped &&
+          rankChoices(
+            scoped,
+            filter,
+            historySearch &&
+              historyHits?.filter === filter &&
+              historyHits.kind === menu?.kind &&
+              historyHits.archived === archivedTab
+              ? historyHits.ids
+              : undefined,
           )
         : scoped,
     [searchLabel, filter, scoped, historySearch, historyHits, menu?.kind, archivedTab],
@@ -285,6 +292,11 @@ export function useDialogLayout(options: PanelOptions) {
     };
     return {
       sessionHub: historySearch,
+      loading: menu.loading,
+      viewerCount: viewer ? hits.length : undefined,
+      viewerIndex: viewer?.index,
+      viewerHit: currentHit,
+      patch: Boolean(menu.patch),
       inspectOverview: menu.kind === 'inspect',
       sessionTab: tabLabels ? tab : undefined,
       tabLabels,
@@ -345,7 +357,7 @@ export function useDialogLayout(options: PanelOptions) {
                   : historySearch
                     ? tr('此分类暂无会话', 'No sessions here')
                     : undefined,
-      search: searchLabel ? query : undefined,
+      search: viewer?.query ?? (searchLabel ? query : undefined),
       placeholder:
         menu.kind === 'worktreeAdd'
           ? tr('输入新分支 / Worktree 名称（如 feat-ui）', 'New branch / worktree name')
@@ -399,12 +411,15 @@ export function useDialogLayout(options: PanelOptions) {
     collabRun,
     helpDescription,
     searchLabel,
+    viewer,
+    hits,
+    currentHit,
     query,
     codeOffset,
   ]);
 
-  const [previewOffset, setPreviewOffset] = useState(0);
-  useResetOnChange([menu?.id, tab, selection, filter, layout.lane], () => setPreviewOffset(0));
+  useResetOnChange([tab, selection, filter, layout.lane], () => setPreviewOffset(0));
+  useResetOnChange([menu?.id], () => setPreviewOffset(menu?.restoreTop ?? 0));
   const modal = useMemo(
     () => (panel && !small ? measurePanel(layout, panel, selection, previewOffset) : undefined),
     [panel, small, layout, selection, previewOffset],
@@ -416,6 +431,12 @@ export function useDialogLayout(options: PanelOptions) {
       setPreviewOffset((old) => Math.max(0, Math.min(old, split.more ? Infinity : split.top) + delta));
     return true;
   }
+  const viewerWidth = modal?.bodyWidth;
+  useEffect(() => {
+    if (!currentHit || !viewerWidth) return;
+    setSelection(currentHit.row);
+    setCodeOffset((old) => revealHit(old, viewerWidth, currentHit));
+  }, [currentHit, viewerWidth, setSelection, setCodeOffset]);
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
   // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
   useEffect(() => {

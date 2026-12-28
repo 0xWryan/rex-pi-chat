@@ -216,12 +216,17 @@ export function hasTarget(text: string): boolean {
   return HAS_TARGET_PATTERN.test(cleanText(text));
 }
 
-export function targetAt(text: string, column: number): string | undefined {
-  const plain = cleanText(text);
+export function* textTargets(plain: string) {
   for (const match of plain.matchAll(TARGET_PATTERN)) {
     const raw = match[0];
     const label = /^https?:\/\//.test(raw) ? trimUrl(raw) : raw.replace(/[),.;]+$/, '');
-    const left = widthOf(plain.slice(0, match.index));
+    yield {label, start: match.index};
+  }
+}
+export function targetAt(text: string, column: number): string | undefined {
+  const plain = cleanText(text);
+  for (const {label, start} of textTargets(plain)) {
+    const left = widthOf(plain.slice(0, start));
     if (column >= left && column < left + widthOf(label)) return label;
   }
 }

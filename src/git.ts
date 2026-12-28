@@ -302,7 +302,14 @@ export async function gitDiffIndex(cwd: string): Promise<GitDiffFile[]> {
 // Bookmarks live only as long as the diff picker. Never reuse them after a write.
 const bookmarks = new WeakMap<GitDiffFile, {stamp: string; offsets: Map<number, number>}>();
 
-export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit = 1500, signal?: AbortSignal) {
+export async function diffPage(
+  cwd: string,
+  file: GitDiffFile,
+  skip = 0,
+  limit = 1500,
+  signal?: AbortSignal,
+  full = false,
+) {
   signal?.throwIfAborted();
   const fresh = file.section === 'Untracked';
   const path = join(cwd, file.path);
@@ -356,7 +363,8 @@ export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit =
     first = 0;
   // Limit before decoding. readline would buffer an entire minified file
   // before giving the caller a chance to truncate the first line.
-  const head = Buffer.allocUnsafe(8192);
+  const maxCopyBytes = 16 * 1024 * 1024;
+  let head = Buffer.allocUnsafe(8192);
   let used = 0,
     length = 0,
     offset = start;
@@ -375,15 +383,23 @@ export async function diffPage(cwd: string, file: GitDiffFile, skip = 0, limit =
   try {
     for await (const raw of stream) {
       const chunk = raw as Buffer;
+      if (full && offset + chunk.length > maxCopyBytes)
+        throw new Error(tr('Diff 超过 16 MiB，未复制', 'Diff exceeds 16 MiB, nothing copied'));
       if (fresh && chunk.includes(0)) throw new Error(tr('二进制文件', 'Binary file'));
       let pos = 0;
       while (pos < chunk.length) {
-        if (!length && (lines.length >= limit || bytes >= 512000)) {
+        if (!full && !length && (lines.length >= limit || bytes >= 512000)) {
           offsets?.set(count, offset + pos);
           return {lines, more: true, first};
         }
         const lf = chunk.indexOf(10, pos);
         const end = lf < 0 ? chunk.length : lf;
+        const needed = used + end - pos;
+        if (full && needed > head.length) {
+          const larger = Buffer.allocUnsafe(Math.max(needed, Math.min(maxCopyBytes, head.length * 2)));
+          head.copy(larger, 0, 0, used);
+          head = larger;
+        }
         if (used < head.length) used += chunk.copy(head, used, pos, Math.min(end, pos + head.length - used));
         length += end - pos;
         if (lf < 0) break;

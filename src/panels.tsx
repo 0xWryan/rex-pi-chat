@@ -1,9 +1,11 @@
+import {fuzzyMatch} from './dialog-search.js';
 import {tr} from './locale.js';
 import {sessionTabs} from './workbench.js';
 import {Box, Text} from 'ink';
 import {homedir} from 'node:os';
 import {sep} from 'node:path';
-import {memo} from 'react';
+import {memo, useState, useEffect} from 'react';
+import {Spinner} from './spinner.js';
 import pkg from '../package.json' with {type: 'json'};
 
 import type {ExtensionWidget} from './chat.js';
@@ -27,6 +29,7 @@ export const Welcome = memo(function Welcome({
   width,
   height,
   onResume,
+  commandHint = true,
   project,
   setupHint,
   listenStatus,
@@ -34,6 +37,7 @@ export const Welcome = memo(function Welcome({
   width: number;
   height: number;
   onResume: () => void;
+  commandHint?: boolean;
   project?: string;
   setupHint?: boolean;
   listenStatus?: 'online' | 'auto' | 'disabled' | 'failed';
@@ -57,6 +61,13 @@ export const Welcome = memo(function Welcome({
     hints.push(tr('窗口监听失败 · /window 查看提示', 'Listener failed · /window'));
   if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
   const visibleHints = width >= 24 && height >= 12 ? hints.slice(0, height - 11) : [];
+  const keys = [
+    commandHint && tr('Ctrl+K 命令', 'Ctrl+K Commands'),
+    tr('F1 帮助', 'F1 Help'),
+    tr('F2 设置', 'F2 Settings'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const frame = height >= 8;
   const logo = height >= 10 && width >= 52;
   return (
@@ -94,6 +105,7 @@ export const Welcome = memo(function Welcome({
                 <Text color={color.muted}>{'  Ctrl+R'}</Text>
               </HitBox>
             </Box>
+            {logo && widthOf(keys) <= card - 27 && <Text color={color.muted}>{keys}</Text>}
           </Box>
         </Box>
       )}
@@ -157,6 +169,11 @@ export type Choice = {
   action?: () => void;
 };
 export type ChoicePanel = {
+  loading?: boolean;
+  patch?: boolean;
+  viewerCount?: number;
+  viewerIndex?: number;
+  viewerHit?: {row: number; column: number; end: number};
   sessionHub?: boolean;
   inspectOverview?: boolean;
   sessionTab?: number;
@@ -394,8 +411,9 @@ export const Composer = memo(function Composer({
   const shortcuts = tr('/ 命令 · @ 文件', '/ Commands · @ Files');
   const hint = value ? '' : statusHint || (textWidth >= widthOf(shortcuts) + 20 ? shortcuts : '');
   const side = <Text color={rule}>│</Text>;
-  const draftCounter =
-    value && (view.lineCount > 1 || value.length >= 120)
+  const draftCounter = view.canExpand
+    ? tr('Alt+E 展开', 'Alt+E Expand')
+    : value && (view.lineCount > 1 || value.length >= 120)
       ? tr(`${view.lineCount} 行 · ${value.length} 字`, `${view.lineCount} lines · ${value.length} chars`)
       : '';
   const badge = hideBadge ? undefined : modeBadge?.labels.find((label) => widthOf(label) + 6 <= modelOffset);
@@ -446,6 +464,7 @@ export const Composer = memo(function Composer({
                   text={view.rows[index] ?? ''}
                   width={textWidth}
                   isFirstLine={index === 0}
+                  chips={view.chipRanges?.[index]}
                   highlight={view.highlights?.[index]}
                 />
               )}
@@ -696,7 +715,8 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
   const planView = panel.variant === 'plan';
-  const splitMode = !panel.sessionHub && (dashboard || diffView || planView);
+  const wideHub = panel.sessionHub && layout.lane >= 88;
+  const splitMode = panel.sessionHub ? wideHub : dashboard || diffView || planView;
   const targetWidth = panel.compact
     ? 36
     : actions || panel.variant === 'context'
@@ -706,7 +726,9 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
         : planView
           ? 98
           : panel.sessionHub
-            ? 72
+            ? wideHub
+              ? 124
+              : 72
             : dashboard
               ? 92
               : panel.variant === 'picker'
@@ -769,13 +791,27 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const x = layout.laneLeft + Math.floor((layout.lane - width) / 2);
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
+  const selectedOption = panel.options?.[Math.max(0, Math.min(selected, window.maxSelect))];
+  const session = selectedOption?.session;
+  const source =
+    wideHub && session
+      ? [
+          selectedOption.label,
+          [
+            selectedOption.detail,
+            session.messages !== undefined
+              ? tr(session.messages + ' 条消息', session.messages + ' messages')
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          ...(selectedOption.snippet ? ['', tr('搜索命中', 'Search match'), selectedOption.snippet] : []),
+          ...(session.firstPrompt ? ['', tr('首次提问', 'First prompt'), session.firstPrompt] : []),
+          ...(session.preview ? ['', tr('最近内容', 'Recent message'), session.preview] : []),
+        ]
+      : selectedOption?.preview;
   const previewLines = splitActive
-    ? formatSplitPreview(
-        panel.options?.[Math.max(0, Math.min(selected, window.maxSelect))]?.preview,
-        previewWidth,
-        diffView,
-        previewOffset + dashboardRows + 1,
-      )
+    ? formatSplitPreview(source, previewWidth, diffView, previewOffset + dashboardRows + 1)
     : [];
   const previewTop = Math.max(0, Math.min(previewOffset, previewLines.length - dashboardRows));
   const splitPreview = splitActive
@@ -982,19 +1018,81 @@ function matchExcerpt(text: string, query: string, width: number) {
   return start ? '…' + cellWindow(text, start, width - 1) : clip(text, width);
 }
 
-function Matched({text, query}: {text: string; query?: string}) {
-  const needle = query?.trim().toLowerCase();
-  const offset = needle ? text.toLowerCase().indexOf(needle) : -1;
-  if (!needle || offset < 0) return <Text>{text}</Text>;
+function Matched({
+  text,
+  query,
+  exact,
+  active,
+}: {
+  text: string;
+  query?: string;
+  exact?: boolean;
+  active?: number;
+}) {
+  if (!query) return <Text>{text}</Text>;
+  const ranges = exact ? [] : (fuzzyMatch(text, query)?.ranges ?? []);
+  if (exact) {
+    const lower = text.toLowerCase(),
+      needle = query.toLowerCase();
+    if (active === 0 && lower && needle.startsWith(lower) && needle.length > lower.length)
+      ranges.push({start: 0, end: text.length});
+    for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + needle.length))
+      ranges.push({start: i, end: i + needle.length});
+  }
+  let pos = 0;
+  const nodes: React.ReactNode[] = [];
+  for (const {start, end} of ranges) {
+    const selected = active !== undefined && widthOf(text.slice(0, start)) === active;
+    nodes.push(
+      text.slice(pos, start),
+      <Text
+        key={start}
+        bold
+        underline
+        color={selected ? color.canvas : color.codeType}
+        backgroundColor={selected ? color.brand : undefined}
+      >
+        {text.slice(start, end)}
+      </Text>,
+    );
+    pos = end;
+  }
   return (
     <Text>
-      {text.slice(0, offset)}
-      <Text color={color.brand} bold>
-        {text.slice(offset, offset + needle.length)}
-      </Text>
-      {text.slice(offset + needle.length)}
+      {nodes}
+      {text.slice(pos)}
     </Text>
   );
+}
+function ChoiceLabel({
+  text,
+  width,
+  tone,
+  bold,
+  query,
+  exact,
+}: {
+  exact?: boolean;
+  text: string;
+  width: number;
+  tone?: string;
+  bold?: boolean;
+  query?: string;
+}) {
+  return (
+    <Text color={tone} bold={bold} wrap="truncate-end">
+      <Matched text={clip(text, width)} query={query} exact={exact} />
+    </Text>
+  );
+}
+
+function DelayedSpinner() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 150);
+    return () => clearTimeout(timer);
+  }, []);
+  return visible ? <Spinner tone={color.brand} suffix=" " /> : <Text>{'  '}</Text>;
 }
 
 export const DialogPanel = memo(function DialogPanel({
@@ -1065,6 +1163,17 @@ export const DialogPanel = memo(function DialogPanel({
   const addWidth = add ? widthOf(add) + 2 : 0;
   const split = metrics.splitPreview;
   const pageBadge = [
+    panel.viewerCount !== undefined &&
+      (panel.patch ? tr('本页 ', 'Page ') : '') +
+        (panel.viewerCount ? ((panel.viewerIndex ?? 0) % panel.viewerCount) + 1 : 0) +
+        '/' +
+        panel.viewerCount,
+    panel.codeOffset !== undefined &&
+      (
+        (panel.codeOffset ? '‹ ' : '') +
+        (panel.codeOffset ? String(panel.codeOffset + 1) : '') +
+        (options.some((o) => widthOf(o.label) > bodyWidth + panel.codeOffset!) ? ' ›' : '')
+      ).trim(),
     paged && width >= 44 && `${first + 1}-${Math.min(totalOptions, first + count)}/${totalOptions}`,
     split &&
       (split.top || split.more) &&
@@ -1076,7 +1185,8 @@ export const DialogPanel = memo(function DialogPanel({
   ]
     .filter(Boolean)
     .join(' · ');
-  const pageBadgeReserve = pageBadge ? widthOf(pageBadge) + 2 : 0;
+  const loading = panel.loading || (!panel.options && !panel.field && !panel.gauge);
+  const pageBadgeReserve = (pageBadge ? widthOf(pageBadge) + 2 : 0) + (loading ? 2 : 0);
   const title = clip(panel.title ?? '', Math.max(4, width - (paged ? 18 : 12) - pageBadgeReserve - addWidth));
   const rule = '─'.repeat(
     Math.max(0, width - widthOf(title) - (paged ? 17 : 11) - pageBadgeReserve - addWidth),
@@ -1105,9 +1215,22 @@ export const DialogPanel = memo(function DialogPanel({
       ]
     : panel.codeOffset !== undefined
       ? [
-          ['←→', tr('横移', 'Pan')],
-          ['↑↓', tr('滚动', 'Scroll')],
-          ['Esc', tr('关闭', 'Close')],
+          ...(panel.viewerCount !== undefined
+            ? [['Enter/⇧Enter', tr('跳转', 'Jump')]]
+            : [
+                ['Ctrl+F', tr('查找', 'Find')],
+                ['c', tr('复制', 'Copy')],
+                ['←→', tr('横移', 'Pan')],
+              ]),
+          ...(panel.patch && panel.viewerCount === undefined
+            ? [
+                ['[ ]', 'hunk'],
+                ['< >', tr('翻页', 'Page')],
+                ['O', tr('打开', 'Open')],
+                ['R', tr('引用', 'Quote')],
+              ]
+            : []),
+          ['Esc', panel.viewerCount === undefined ? tr('关闭', 'Close') : tr('退出查找', 'End find')],
         ]
       : planView
         ? [
@@ -1146,6 +1269,7 @@ export const DialogPanel = memo(function DialogPanel({
                   ];
   if (metrics.splitPreview && (metrics.splitPreview.more || metrics.splitPreview.top))
     hints.splice(1, 0, ['PgUp/Dn', tr('预览', 'Preview')]);
+  const compactHints = hints.reduce((sum, h) => sum + widthOf(h.join(' ')) + 3, 0) > bodyWidth + 3;
   const short = bodyWidth < (panel.sessionHub ? 38 : 32);
   const labels = panel.tabLabels ?? sessionTabs;
   const tabEdge = (n: number) => Math.round((n * bodyWidth) / labels.length);
@@ -1219,6 +1343,7 @@ export const DialogPanel = memo(function DialogPanel({
     >
       <Row width={width}>
         <Text color={color.borderActive}>┌─ </Text>
+        {loading && <DelayedSpinner />}
         <Text color={color.text} bold>
           {title}
         </Text>
@@ -1400,6 +1525,30 @@ export const DialogPanel = memo(function DialogPanel({
                     <GroupRule key={'head:' + index} label={headings[index]!} width={listWidth} />,
                   );
                 }
+                if (option.session) {
+                  listNodes.push(sessionRow(option, first + index, hovered));
+                  if (option.snippet && metrics.listHeight > count)
+                    listNodes.push(
+                      <HitBox
+                        key={'snippet' + index}
+                        scope="dialog"
+                        layer={LAYER.dialog}
+                        width={listWidth}
+                        height={1}
+                        onPress={() => onChoose(first + index)}
+                      >
+                        <Text color={color.muted}>
+                          {' '}
+                          ↳{' '}
+                          <Matched
+                            text={matchExcerpt(option.snippet, panel.search?.text ?? '', listWidth - 4)}
+                            query={panel.search?.text}
+                          />
+                        </Text>
+                      </HitBox>,
+                    );
+                  return;
+                }
                 listNodes.push(
                   <HitBox
                     key={'opt:' + (first + index)}
@@ -1432,7 +1581,8 @@ export const DialogPanel = memo(function DialogPanel({
                   >
                     <Between
                       left={
-                        <Cut
+                        <ChoiceLabel
+                          query={panel.search?.text}
                           text={option.label}
                           width={labelWidth}
                           tone={
@@ -1451,7 +1601,9 @@ export const DialogPanel = memo(function DialogPanel({
                             (diffView ? (
                               <DiffStatDetail detail={detail} />
                             ) : (
-                              <Text color={color.muted}>{detail}</Text>
+                              <Text color={color.muted}>
+                                <Matched text={detail} query={panel.search?.text} />
+                              </Text>
                             ))}
                           {option.active && <Text color={color.text}> ✓</Text>}
                         </Box>
@@ -1493,7 +1645,9 @@ export const DialogPanel = memo(function DialogPanel({
                               {hl.after}
                             </Text>
                           ) : (
-                            <Cut
+                            <ChoiceLabel
+                              query={panel.search?.text}
+                              exact
                               text={pLine?.text ?? ''}
                               width={previewWidth}
                               tone={pLine ? color[pLine.tone] : color.secondary}
@@ -1601,12 +1755,24 @@ export const DialogPanel = memo(function DialogPanel({
                                     {hl.after}
                                   </Text>
                                 ) : (
-                                  <Text color={color[option.tone ?? 'text']}>{shown}</Text>
+                                  <Text color={color[option.tone ?? 'text']}>
+                                    <Matched
+                                      text={shown}
+                                      query={panel.search?.text}
+                                      exact
+                                      active={
+                                        panel.viewerHit?.row === first + index
+                                          ? panel.viewerHit.column - panel.codeOffset
+                                          : undefined
+                                      }
+                                    />
+                                  </Text>
                                 );
                               })()
                             ) : (
                               <Box width={hasDetailCol ? labelCol : undefined}>
-                                <Cut
+                                <ChoiceLabel
+                                  query={panel.search?.text}
                                   text={option.label}
                                   width={Math.max(1, labelWidth)}
                                   tone={
@@ -1620,12 +1786,20 @@ export const DialogPanel = memo(function DialogPanel({
                                 />
                               </Box>
                             )}
-                            {hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
+                            {hasDetailCol && detail && (
+                              <Text color={color.muted}>
+                                <Matched text={detail} query={panel.search?.text} />
+                              </Text>
+                            )}
                           </Box>
                         }
                         right={
                           <Box>
-                            {!hasDetailCol && detail && <Text color={color.muted}>{detail}</Text>}
+                            {!hasDetailCol && detail && (
+                              <Text color={color.muted}>
+                                <Matched text={detail} query={panel.search?.text} />
+                              </Text>
+                            )}
                             {option.active && <Text color={color.text}>✓</Text>}
                           </Box>
                         }
@@ -1660,7 +1834,7 @@ export const DialogPanel = memo(function DialogPanel({
                 hints.map(([key, label]) => (
                   <Text key={key} color={color.secondary} bold>
                     {key}
-                    {!short && (
+                    {!short && !compactHints && (
                       <Text color={color.muted} bold={false}>
                         {' '}
                         {label}

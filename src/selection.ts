@@ -1,3 +1,4 @@
+import {wordBounds} from './editor.js';
 import type {Point} from './pointer.js';
 import type {ChatRow} from './views.js';
 import {cleanText, clip, fastCharWidth, widthOf} from './text.js';
@@ -83,6 +84,23 @@ function rowDisplayGeometry(row: ChatRow, width: number) {
   const budget = row.bubble?.textWidth ?? Math.max(1, width - prefix - suffix);
   const shift = row.codeLine !== undefined ? 2 : (row.indent ?? 0);
   return {prefix, budget, shift};
+}
+
+export function clickText(row: ChatRow, width: number, x: number, line: boolean) {
+  if (row.skipSelection || row.code || row.copy || row.errorAction) return '';
+  const {body, prefix, shift} = rowSearchInfo(row, width);
+  if (line) return body;
+  if (row.table) return row.table.cells[tableColAt(row.table, x, prefix)]?.trim() ?? '';
+  let column = prefix + shift;
+  if (x < column) return '';
+  for (const {segment, index} of segments.segment(body)) {
+    column += widthOf(segment);
+    if (column > x) {
+      const bounds = wordBounds(body, index);
+      return body.slice(bounds.start, bounds.end);
+    }
+  }
+  return '';
 }
 
 function tableColAt(meta: NonNullable<ChatRow['table']>, x: number, prefix: number): number {

@@ -165,6 +165,7 @@ test('Git lists untracked files after 50 and pages literal paths', async (t) => 
   assert.ok(files.every((f) => !('lines' in f)));
   const literal = files.find((f) => f.path === '[literal]');
   const page = await diffPage(cwd, literal);
+  assert.equal((await diffPage(cwd, literal, 0, Infinity, undefined, true)).lines.length, 1520);
   assert.ok(page.more);
   assert.equal((await diffPage(cwd, literal, page.lines.length)).lines.length, 20);
   await assert.rejects(
@@ -312,6 +313,9 @@ test('diff pages cap long lines, preserve UTF-8 and invalidate offsets on write'
   const page = await diffPage(cwd, file, 0, 1);
   assert.ok(page.more);
   assert.equal(page.lines[0].length, 8194);
+  const full = await diffPage(cwd, file, 0, Infinity, undefined, true);
+  assert.equal(full.lines[0].length, 1 + 2 ** 20);
+  assert.deepEqual(full.lines.slice(1), ['+第二行', '+third']);
   assert.deepEqual((await diffPage(cwd, file, 1)).lines, ['+第二行', '+third']);
   await writeFile(path, 'new\nreplacement');
   assert.deepEqual((await diffPage(cwd, file, 1)).lines, ['+replacement']);

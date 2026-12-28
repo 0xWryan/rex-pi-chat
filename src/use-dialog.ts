@@ -13,7 +13,7 @@ import {callPeer, type PeerInfo} from './peer-bus.js';
 import {openProjectFile} from './references.js';
 import {readLocal, writeLocal, renameStoredSession, type Session} from './sessions.js';
 import type {SubagentAgent} from './subagents.js';
-import {errorText, oneLine} from './text.js';
+import {errorText, oneLine, cleanText} from './text.js';
 import type {ShowFeedback} from './use-session-editor.js';
 import {diffLabels, diffTabs, resolveRowIndex, rowIdentity, toolDetail} from './workbench.js';
 import {splitWorkspace, type rexContext} from './workspace.js';
@@ -22,6 +22,8 @@ export function useDialogState() {
   const [menu, setMenu] = useState<Menu>();
   const [selection, setSelection] = useState(0);
   const [codeOffset, setCodeOffset] = useState(0);
+  const [viewer, setViewer] = useState<{id: number; query: Draft; index: number}>();
+  const [previewOffset, setPreviewOffset] = useState(0);
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
   const serial = useRef(0);
@@ -43,6 +45,10 @@ export function useDialogState() {
     setSelection,
     codeOffset,
     setCodeOffset,
+    previewOffset,
+    setPreviewOffset,
+    viewer: viewer?.id === menu?.id ? viewer : undefined,
+    setViewer,
     query,
     setQuery,
     field,
@@ -93,6 +99,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     setOffset,
     inspectSubagent,
   } = context;
+  const copyingDiff = useRef<number | undefined>(undefined);
   const diffLoad = useRef<{id: number; controller: AbortController} | undefined>(undefined);
   useEffect(() => {
     const active = diffLoad.current;
@@ -100,14 +107,30 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     return () => active?.controller.abort();
   }, [menu?.id]);
   // Follow sessions and delegations across live reordering, including a return from detail.
+  const initialSelection = useRef<{menu: number; tab: number; index: number}>(undefined);
   const previousRow = useRef<{menu: number; tab: number; filter: string; index: number; id: string}>(
     undefined,
   );
   useLayoutEffect(() => {
     const old = previousRow.current;
     const rows = panel?.options;
-    if (!menu || (!panel?.sessionHub && menu.kind !== 'collab') || !rows?.length) {
-      previousRow.current = undefined;
+    if (menu && panel?.search && panel.codeOffset === undefined && !filter && rows?.length) {
+      const saved = initialSelection.current;
+      if (saved?.menu === menu.id && saved.tab === tab && old?.filter) {
+        const restored = Math.min(saved.index, rows.length - 1);
+        setSelection(restored);
+        previousRow.current = undefined;
+        return;
+      }
+      initialSelection.current = {menu: menu.id, tab, index: safeSelection};
+    }
+    if (
+      !menu ||
+      panel?.codeOffset !== undefined ||
+      (!panel?.sessionHub && menu.kind !== 'collab' && !panel?.search) ||
+      !rows?.length
+    ) {
+      if (!menu || !panel?.search) previousRow.current = undefined;
       return;
     }
     const follow =
@@ -123,7 +146,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       const id = rowIdentity(panel?.options?.[index]);
       if (id) previousRow.current = {menu: menuId, tab, filter, index, id};
     }
-    setMenu({...previous, id: menuId});
+    setMenu({...previous, id: menuId, restoreTop: index === safeSelection ? dialog.previewOffset : 0});
     setQuery(search);
     setSelection(index);
     setCodeOffset(0);
@@ -217,7 +240,8 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
             tr('Tab 下一项 · Shift+Tab 上一项 · Esc 返回', 'Tab Next · Shift+Tab Prev · Esc Back'),
           step: (delta) => review((position + delta + list.length) % list.length),
           back: () => restoreList(menu, query, position),
-          options: [{label: '…'}],
+          loading: true,
+          options: undefined,
         });
         diffLoad.current?.controller.abort();
         const controller = new AbortController();
@@ -229,12 +253,11 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
                 ? old
                 : {
                     ...old,
-                    description:
-                      old.description +
-                      ' · [ ] hunk · O · R ' +
-                      tr('引用', 'quote') +
-                      (skip ? ' · <' : '') +
-                      (more ? ' · >' : ''),
+                    loading: false,
+                    fullDiff: async () =>
+                      (
+                        await diffPage(chat.options.cwd, file, 0, Infinity, controller.signal, true)
+                      ).lines.join('\n'),
                     options: diffChoices(lines.length ? lines : ['(empty)']),
                     patch: {
                       path: file.path,
@@ -249,7 +272,9 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
             );
           })
           .catch((err) =>
-            setMenu((old) => (old?.id === id ? {...old, options: [{label: oneLine(errorText(err))}]} : old)),
+            setMenu((old) =>
+              old?.id === id ? {...old, loading: false, options: [{label: oneLine(errorText(err))}]} : old,
+            ),
           );
       };
       return review(index);
@@ -287,6 +312,48 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       insertAt,
     } = actions;
     if (!panel) return;
+    if (menu && !extension && panel.codeOffset !== undefined && modal) {
+      const {viewer, setViewer} = dialog;
+      if (key.ctrl && input.toLowerCase() === 'f') {
+        setViewer(viewer ? undefined : {id: menu.id, query: draft(), index: 0});
+        return;
+      }
+      if (viewer) {
+        if (key.escape || (key.ctrl && input === 'c')) return setViewer(undefined);
+        if (key.return) {
+          const n = panel.viewerCount || 1;
+          return setViewer({...viewer, index: (viewer.index + (key.shift ? n - 1 : 1)) % n});
+        }
+        if (!key.upArrow && !key.downArrow && !key.pageUp && !key.pageDown) {
+          const next = edit(viewer.query, input, key, modal.bodyWidth - 2);
+          return setViewer({
+            ...viewer,
+            query: next,
+            index: next.text === viewer.query.text ? viewer.index : 0,
+          });
+        }
+      } else if (!key.ctrl && !key.meta && input === 'c') {
+        if (menu.loading || !panel.options?.length || key.eventType === 'repeat') return;
+        const copied = () => showFeedback(tr('已复制全文', 'Copied full text'), 'success');
+        if (menu.fullDiff) {
+          if (copyingDiff.current === menu.id) return;
+          copyingDiff.current = menu.id;
+          void menu
+            .fullDiff()
+            .then((text) => {
+              if (serial.current === menu.id) copyText(text, copied);
+            })
+            .catch((err) => {
+              if (serial.current === menu.id) showFeedback(errorText(err), 'warning');
+            })
+            .finally(() => {
+              if (copyingDiff.current === menu.id) copyingDiff.current = undefined;
+            });
+        } else
+          copyText(menu.sourceText ?? panel.options.map((row) => cleanText(row.label)).join('\n'), copied);
+        return;
+      }
+    }
     if (
       key.return &&
       (key.ctrl || key.shift || key.meta || key.eventType === 'repeat') &&

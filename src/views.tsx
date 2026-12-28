@@ -1,3 +1,4 @@
+import {textTargets} from './references.js';
 import {tr} from './locale.js';
 import {Box, Text} from 'ink';
 import {memo, type ReactNode} from 'react';
@@ -20,6 +21,7 @@ import {Spinner} from './spinner.js';
 import {workflowPreview, workflowResult} from './subagent-presentation.js';
 import {
   clip,
+  cleanText,
   formatDuration,
   modelName,
   oneLine,
@@ -28,6 +30,7 @@ import {
   shortTokens,
   thinkingName,
   tokenizePromptLine,
+  unstyledRuns,
   widthOf,
   wrap,
   wrapRows,
@@ -144,13 +147,45 @@ export function Row({
   );
 }
 
+function linkText(text: string) {
+  const plain = cleanText(text);
+  let start = 0;
+  const parts: ReactNode[] = [];
+  const runs = unstyledRuns(text);
+  let run = runs.next().value;
+  for (const target of textTargets(plain)) {
+    while (run && run.end <= target.start) run = runs.next().value;
+    if (!run) break;
+    if (target.start < run.visible || target.start + target.label.length > run.end) continue;
+    const pos = run.raw + target.start - run.visible;
+    if (!text.startsWith(target.label, pos)) continue;
+    parts.push(
+      text.slice(start, pos),
+      <Text key={pos} color={color.codeType} underline>
+        {target.label}
+      </Text>,
+    );
+    start = pos + target.label.length;
+  }
+  return start ? (
+    <>
+      {parts}
+      {text.slice(start)}
+    </>
+  ) : (
+    text
+  );
+}
+
 export function Cut({
   text,
   width,
   tone = color.text,
   bold = false,
   italic = false,
+  links = false,
 }: {
+  links?: boolean;
   text: string;
   width: number;
   tone?: string;
@@ -159,7 +194,7 @@ export function Cut({
 }) {
   return (
     <Text color={tone} bold={bold} italic={italic} wrap="truncate-end">
-      {clip(text, width)}
+      {links ? linkText(clip(text, width)) : clip(text, width)}
     </Text>
   );
 }
@@ -170,7 +205,9 @@ export function PromptText({
   isFirstLine = false,
   bold = false,
   highlight,
+  chips,
 }: {
+  chips?: {start: number; end: number}[];
   highlight?: {start: number; end: number};
   text: string;
   width: number;
@@ -190,7 +227,7 @@ export function PromptText({
     );
   }
   if (!shown) return null;
-  const tokens = tokenizePromptLine(shown, isFirstLine);
+  const tokens = tokenizePromptLine(shown, isFirstLine, chips);
   if (tokens.length === 1 && tokens[0]!.kind === 'plain') {
     return (
       <Text color={color.text} bold={bold} wrap="truncate-end">
@@ -201,6 +238,12 @@ export function PromptText({
   return (
     <Text wrap="truncate-end">
       {tokens.map((tok, idx) => {
+        if (tok.kind === 'chip')
+          return (
+            <Text key={idx} bold backgroundColor={color.selected} color={color.codeType}>
+              {tok.text}
+            </Text>
+          );
         if (tok.kind === 'command')
           return (
             <Text key={idx} color={color.inlineCode} bold>
@@ -2089,13 +2132,13 @@ export const TranscriptRow = memo(function TranscriptRow({
               </Text>
             ) : (
               <HitBox
-                width={4}
+                width={5}
                 height={1}
                 aria-role="button"
                 aria-label={tr('查看回复统计', 'Show reply stats')}
                 onPress={onStats}
               >
-                <Text color={color.muted}>···</Text>
+                <Text color={color.codeType}>[···]</Text>
               </HitBox>
             ))}
         </Box>
@@ -2143,6 +2186,7 @@ export const TranscriptRow = memo(function TranscriptRow({
           highlighted ?? (
             <Cut
               text={row.text}
+              links={Boolean(onPress && !row.tool && !row.supervisor && !row.turnFiles)}
               width={Math.max(1, width - prefix - suffix)}
               tone={row.tone}
               bold={row.bold}

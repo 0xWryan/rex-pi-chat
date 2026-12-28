@@ -379,6 +379,23 @@ function applyAnsi(styles: Map<SgrSlot, string>, sequence: string): void {
   else applySgr(styles, sequence);
 }
 
+// Map visible UTF-16 offsets back to raw runs, excluding styled text and OSC 8 labels.
+export function* unstyledRuns(text: string) {
+  const styles = new Map<SgrSlot, string>();
+  let visible = 0,
+    raw = 0;
+  while (raw < text.length) {
+    const esc = text.indexOf('\x1b', raw);
+    const end = esc < 0 ? text.length : esc;
+    if (end > raw && !styles.size) yield {raw, visible, end: visible + end - raw};
+    visible += end - raw;
+    if (esc < 0) return;
+    raw = scanAnsiEnd(text, esc);
+    if (raw <= esc) return;
+    applyAnsi(styles, text.slice(esc, raw));
+  }
+}
+
 const SGR_DIRECT = new Map<number, [SgrSlot, string]>([
   [1, ['bold', '\x1b[1m']],
   [2, ['dim', '\x1b[2m']],
@@ -914,7 +931,7 @@ export function modelName(model: {id: string; name?: string} | undefined): strin
   return model && hasSelectedModel(model) ? oneLine(model.name || model.id) : tr('选择模型', 'Choose model');
 }
 
-export type PromptToken = {text: string; kind: 'plain' | 'command' | 'mention' | 'shell'};
+export type PromptToken = {text: string; kind: 'plain' | 'command' | 'mention' | 'shell' | 'chip'};
 
 const PROMPT_TOKEN_RE =
   /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))(?:\/[a-zA-Z0-9_-]+(?![/.])|@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+))/gu;
@@ -922,7 +939,23 @@ const PROMPT_MENTION_RE =
   /(?:^|(?<=[\s\p{Script=Han}，。！？、；：（）]))@(?:"[^"\n]+"|[^\s,，。！？；：()（）]+)/gu;
 
 // Tokenize a single already-clipped prompt line for inline highlighting without altering cell widths.
-export function tokenizePromptLine(line: string, isFirstLine: boolean): PromptToken[] {
+export function tokenizePromptLine(
+  line: string,
+  isFirstLine: boolean,
+  chips?: {start: number; end: number}[],
+): PromptToken[] {
+  if (chips?.length) {
+    const parts: PromptToken[] = [];
+    let pos = 0;
+    for (const {start, end} of chips) {
+      parts.push(...tokenizePromptLine(line.slice(pos, start), isFirstLine && pos === 0), {
+        text: line.slice(start, end),
+        kind: 'chip',
+      });
+      pos = end;
+    }
+    return parts.concat(tokenizePromptLine(line.slice(pos), false));
+  }
   if (!line) return [];
   const hasSlash = line.includes('/');
   const hasAt = line.includes('@');
