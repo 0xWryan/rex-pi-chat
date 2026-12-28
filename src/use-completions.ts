@@ -60,8 +60,8 @@ export function useCompletions({
   const mentionFilesLoadedAt = useRef(0);
   // Built-in + Pi dynamic slash commands for autocomplete
   const allSlashItems = useMemo(
-    () => slashItems(state.commands, Boolean(workspace)),
-    [state.commands, workspace],
+    () => slashItems(state.commands, Boolean(workspace), state.commandsReady),
+    [state.commands, workspace, state.commandsReady],
   );
 
   const slash = useMemo(() => slashAtCursor(value), [value]);

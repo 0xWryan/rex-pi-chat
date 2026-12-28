@@ -44,6 +44,7 @@ export function chatActivity(items: readonly Item[]) {
 }
 
 export type MenuKind =
+  | 'review'
   | 'draft'
   | 'taskLog'
   | 'tasks'
@@ -92,6 +93,7 @@ export type MenuKind =
   | 'supervisor';
 
 export type Menu = {
+  reviewKey?: (input: string, key: import('ink').Key, selected?: import('./panels.js').Choice) => boolean;
   sourceText?: string;
   loading?: boolean;
   restoreTop?: number;
@@ -115,6 +117,7 @@ export type Menu = {
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
+  review: tr('代码审查', 'Code review'),
   draft: tr('输入框', 'Input'),
   taskLog: tr('后台日志', 'Job output'),
   tasks: tr('后台任务', 'Background jobs'),

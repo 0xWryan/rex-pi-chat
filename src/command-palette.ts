@@ -5,8 +5,14 @@ import {tr} from './locale.js';
 import type {Choice, SlashItem} from './panels.js';
 import {oneLine} from './text.js';
 
-export function slashItems(commands: Snapshot['commands'], hasWorkspace: boolean): SlashItem[] {
+export function slashItems(
+  commands: Snapshot['commands'],
+  hasWorkspace: boolean,
+  ready = false,
+): SlashItem[] {
   const builtins = builtinSlashItems(hasWorkspace);
+  if (ready && !commands.some((c) => c.name.toLowerCase() === 'review'))
+    builtins.push({command: '/review', description: tr('代码审查', 'Code review')});
   const seen = new Set(builtins.map((item) => item.command));
   const dynamic: SlashItem[] = [];
   for (const cmd of commands) {

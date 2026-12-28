@@ -67,6 +67,7 @@ export type Snapshot = {
   items: Item[];
   sessions: Session[];
   commands: SlashCommand[];
+  commandsReady?: boolean;
   branch?: GitHead;
   git?: GitStatus;
   dialog?: Dialog;
@@ -1080,6 +1081,7 @@ export class Chat {
       phase: 'connecting',
       activity: 'Reloading Pi…',
       commands: [],
+      commandsReady: false,
       modelNames: new Map(),
       notice: undefined,
       dialog: undefined,
@@ -1406,7 +1408,7 @@ export class Chat {
       .then(({commands}) => {
         if (rpc !== this.rpc || this.disposed) return;
         mark?.('commands');
-        this.set({commands});
+        this.set({commands, commandsReady: true});
         return commands;
       })
       .catch(() => {

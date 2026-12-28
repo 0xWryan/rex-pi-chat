@@ -36,7 +36,7 @@ export const reviewPi: Reviewer = async (model, prompt, signal) => {
       });
       if (
         typeof selected.apiKey === 'string' &&
-        /^[A-Z][A-Z0-9_]+$/.test(selected.apiKey) &&
+        /^[A-Z][A-Z0-9_]*_(?:KEY|TOKEN)$/.test(selected.apiKey) &&
         process.env[selected.apiKey]
       )
         env[selected.apiKey] = process.env[selected.apiKey]!;

@@ -1,4 +1,5 @@
 import {useSessionActions} from './session-actions.js';
+import {useReview} from './use-review.js';
 import {useWorkbenchMenus} from './use-workbench-menus.js';
 import {sessionRows, sessionTabs, diffLabels, toolTabs} from './workbench.js';
 import {controlLetters, defaultControls, type Shortcut} from './shortcuts.js';
@@ -1066,7 +1067,9 @@ export function App({
     void chat.stop();
   }
 
+  const review = useReview(actionContext);
   const {submit, runBuiltin, runWithDraft, planWarning, chooseSlash} = useCommandActions(actionContext, {
+    review: review.open,
     planMode,
     setPlanMode,
     pendingPlanReviewRef,
@@ -1128,6 +1131,7 @@ export function App({
 
   function requestQuit(saved: Draft = value) {
     const risk =
+      review.running ||
       jobs.list.some((j) => !j.end) ||
       busy ||
       state.asyncSubagents?.runs.some((r) => ['running', 'queued'].includes(r.state ?? '')) ||
@@ -1150,6 +1154,10 @@ export function App({
       return;
     }
     sessionEditor.saveBeforeQuit(saved);
+    if (review.running) {
+      void review.close()?.finally(() => exit());
+      return;
+    }
     exit();
   }
 
@@ -1449,6 +1457,8 @@ export function App({
   useInput(keyInput);
 
   const callbacks = {
+    reviewRunning: review.running,
+    onReview: review.open,
     onRowAction,
     onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
     insertQuote,

@@ -174,6 +174,61 @@ for line in sys.stdin:
     try:
         if startup:
             expect('Edit draft')
+            if sys.argv[1]=='startup-review':
+                import http.server, threading
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                        assert 'sample.txt' in str(data) and not data.get('tools')
+                        finding=dict(severity='P1',path='sample.txt',line=1,side='new',title='fix item',description='impact',evidence='sample')
+                        content=json.dumps(dict(schemaVersion=1,summary='fixture',findings=[finding]))
+                        self.send_response(200)
+                        self.send_header('Content-Type','text/event-stream')
+                        self.end_headers()
+                        for delta,reason in [({'role':'assistant','content':content},None),({},'stop')]:
+                            msg=dict(id='local',object='chat.completion.chunk',model='mock',choices=[dict(index=0,delta=delta,finish_reason=reason)])
+                            self.wfile.write(('data: '+json.dumps(msg)+'\n\n').encode())
+                        self.wfile.write(b'data: [DONE]\n\n')
+                server=http.server.HTTPServer(('127.0.0.1',0),Handler)
+                threading.Thread(target=server.serve_forever,daemon=True).start()
+                agent=pathlib.Path(home,'.pi','agent')
+                agent.mkdir(parents=True,exist_ok=True)
+                provider=dict(baseUrl='http://127.0.0.1:'+str(server.server_port)+'/v1',api='openai-completions',apiKey='dummy',models=[dict(id='mock',name='Mock',contextWindow=32000,maxTokens=4096)])
+                (agent/'models.json').write_text(json.dumps(dict(providers=dict(test=provider))))
+                subprocess.run(['git','init','-q'],cwd=project,env=env,check=True)
+                pathlib.Path(project,'sample.txt').write_text('sample')
+                subprocess.run(['git','add','sample.txt'],cwd=project,env=env,check=True)
+                gate.touch()
+                expect('Mock Model')
+                send(b'/code-review')
+                expect('/code-review')
+                send(b'\r')
+                expect('Working tree')
+                send(b'\r')
+                expect('sample.txt')
+                send(b'\r')
+                expect('fix item',12)
+                send(b'/')
+                time.sleep(.12)
+                send(b'fix item')
+                time.sleep(.12)
+                send(b'\r')
+                time.sleep(.12)
+                send(b' ')
+                expect('☑')
+                send(b'f')
+                expect('Preview draft')
+                send(b'\x1b[B')
+                time.sleep(.12)
+                send(b'\r')
+                expect('accepted')
+                assert not sent.exists()
+                send(b'\x11')
+                expect('Ctrl+Q')
+                send(b'\x11')
+                expect('[pi-chat startup] rpc_start=')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
             if sys.argv[1] in ('startup-queue','startup-queue-error'):
                 gate.touch()
                 expect('Mock Model')
@@ -492,6 +547,16 @@ for line in sys.stdin:
             assert not list(profile.glob('seen-*'))
             if b'Session details' not in screen: expect('Session details')
             # Open the footer menu at the right edge of the 100x30 workbench.
+            send(b'/code-review')
+            expect('/code-review')
+            send(b'\r')
+            expect('Working tree')
+            send(b'\r')
+            expect('delta-a.txt')
+            send(b'\x1b')
+            expect('Working tree')
+            send(b'\x1b')
+            expect('pi-chat pi')
             send(b'\x1b[<0;95;29M\x1b[<0;95;29m')
             expect('More actions')
             send(b'\x1b')
@@ -769,6 +834,7 @@ for (const mode of [
   'session-drafts',
   'chat-scroll',
   'startup-send',
+  'startup-review',
   'startup-retry',
   'startup-edit',
   'startup-cancel',

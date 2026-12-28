@@ -377,6 +377,7 @@ export function useDialogLayout(options: PanelOptions) {
               menu.kind === 'plan'
             ? menu.kind
             : historySearch ||
+                menu.kind === 'review' ||
                 menu.kind === 'tasks' ||
                 menu.kind === 'files' ||
                 menu.kind === 'tools' ||
