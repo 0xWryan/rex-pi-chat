@@ -387,7 +387,8 @@ export function recoverPrompt(content: unknown): {text: string; files: Attachmen
         if (size > maxText) throw new Error(tr('文本附件不能超过 128 KiB', 'Text exceeds 128 KiB'));
         files.push({name: oneLine(basename(doc.name)), size, text: doc.content});
       }
-      text = [text.slice(0, start).trimEnd(), trailing].filter(Boolean).join('\n\n');
+      // Remove only the separator inserted by attachmentPayload, preserving user whitespace.
+      text = [text.slice(0, start).replace(/\n\n$/, ''), trailing].filter(Boolean).join('\n\n');
     }
   }
   if (files.reduce((n, f) => n + f.size, 0) > maxBytes)

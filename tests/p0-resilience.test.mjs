@@ -9,6 +9,8 @@ import {render} from 'ink';
 import {createElement, useSyncExternalStore} from 'react';
 
 import {Chat} from '../dist/chat.js';
+import {createRowActions} from '../dist/row-actions.js';
+import {attachmentPayload} from '../dist/attachments.js';
 import {draft} from '../dist/editor.js';
 import {useSessionEditor} from '../dist/use-session-editor.js';
 
@@ -418,6 +420,7 @@ test('P0-3 & P1-4: stop() recovers cleanly when prompt ack is missing, isolates 
     '        }',
     '        ok({disposition: "started"});',
     '        send({type: "agent_start"});',
+    '        if (req.message === "after-missing-settle") send({type: "agent_settled", aborted: true});',
     '        break;',
     '      default: ok();',
     '    }',
@@ -494,6 +497,21 @@ test('P0-3 & P1-4: stop() recovers cleanly when prompt ack is missing, isolates 
   await writeFile(modeFile, '');
   void pLateStart;
 
+  // A late ack or start can arrive after abort was acknowledged, with no final event.
+  for (const signal of ['late-ack', 'late-start']) {
+    assert.equal(await chat.reload(), true);
+    void chat.prompt('never-ack-no-settle-' + signal);
+    await chat.stop();
+    assert.equal(chat.snapshot().phase, 'stopping');
+    await writeFile(lateGate, signal);
+    await waitFor(() => chat.snapshot().phase === 'ready', 1000);
+    assert.match(chat.snapshot().notice?.text ?? '', /结束事件|completion event/);
+    await chat.prompt('after-missing-settle');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(chat.snapshot().phase, 'working');
+    await chat.stop();
+  }
+
   // Case D: get_state cannot confirm idle (fails or still streaming) -> enters offline with draft preserved and reload() recovers.
   for (const fault of ['state-fail', 'still-streaming']) {
     await writeFile(modeFile, fault);
@@ -531,6 +549,93 @@ test('P0-3 & P1-4: stop() recovers cleanly when prompt ack is missing, isolates 
   assert.equal(chatSlow.snapshot().phase, 'ready');
   assert.equal(chatSlow.snapshot().draft?.text, 'never-ack-reload');
   await pSlow;
+});
+
+test('failed prompt menu resends original content once in place and rejects stale actions', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-retry-'));
+  const log = join(dir, 'requests');
+  const fixture = await makeFixture(dir, 'pi', [
+    'const send = obj => console.log(JSON.stringify(obj));',
+    'require("node:readline").createInterface({input: process.stdin}).on("line", line => {',
+    '  const req = JSON.parse(line);',
+    '  require("node:fs").appendFileSync(' + JSON.stringify(log) + ', line + "\\n");',
+    '  const ok = data => send({type:"response", command:req.type, id:req.id, success:true, data});',
+    '  if (req.type === "get_state") return ok({sessionId:"A",messageCount:0});',
+    '  if (req.type === "get_entries") return ok({entries:[],leafId:null});',
+    '  if (req.type === "get_commands") return ok({commands:[]});',
+    '  if (req.type !== "prompt") return ok();',
+    '  ok({disposition:"started"});',
+    '  send({type:"agent_start"});',
+    '  send({type:"message_end",message:{role:"user",content:[{type:"text",text:req.message},...req.images]}});',
+    '  send({type:"message_end",message:{role:"assistant",stopReason:"error",content:[],errorMessage:"failed"}});',
+    '  send({type:"agent_settled",aborted:false});',
+    '});',
+  ]);
+  const chat = new Chat({cwd: dir, executable: fixture});
+  t.after(async () => {
+    await chat.close();
+    await rm(dir, {recursive: true, force: true});
+  });
+  await chat.start();
+  const files = [
+    {name: 'a.txt', text: 'content', size: 7},
+    {name: 'a.png', image: {type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo='}, size: 8},
+  ];
+  const text = '原文\n第二行  \n';
+  await chat.prompt(text, files);
+  await waitFor(() => chat.snapshot().phase === 'ready' && chat.snapshot().items.some((i) => i.failed));
+  const state = chat.snapshot();
+  let menu;
+  const rows = createRowActions(
+    {
+      chat,
+      state,
+      items: state.items,
+      dialog: {
+        showOptions: (kind, options) => {
+          menu = options;
+        },
+      },
+      setOffset: () => {},
+      viewport: {},
+      sessionEditor: {},
+      guardReady: () => chat.snapshot().phase === 'ready',
+      showFeedback: () => {},
+    },
+    {},
+  );
+  await rows.onRowAction({bubble: {turn: 0}, anchor: state.items.findIndex((i) => i.failed)}, 'info');
+  const retry = menu.find((o) => o.label === '重试');
+  retry.action();
+  assert.deepEqual(
+    menu.map((o) => o.label),
+    ['取消', '在当前会话重发原文', '分叉并重新发送'],
+  );
+  menu[0].action();
+  retry.action();
+  const resend = menu[1].action;
+  resend();
+  resend();
+  await waitFor(
+    () => chat.snapshot().phase === 'ready' && chat.snapshot().items.filter((i) => i.failed).length === 2,
+  );
+  assert.equal(chat.snapshot().state.sessionId, 'A');
+  assert.equal(chat.snapshot().draft, undefined);
+  retry.action();
+  const stale = menu;
+  retry.action();
+  const staleFork = menu;
+  await chat.reload();
+  stale[1].action();
+  staleFork[2].action();
+  assert.equal(chat.snapshot().phase, 'ready');
+  const calls = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(!calls.some((c) => c.type === 'fork'));
+  const payload = attachmentPayload(text, files);
+  assert.deepEqual(
+    calls.filter((c) => c.type === 'prompt').map(({message, images}) => ({message, images})),
+    [payload, payload],
+  );
 });
 
 test('P0-01: prompt with attachments recovers original text and files on both explicit rejection and mid-flight disconnect without auto-resending', async (t) => {

@@ -172,6 +172,7 @@ export class Chat {
   private reloading = false;
   private legacyTimer?: NodeJS.Timeout;
   private stopTimer?: NodeJS.Timeout;
+  private stopCheck = 0;
   private flushTimer?: NodeJS.Timeout;
   private pendingActivity?: string;
   private disposed = false;
@@ -318,6 +319,7 @@ export class Chat {
         this.preflightStopRequested = false;
         if (result?.disposition === 'started' || this.runStarted) {
           void rpc.call({type: 'abort'}).catch(() => undefined);
+          this.armStopWatchdog(runEpoch, sessionEpoch, rpc);
           return true;
         }
         this.activeWork = undefined;
@@ -991,6 +993,24 @@ export class Chat {
   async forkAtEntry(entryId: string): Promise<boolean> {
     if (this.value.phase !== 'ready') return false;
     return this.createBranch('fork', entryId);
+  }
+
+  retryInPlace(item: Item) {
+    if (this.disposed || this.value.phase !== 'ready' || !this.value.items.includes(item)) return;
+    try {
+      const content = this.transcript.failedPrompt(item);
+      if (!content) throw new Error(tr('找不到原始消息', 'Original message missing'));
+      const {text, files} = recoverPrompt(content);
+      const model = this.value.state?.model;
+      if (files.some((f) => 'image' in f) && model && !model.input.includes('image'))
+        throw new Error(tr('请先切换到支持图片的模型', 'Choose a model with image support'));
+      void this.prompt(text, files).then((accepted) => {
+        if (!accepted && !this.disposed && this.value.items.includes(item))
+          this.notice(tr('当前模式无法重发此消息', 'Cannot resend in the current mode'), true);
+      });
+    } catch (error) {
+      this.notice(errorText(error), true);
+    }
   }
 
   async revisit(turn: number, retry: boolean): Promise<void> {
@@ -1733,7 +1753,10 @@ export class Chat {
         this.activeWork = 'prompt';
         this.stateRefreshEpoch++;
         clearTimeout(this.legacyTimer);
-        this.clearStopTimer();
+        if (this.value.phase === 'stopping') {
+          // A late start can follow the abort acknowledgement without a matching settled event.
+          if (!this.stopTimer) this.armStopWatchdog(this.workEpoch, this.version, this.rpc);
+        } else this.clearStopTimer();
         if (this.preflightStopRequested) {
           this.preflightStopRequested = false;
           void this.rpc.call({type: 'abort'}).catch(() => undefined);
@@ -2021,6 +2044,7 @@ export class Chat {
   }
 
   private clearStopTimer(): void {
+    this.stopCheck++;
     clearTimeout(this.stopTimer);
     this.stopTimer = undefined;
   }
@@ -2051,33 +2075,24 @@ export class Chat {
   }
 
   private async verifyPreflightStop(runEpoch: number, sessionEpoch: number, rpc: PiProcess): Promise<void> {
-    if (
-      this.disposed ||
-      this.rpc !== rpc ||
-      this.version !== sessionEpoch ||
-      this.workEpoch !== runEpoch ||
-      this.snapshot().phase !== 'stopping' ||
-      !this.promptPreflight ||
-      this.runStarted
-    )
-      return;
+    const current = () =>
+      !this.disposed &&
+      this.rpc === rpc &&
+      this.version === sessionEpoch &&
+      this.workEpoch === runEpoch &&
+      this.snapshot().phase === 'stopping' &&
+      this.activeWork === 'prompt';
+    if (!current()) return;
+    const missingAck = this.promptPreflight && !this.runStarted;
     this.clearStopTimer();
+    const check = this.stopCheck;
     const state = await rpc.call({type: 'get_state'}, 5_000).catch(() => undefined);
-    if (
-      this.disposed ||
-      this.rpc !== rpc ||
-      this.version !== sessionEpoch ||
-      this.workEpoch !== runEpoch ||
-      this.snapshot().phase !== 'stopping' ||
-      !this.promptPreflight ||
-      this.runStarted
-    )
-      return;
-    this.recoverPreflightDraft(runEpoch);
+    if (!current() || check !== this.stopCheck) return;
+    if (missingAck) this.recoverPreflightDraft(runEpoch);
     this.promptPreflight = false;
     this.preflightStopRequested = false;
     this.pendingPreflight = undefined;
-    if (state && !state.isStreaming) {
+    if (state?.isStreaming === false && !state.isCompacting) {
       const current = this.value.state;
       const sessionMismatch = Boolean(
         (current?.sessionId && state.sessionId && state.sessionId !== current.sessionId) ||
@@ -2090,9 +2105,12 @@ export class Chat {
         );
         return;
       }
+      if (!missingAck) this.orphanedSettled++;
       this.settle(
         true,
-        tr('已停止 · 未收到发送确认，发送结果未知', 'Stopped · prompt ack missing, send outcome unknown'),
+        missingAck
+          ? tr('已停止 · 未收到发送确认，发送结果未知', 'Stopped · prompt ack missing, send outcome unknown')
+          : tr('已确认停止 · 未收到结束事件', 'Stopped · completion event missing'),
       );
       return;
     }

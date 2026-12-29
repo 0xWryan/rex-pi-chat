@@ -20,6 +20,7 @@ import {workflowResult} from './subagent-presentation.js';
 import {findSubagentRun, type SubagentAgent, type SubagentRun} from './subagents.js';
 import {cleanText, errorText, oneLine, redactError} from './text.js';
 import {type ChatRow} from './views.js';
+import type {Item} from './transcript.js';
 import {openInRex} from './workspace.js';
 import {diffChoices, type RowAction} from './chat-viewport.js';
 import {type ActionContext} from './action-context.js';
@@ -167,17 +168,40 @@ export function createRowActions(context: ActionContext, actions: RowActions) {
     clearFeedback();
   }
 
-  function retry(turn: number) {
+  function retry(turn: number, item: Item) {
     if (!guardReady(tr('重试', 'Retry'))) return;
+    let closed = false;
+    function confirm(fork: boolean) {
+      if (closed) return;
+      closed = true;
+      const live = chat.snapshot();
+      if (!sessionId || live.state?.sessionId !== sessionId || !live.items.includes(item))
+        return showFeedback(
+          tr('会话或消息已变化，请重新选择', 'Session or message changed. Select again.'),
+          'warning',
+        );
+      if (!guardReady(tr('重试', 'Retry'))) return;
+      if (fork) void chat.revisit(turn, true);
+      else {
+        setOffset(undefined);
+        chat.retryInPlace(item);
+      }
+    }
     showOptions(
       'retry',
       [
-        {label: tr('取消', 'Cancel'), action: () => {}},
-        {label: tr('分叉并重新发送', 'Fork and resend'), action: () => void chat.revisit(turn, true)},
+        {
+          label: tr('取消', 'Cancel'),
+          action: () => {
+            closed = true;
+          },
+        },
+        {label: tr('在当前会话重发原文', 'Resend in current session'), action: () => confirm(false)},
+        {label: tr('分叉并重新发送', 'Fork and resend'), action: () => confirm(true)},
       ],
       tr(
-        '用当前模型重发，保留原会话。文件修改不会撤销，命令和工具可能再次执行。',
-        'Keeps the original session. Files remain changed. Tools may run again.',
+        '当前会话会追加一轮，分叉会新建会话。文件修改不会撤销，命令和工具可能再次执行。',
+        'Resend adds a turn. Fork creates a session. File changes remain. Commands and tools may run again.',
       ),
     );
   }
@@ -225,7 +249,7 @@ export function createRowActions(context: ActionContext, actions: RowActions) {
             action: () => void chat.revisit(turn, false),
           });
         if (!item.localOnly && item.failed)
-          options.unshift({label: tr('重试', 'Retry'), action: () => retry(turn)});
+          options.unshift({label: tr('重试', 'Retry'), action: () => retry(turn, item)});
         if ((showImages || attachmentTools.preview) && item.pictures?.length) {
           const pictures = item.pictures;
           options.push({

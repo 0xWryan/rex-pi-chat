@@ -151,6 +151,13 @@ export class Transcript {
   private sequence = 0;
   private userTurns = 0;
   private lastUser = -1;
+  // Display text omits attachment data. Keep the source only for the current turn and failed messages.
+  private lastUserContent: unknown;
+  private failedContent = new WeakMap<Item, unknown>();
+
+  failedPrompt(item: Item) {
+    return this.failedContent.get(item);
+  }
 
   reset(messages: PiMessage[]): void {
     this.clear();
@@ -236,6 +243,8 @@ export class Transcript {
     this.partialTools.clear();
     this.userTurns = 0;
     this.lastUser = -1;
+    this.lastUserContent = undefined;
+    this.failedContent = new WeakMap();
   }
 
   modelChange(from: ModelState, to: ModelState, timestamp?: number): boolean {
@@ -322,6 +331,7 @@ export class Transcript {
     this.entries[index] = {...user, localOnly: false};
     this.userTurns++;
     this.lastUser = index;
+    this.lastUserContent = undefined;
     return true;
   }
 
@@ -436,6 +446,8 @@ export class Transcript {
   message(message: PiMessage): void {
     switch (message.role) {
       case 'user': {
+        this.lastUser = -1;
+        this.lastUserContent = message.content;
         const item = this.add('user', userText(message.content));
         if (item) {
           const pictures = messagePictures(message.content);
@@ -513,7 +525,10 @@ export class Transcript {
         const user = this.entries[this.lastUser];
         const failed = message.stopReason === 'error';
         if (user?.kind === 'user' && Boolean(user.failed) !== failed) {
-          this.entries[this.lastUser] = {...user, failed};
+          const updated = {...user, failed};
+          this.entries[this.lastUser] = updated;
+          if (failed) this.failedContent.set(updated, this.lastUserContent);
+          else this.failedContent.delete(user);
         }
         if (failed) this.add('error', message.errorMessage || tr('本次请求失败', 'Request failed'));
         break;
