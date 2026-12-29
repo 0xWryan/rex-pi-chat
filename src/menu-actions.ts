@@ -3,15 +3,7 @@ import {controlLetters, defaultControls, defaultKeys, shortcutNames} from './sho
 import {commandChoices} from './command-palette.js';
 import {tr} from './locale.js';
 import {basename} from 'node:path';
-import {
-  clamp,
-  flattenSessionTree,
-  helpChoices,
-  MENU_NAMES,
-  normalizeOffset,
-  type Menu,
-  type MenuKind,
-} from './app-helpers.js';
+import {flattenSessionTree, helpChoices, MENU_NAMES, type Menu, type MenuKind} from './app-helpers.js';
 import {draft, insert, type Draft} from './editor.js';
 import {listWorktrees} from './git.js';
 import {collectEnvironmentChoices, conversationOutline, rewindCheckpoints} from './inspector.js';
@@ -43,7 +35,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
   const {
     chat,
     state,
-    items,
     sessionEditor,
     dialog,
     queue,
@@ -55,7 +46,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
     guardReady,
     showFeedback,
     setFocus,
-    setOffset,
     switchModelWithRecent,
   } = context;
   const {
@@ -75,7 +65,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
   const {setMenu, setSelection, setQuery, setField, serial, outlineRestoreRef, showOptions, menuError} =
     dialog;
   const {localQueue, paused, setPaused, queueActions, clearLocalQueue} = queue;
-  const {content, top, bottom} = viewport;
   const {allSlashItems} = completions;
   function openMenu(kind: MenuKind, back?: () => void) {
     if (chat.planning && ['collab', 'worktree', 'branches', 'peers', 'peerMessage', 'handoff'].includes(kind))
@@ -185,7 +174,7 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
       );
     }
     if (kind === 'outline') {
-      const entries = conversationOutline(items);
+      const entries = conversationOutline(state.items);
       if (!entries.length) {
         showFeedback(tr('当前会话暂无对话大纲', 'No messages yet'));
         return;
@@ -195,18 +184,7 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
         const d = new Date(ts);
         return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
       };
-      let visibleAnchor: number | undefined;
-      for (let i = top; i < content.length; i++) {
-        if (content[i]?.anchor !== undefined) {
-          visibleAnchor = content[i]!.anchor;
-          break;
-        }
-      }
-      let currentIdx = entries.length - 1;
-      if (visibleAnchor !== undefined) {
-        const found = entries.findLastIndex((entry) => entry.anchor <= visibleAnchor);
-        if (found >= 0) currentIdx = found;
-      }
+      const currentIdx = viewport.currentPrompt;
       outlineRestoreRef.current = {saved: offset, initialIndex: currentIdx, moved: false};
       const options: Choice[] = entries.map((entry, idx) => {
         const clock = formatClock(entry.timestamp);
@@ -258,15 +236,10 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
           preview,
           action: () => {
             outlineRestoreRef.current = undefined;
-            const rowIdx = content.findIndex((row) => row.anchor === entry.anchor);
-            if (rowIdx >= 0) {
-              setOffset(normalizeOffset(clamp(rowIdx, 0, bottom), bottom));
-              showFeedback(
-                tr(`已定位到第 #${entry.turnIndex + 1} 轮`, `Jumped to turn ${entry.turnIndex + 1}`),
-              );
-            } else {
-              setOffset(undefined);
-            }
+            viewport.jumpToPrompt(idx);
+            showFeedback(
+              tr(`已定位到第 #${entry.turnIndex + 1} 轮`, `Jumped to turn ${entry.turnIndex + 1}`),
+            );
             setFocus('draft');
           },
         };

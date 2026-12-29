@@ -25,7 +25,14 @@ import {agentStatusLabels} from './subagent-presentation.js';
 import {isOrchestratedPanelRun, runCounts, type SubagentAgent} from './subagents.js';
 import {hasSelectedModel, modelName, thinkingName} from './text.js';
 import {type ChatRow, color, contextGauge, type Feedback, Row} from './views.js';
-import {ChatViewport, FooterBar, StatusBar, footerWidth, type RowAction} from './chat-viewport.js';
+import {
+  ChatViewport,
+  FooterBar,
+  PromptNavigation,
+  StatusBar,
+  footerWidth,
+  type RowAction,
+} from './chat-viewport.js';
 import {type ActionContext} from './action-context.js';
 import {type useTerminalInput} from './use-terminal-input.js';
 
@@ -38,6 +45,7 @@ const GUIDE_LATEST = [tr('Ctrl+End 回到最新', 'Ctrl+End Latest'), 'Ctrl+End'
 type ScreenActions = {
   onRowAction: (row: ChatRow, action: RowAction, x?: number) => void;
   onJumpRow: (rowIndex: number) => void;
+  onOutline: () => void;
   insertQuote: (text: string) => void;
   onEdit: (pt: Point) => void;
   onStash: () => void;
@@ -513,6 +521,23 @@ export function ChatScreen(props: ScreenProps) {
             {bottomPad > 0 && <Row width={w} />}
           </Box>
         </IconOverlay.Provider>
+        {!panel &&
+          !modal &&
+          !slashOpen &&
+          !mentionOpen &&
+          !find &&
+          !nativeSelect &&
+          !highlight &&
+          !switching &&
+          bottom > 0 && (
+            <PromptNavigation
+              layout={layout}
+              prompts={viewport.prompts}
+              current={viewport.currentPrompt}
+              onJump={viewport.jumpToPrompt}
+              onOutline={callbacks.onOutline}
+            />
+          )}
         {slashOpen && (
           <SlashPopup
             layout={layout}

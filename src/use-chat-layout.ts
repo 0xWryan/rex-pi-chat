@@ -10,7 +10,7 @@ import {subagentPanelLayout} from './subagent-panel.js';
 import {type useSubagentPanel} from './use-subagent-panel.js';
 import {type Item} from './transcript.js';
 import {type useSessionEditor} from './use-session-editor.js';
-import {createChatLayout, color, laneWidth, layoutFor} from './views.js';
+import {createChatLayout, color, laneWidth, layoutFor, promptRowIndices} from './views.js';
 import {type Snapshot} from './chat.js';
 
 function sameTodoSummary(a?: TodoSummary, b?: TodoSummary): boolean {
@@ -158,6 +158,7 @@ export function useChatLayout(options: LayoutOptions) {
     ],
   );
 
+  const prompts = promptRowIndices(content);
   const findQuery = find?.text.trim() ?? '';
   const findWidth = Math.max(6, layout.lane - (layout.lane >= 70 ? 48 : 28));
   const findView = useMemo(() => (find ? editorView(find, findWidth, 1) : undefined), [find, findWidth]);
@@ -167,7 +168,7 @@ export function useChatLayout(options: LayoutOptions) {
   );
   const currentMatch = matches.length ? matches[matchIndex % matches.length] : undefined;
   const bottom = Math.max(0, content.length - layout.chatRows);
-  const scrollState = useRef({sessionId, content, top: 0, width: layout.lane});
+  const scrollState = useRef({sessionId, content, top: 0, bottom, width: layout.lane});
   const old = scrollState.current;
   const reflow =
     !currentMatch && offset !== undefined && old.sessionId === sessionId && old.width !== layout.lane;
@@ -181,7 +182,7 @@ export function useChatLayout(options: LayoutOptions) {
         ? bottom
         : clamp(offset, 0, bottom);
   useLayoutEffect(() => {
-    scrollState.current = {sessionId, content, top, width: layout.lane};
+    scrollState.current = {sessionId, content, top, bottom, width: layout.lane};
     if (reflow) setOffset(normalizeOffset(top, bottom));
   }, [content, sessionId, top, reflow, bottom, layout.lane, setOffset]);
 
@@ -214,6 +215,22 @@ export function useChatLayout(options: LayoutOptions) {
     subagentDockHeight,
     small,
     content,
+    prompts,
+    jumpToPrompt(index: number) {
+      // A menu can outlive a resize or a streaming update. Resolve against the displayed layout.
+      const live = scrollState.current;
+      const positions = promptRowIndices(live.content);
+      const row = positions[index];
+      if (live.sessionId !== sessionId || row === undefined) return;
+      setOffset(index === positions.length - 1 && row >= live.bottom ? undefined : row);
+    },
+    currentPrompt:
+      offset === undefined
+        ? prompts.length - 1
+        : Math.max(
+            0,
+            prompts.findLastIndex((row) => row <= (reflow ? top : offset)),
+          ),
     findWidth,
     findView,
     matches,

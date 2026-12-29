@@ -1556,6 +1556,12 @@ function prefixMatchesAsync(
   return false;
 }
 
+// Index bubbles during layout so streaming never needs to rescan the entire transcript.
+const promptRowsByLayout = new WeakMap<ChatRow[], number[]>();
+export function promptRowIndices(rows: ChatRow[]): readonly number[] {
+  return promptRowsByLayout.get(rows) ?? [];
+}
+
 // Keep one laid-out prefix per chat. Final replies need a full pass because
 // a model change can insert a separator before the preceding user prompt.
 export function createChatLayout() {
@@ -1669,7 +1675,15 @@ export function createChatLayout() {
       modelNames,
       asyncSubagents,
     );
-    return cache.rows.concat(live);
+    const rows = cache.rows.concat(live);
+    const prefix = promptRowsByLayout.get(cache.rows)!;
+    const tailPrompts = promptRowIndices(live);
+    const start = cache.rows.length;
+    promptRowsByLayout.set(
+      rows,
+      tailPrompts.length ? prefix.concat(tailPrompts.map((i) => start + i)) : prefix,
+    );
+    return rows;
   };
 }
 
@@ -1711,6 +1725,8 @@ function chatRowsAt(
   asyncSubagents?: AsyncStatusSnapshot,
 ): ChatRow[] {
   const rows: ChatRow[] = [];
+  const prompts: number[] = [];
+  promptRowsByLayout.set(rows, prompts);
   const spinner = SPINNER_FRAMES[spinnerIndex % SPINNER_FRAMES.length]!;
   let turn = -1;
   const failedCommands = new Map<string, number[]>();
@@ -1793,6 +1809,7 @@ function chatRowsAt(
       case 'user':
         failedCommands.clear();
         if (!item.localOnly) turn++;
+        if (item.id !== 'pending-prompt') prompts.push(rows.length);
         pushCached(userRows(item, width, anchor, item.localOnly ? -1 : turn));
         pushPictures(item.pictures, anchor);
         break;

@@ -7,7 +7,7 @@ import {Box, render, renderToString} from 'ink';
 import {PassThrough} from 'node:stream';
 import {Pointer, PointerContext} from '../dist/pointer.js';
 import {createElement} from 'react';
-import {FooterBar, footerWidth, StatusBar} from '../dist/chat-viewport.js';
+import {FooterBar, footerWidth, PromptNavigation, StatusBar} from '../dist/chat-viewport.js';
 import {footerMetrics} from '../dist/app.js';
 import {Chat} from '../dist/chat.js';
 import {streamOutputChars} from '../dist/inspector.js';
@@ -18,7 +18,14 @@ import {cleanText, widthOf} from '../dist/text.js';
 import {applyScheme} from '../dist/theme.js';
 import {Transcript} from '../dist/transcript.js';
 import {changeStats, turnFileChanges, turnPreviews} from '../dist/turn-changes.js';
-import {chatRows, color, createChatLayout, layoutFor, TranscriptRow} from '../dist/views.js';
+import {
+  chatRows,
+  color,
+  createChatLayout,
+  layoutFor,
+  promptRowIndices,
+  TranscriptRow,
+} from '../dist/views.js';
 
 function screen(component, props, columns) {
   return cleanText(renderToString(createElement(component, props), {columns}));
@@ -661,6 +668,76 @@ test('search navigation requires multiple matches and close stays clickable', ()
       view.unmount();
       view.cleanup();
     }
+  }
+});
+
+test('prompt navigation indexes wrapped questions across streaming and reflow without pending drafts', () => {
+  const layout = createChatLayout();
+  const expanded = new Set();
+  const items = [
+    {kind: 'user', id: 'a', text: '第一轮'.repeat(40)},
+    {kind: 'assistant', id: 'b', text: '回复'.repeat(120)},
+    {kind: 'user', id: 'c', text: '第二轮'},
+  ];
+  for (const width of [80, 32, 120]) {
+    for (const text of ['start', 'more'.repeat(120)]) {
+      const rows = layout([...items, {kind: 'assistant', id: 'stream', text}], width, expanded);
+      assert.deepEqual(
+        promptRowIndices(rows).map((i) => rows[i].anchor),
+        [0, 2],
+      );
+      assert.ok(promptRowIndices(rows).every((i) => rows[i].bubble.edge === 'top'));
+    }
+  }
+  const rows = layout([...items, {kind: 'user', id: 'pending-prompt', text: 'pending'}], 60, expanded);
+  assert.equal(promptRowIndices(rows).length, 2);
+});
+
+test('prompt navigation stays in the margin and maps long sessions to the correct question', () => {
+  const prompts = Array.from({length: 100}, (_, i) => i * 30);
+  const hits = [];
+  const props = {prompts, current: 50, onJump: (i) => hits.push(i), onOutline: () => hits.push('outline')};
+  const draw = (layout, overrides) =>
+    createElement(
+      Box,
+      {width: layout.columns, height: layout.rows},
+      createElement(PromptNavigation, {...props, layout, ...overrides}),
+    );
+  for (const [width, height, list] of [
+    [48, 30, prompts],
+    [100, 10, prompts],
+    [100, 30, [0]],
+  ])
+    assert.equal(
+      renderToString(draw(layoutFor(width, height), {prompts: list}), {columns: width}).trim(),
+      '',
+    );
+  const layout = layoutFor(100, 30);
+  const tree = draw(layout);
+  const lines = cleanText(renderToString(tree, {columns: 100})).split('\n');
+  const active = lines.findIndex((line) => line.includes('━'));
+  const list = lines.findIndex((line) => line.includes('≡'));
+  const x = lines[active].indexOf('━');
+  assert.ok(x >= layout.laneLeft + layout.lane);
+  assert.ok(list < layout.dockY);
+  assert.equal(lines.filter((line) => line.includes('━')).length, 1);
+  const pointer = new Pointer();
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  stdout.rows = 30;
+  const view = render(createElement(PointerContext.Provider, {value: pointer}, tree), {
+    stdout,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  try {
+    for (const y of [active - 1, active, active + 1, list]) pointer.press({x, y}, 'main');
+    assert.deepEqual(hits, [49, 50, 51, 'outline']);
+    assert.equal(pointer.press({x: layout.laneLeft + layout.lane - 1, y: active}, 'main'), false);
+  } finally {
+    view.unmount();
+    view.cleanup();
   }
 });
 

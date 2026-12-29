@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     os.mkdir(project)
     if sys.argv[1]=='workbench':
         pathlib.Path(project,'AGENTS.md').write_text('Inspection test rules')
-    if sys.argv[1] in ('rename','collab','session-drafts','workflow','chat-scroll'):
+    if sys.argv[1] in ('rename','collab','session-drafts','workflow','chat-scroll','prompt-nav'):
         session = pathlib.Path(project,'rename.jsonl')
         stamp = '2026-01-01T00:00:00.000Z'
         entries = [
@@ -109,6 +109,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         if sys.argv[1]=='chat-scroll':
             env['SSH_TTY']='/dev/test'
             entries[2]['message']['content'][0]['text']='\n\n'.join('segment-%02d'%i for i in range(40))
+        if sys.argv[1]=='prompt-nav':
+            for n in (2,3):
+                entries.append(dict(type='message',id='u'+str(n),parentId=entries[-1]['id'],timestamp=stamp,message=dict(role='user',content='Question '+str(n),timestamp=n*2)))
+                entries.append(dict(type='message',id='a'+str(n),parentId=entries[-1]['id'],timestamp=stamp,message=dict(role='assistant',content=[dict(type='text',text=('Answer %d\n\n'%n)*32)],stopReason='stop',timestamp=n*2+1)))
         session.write_text(''.join(json.dumps(e)+'\n' for e in entries))
         other = pathlib.Path(project,'other.jsonl')
         other.write_text(session.read_text().replace('test-rename','test-other').replace('Original prompt','Other prompt'))
@@ -623,6 +627,22 @@ for line in sys.stdin:
             expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
             sys.exit(0)
+        if sys.argv[1]=='prompt-nav':
+            expect('Answer 3',20)
+            def click_mark(y):
+                send(('\x1b[<0;98;%dM\x1b[<0;98;%dm'%(y,y)).encode())
+            click_mark(9)
+            expect('Original prompt',4)
+            click_mark(11)
+            expect('Answer 2',4)
+            click_mark(15)
+            expect('Outline',4)
+            send(b'\x1b')
+            expect('Answer 2',4)
+            send(b'\x11')
+            expect('\x1b[?1049l')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
         if sys.argv[1]=='session-drafts':
             def switch_to(query):
                 send(b'\x02')
@@ -1003,6 +1023,7 @@ for (const mode of [
   'workflow',
   'session-drafts',
   'chat-scroll',
+  'prompt-nav',
   'startup-send',
   'startup-review',
   'startup-btw',

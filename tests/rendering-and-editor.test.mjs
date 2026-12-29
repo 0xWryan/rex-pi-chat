@@ -1063,6 +1063,7 @@ test('prepending commands preserves the full draft and shifts folds even with a 
 
 test('default dark theme keeps a neutral brand and subdued controls', () => {
   assert.equal(color.brand, '#D1CFC8');
+  assert.equal(color.sessionInfo, '#8FAFC4');
   assert.equal(color.muted, '#8E8D88');
 });
 

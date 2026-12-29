@@ -23,12 +23,73 @@ import {
   contextGauge,
   Cut,
   type Feedback,
+  type Layout,
   Row,
   Toast,
   TranscriptRow,
 } from './views.js';
 
 export type RowAction = 'copy' | 'fork' | 'stats' | 'info' | 'press';
+
+export function PromptNavigation({
+  layout,
+  prompts,
+  current,
+  onJump,
+  onOutline,
+}: {
+  layout: Layout;
+  prompts: readonly number[];
+  current: number;
+  onJump: (index: number) => void;
+  onOutline: () => void;
+}) {
+  const {columns, laneLeft, lane, chatY, chatRows} = layout;
+  const margin = columns - laneLeft - lane;
+  if (columns < 64 || margin < 3 || chatRows < 6 || prompts.length < 2) return null;
+  const count = Math.min(prompts.length, chatRows - 3);
+  const first = Math.max(0, Math.min(current - Math.floor(count / 2), prompts.length - count));
+  const gap = count <= 12 && 2 * count + 1 <= chatRows ? 1 : 0;
+  const height = count + (count - 1) * gap + 2;
+  return (
+    <Box
+      position="absolute"
+      left={laneLeft + lane + Math.min(2, Math.floor((margin - 3) / 2))}
+      top={chatY + Math.floor((chatRows - height) / 2)}
+      width={3}
+      height={height}
+      flexDirection="column"
+    >
+      {prompts.slice(first, first + count).map((row, i) => {
+        const index = first + i;
+        const active = index === current;
+        return (
+          <HitBox
+            key={row}
+            width={3}
+            height={1}
+            marginTop={i ? gap : 0}
+            aria-role="button"
+            aria-label={tr('跳到提问 ', 'Jump to question ') + (index + 1)}
+            onPress={() => onJump(index)}
+          >
+            <Text color={active ? color.sessionInfo : color.faint}>{active ? ' ━ ' : ' ─ '}</Text>
+          </HitBox>
+        );
+      })}
+      <HitBox
+        width={3}
+        height={1}
+        marginTop={1}
+        aria-role="button"
+        aria-label={tr('对话大纲', 'Outline')}
+        onPress={onOutline}
+      >
+        <Text color={color.muted}> ≡ </Text>
+      </HitBox>
+    </Box>
+  );
+}
 type HighlightSlice = ReturnType<typeof lineSelection>;
 type OverlayRect = {x: number; y: number; width: number; height: number};
 
@@ -618,7 +679,13 @@ export const StatusBar = memo(function StatusBar({
               animating={animating}
             />
           ) : showDetails ? (
-            <Action label={details} padding={0} ariaLabel={details} tone={color.muted} onPress={onInspect} />
+            <Action
+              label={details}
+              padding={0}
+              ariaLabel={details}
+              tone={color.sessionInfo}
+              onPress={onInspect}
+            />
           ) : (
             <Cut text={label} width={statusWidth} tone={statusTone} />
           )

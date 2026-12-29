@@ -1288,7 +1288,7 @@ export function App({
       });
 
     if (key.ctrl && (key.upArrow || key.downArrow) && !find) {
-      const questions = content.flatMap((row, i) => (row.bubble && !content[i - 1]?.bubble ? [i] : []));
+      const questions = viewport.prompts;
       const index = key.upArrow ? questions.findLast((i) => i < top) : questions.find((i) => i > top);
       setOffset(
         index === undefined
@@ -1471,6 +1471,7 @@ export function App({
     onSide: side.open,
     onRowAction,
     onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
+    onOutline: () => openMenu('outline'),
     insertQuote,
     onStash: sessionEditor.toggleStash,
     onEdit: ({x, y}: Point) => {
