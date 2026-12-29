@@ -6,10 +6,19 @@ import type {Choice} from './panels.js';
 import {draft, edit, insert, recordDraftChange, type Draft} from './editor.js';
 import {tr} from './locale.js';
 import {oneLine, errorText, cleanText} from './text.js';
-import {capture, commits, verifyWorkingCopy, type Scope, type Snapshot} from './review-snapshot.js';
+import {
+  capture,
+  defaultReviewFiles,
+  commits,
+  reviewCounts,
+  reviewRoot,
+  verifyWorkingCopy,
+  type Scope,
+  type Snapshot,
+} from './review-snapshot.js';
 import {ReviewManager, verify, type Run} from './review-manager.js';
-import {fixDraft, reviewPrompt, patchPreview} from './review-protocol.js';
-import {recent} from './review-store.js';
+import {fixDraft, reviewLimit, reviewLineStats, reviewPrompt, patchPreview} from './review-protocol.js';
+import {recent, savedReportCount} from './review-store.js';
 import {openProjectFile} from './references.js';
 import {
   currentAttempts,
@@ -43,6 +52,11 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
   latest.current = {dialog, showFeedback};
   const [, refresh] = useState(0);
   const waiting = useRef<{id: number; done: () => void; update: () => void} | undefined>(undefined);
+  const countsAbort = useRef<{id: number; controller: AbortController} | undefined>(undefined);
+  function abortCounts() {
+    countsAbort.current?.controller.abort();
+    countsAbort.current = undefined;
+  }
   const [manager] = useState(
     () =>
       new ReviewManager(() => {
@@ -83,8 +97,23 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
       }),
   );
   useResetOnChange([sessionId], () => manager.cancelProbe());
+  useEffect(() => {
+    const active = countsAbort.current;
+    if (active && dialog.menu?.id !== active.id) {
+      active.controller.abort();
+      countsAbort.current = undefined;
+    }
+    return () => {
+      if (active) {
+        active.controller.abort();
+        if (countsAbort.current === active) countsAbort.current = undefined;
+      }
+    };
+  }, [dialog.menu?.id]);
   useEffect(
     () => () => {
+      countsAbort.current?.controller.abort();
+      countsAbort.current = undefined;
       waiting.current = undefined;
       void manager.close();
     },
@@ -102,6 +131,7 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
     btwPaste?: Menu['btwPaste'],
   ) {
     const id = existingId === serial.current ? existingId : ++serial.current;
+    if (countsAbort.current && countsAbort.current.id !== id) abortCounts();
     setMenu({
       id,
       restoreTop,
@@ -117,6 +147,7 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
     return id;
   }
   function view(text: string, back: () => void) {
+    abortCounts();
     setCodeOffset(0);
     setQuery(draft());
     setSelection(0);
@@ -142,13 +173,36 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
   function home() {
     const rows: Choice[] = [
       {
-        label: tr('工作区净变化', 'Working tree'),
-        detail: 'HEAD → worktree',
+        label: tr('审查当前改动', 'Review current changes'),
+        detail: tr('所有未提交改动', 'All uncommitted changes'),
+        preview: [
+          tr('审查当前改动', 'Review current changes'),
+          tr('所有未提交改动', 'All uncommitted changes'),
+          tr(
+            '包含已暂存和未暂存改动。未跟踪文件需手动勾选。',
+            'Staged and unstaged changes. Untracked files are opt-in.',
+          ),
+        ],
         action: () => prepare('worktree'),
       },
-      {label: tr('仅已暂存', 'Staged only'), detail: 'HEAD → index', action: () => prepare('staged')},
       {
-        label: tr('选择提交', 'Select commit'),
+        label: tr('审查待提交改动', 'Review staged changes'),
+        detail: tr('仅已暂存', 'Staged only'),
+        preview: [
+          tr('审查待提交改动', 'Review staged changes'),
+          tr('仅已暂存', 'Staged only'),
+          tr('仅检查已通过 git add 暂存的内容。', 'Only changes staged with git add.'),
+        ],
+        action: () => prepare('staged'),
+      },
+      {
+        label: tr('审查历史提交', 'Review a commit'),
+        detail: tr('最近 30 次', 'Last 30'),
+        preview: [
+          tr('审查历史提交', 'Review a commit'),
+          tr('最近 30 次', 'Last 30'),
+          tr('选择一次提交，审查它相对父提交的改动。', 'Compare a commit with its parent.'),
+        ],
         action: () =>
           void load(commits(cwd), (items) =>
             page(
@@ -169,12 +223,20 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
           ),
       },
       {
-        label: tr('近期报告 · 只读', 'Recent reports · read only'),
+        label: tr('审查历史', 'Review history'),
+        detail: tr('最近 10 份 · 只读', 'Last 10 · read only'),
+        preview: [
+          tr('审查历史', 'Review history'),
+          tr('最近 10 份 · 只读', 'Last 10 · read only'),
+          tr('查看本地保存的报告，不会重新调用模型。', 'Read saved reports without calling a model.'),
+        ],
         action: () =>
           void load(recent(cwd), (items) =>
             page(
               items.map((item) => ({label: item.label, action: () => view(item.text, home)})),
-              tr('近期报告', 'Recent reports'),
+              items.length
+                ? tr('审查历史 · 只读', 'Review history · read only')
+                : tr('暂无本地报告', 'No saved reports'),
               home,
             ),
           ),
@@ -183,30 +245,75 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
     const run = manager.run;
     if (run)
       rows.unshift({label: tr('查看审查', 'Resume review') + ' · ' + run.status, action: () => results(run)});
-    page(
+    const id = page(
       rows,
       tr('默认当前 Pi 模型 · 确认后发送所选差异', 'Current Pi model by default · confirm before sending'),
     );
+    const first = run ? 1 : 0;
+    const controller = new AbortController();
+    countsAbort.current = {id, controller};
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]);
+    const updateRow = (row: Choice, detail: string): Choice => ({
+      ...row,
+      detail,
+      preview: row.preview ? [row.preview[0]!, detail, ...row.preview.slice(2)] : undefined,
+    });
+    const applyDetails = (updates: ReadonlyMap<number, string>) => {
+      if (serial.current !== id || controller.signal.aborted) return;
+      setMenu((menu) =>
+        menu?.id === id && menu.options
+          ? {
+              ...menu,
+              options: menu.options.map((row, i) => {
+                const detail = updates.get(i);
+                return detail === undefined ? row : updateRow(row, detail);
+              }),
+            }
+          : menu,
+      );
+    };
+    void reviewRoot(cwd, signal).then(
+      (root) => {
+        void savedReportCount(cwd, signal, root).then(
+          (reports) =>
+            applyDetails(
+              new Map([
+                [
+                  first + 3,
+                  reports +
+                    tr(' 份报告 · 只读', reports === 1 ? ' report · read only' : ' reports · read only'),
+                ],
+              ]),
+            ),
+          () => {},
+        );
+        void reviewCounts(cwd, signal, root).then(
+          ({worktree, staged}) =>
+            applyDetails(
+              new Map([
+                [first, worktree + tr(' 个文件', worktree === 1 ? ' file' : ' files')],
+                [first + 1, staged + tr(' 个文件', staged === 1 ? ' file' : ' files')],
+              ]),
+            ),
+          () => {},
+        );
+      },
+      () => {},
+    ); // Counts are optional. Opening a scope reports Git errors.
   }
   function prepare(scope: Scope) {
     async function collect() {
       let snapshot = await capture(cwd, scope);
       for (const context of [5, 3]) {
-        const included = snapshot.files.filter((f) => !f.optional && !f.excluded);
-        if (Buffer.byteLength(reviewPrompt(included)) <= 96 * 1024) break;
+        const included = defaultReviewFiles(snapshot.files);
+        if (Buffer.byteLength(reviewPrompt(included)) <= reviewLimit) break;
         snapshot = await capture(cwd, scope, context);
       }
       const active = chat.snapshot().state?.model;
       return {snapshot, selection: await bindRoutes(active ? [active] : [])};
     }
     void load(collect(), ({snapshot, selection}) =>
-      confirm(
-        snapshot,
-        new Set(snapshot.files.filter((f) => !f.optional && !f.excluded).map((f) => f.path)),
-        true,
-        0,
-        selection,
-      ),
+      confirm(snapshot, new Set(defaultReviewFiles(snapshot.files).map((f) => f.path)), true, 0, selection),
     );
   }
   function chooseSources(selected: ReviewModel[], back: () => void, apply: (next: ReviewModel[]) => void) {
@@ -344,6 +451,80 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
       back,
     );
   }
+  function chooseFiles(
+    snapshot: Snapshot,
+    paths: Set<string>,
+    back: () => void,
+    apply: (next: Set<string>) => void,
+  ) {
+    const available = snapshot.files.filter((f) => !f.excluded);
+    const availablePaths = new Set(available.map((f) => f.path));
+    const chosen = new Set([...paths].filter((p) => availablePaths.has(p)));
+    const stats = snapshot.files.map((file) => {
+      const {added, removed} = reviewLineStats(file.patch);
+      return (
+        file.excluded ??
+        [file.untracked ? tr('未跟踪', 'Untracked') : '', '+' + added, '-' + removed]
+          .filter(Boolean)
+          .join(' ')
+      );
+    });
+    function draw(index: number) {
+      const files: Choice[] = snapshot.files.map((file, i) => ({
+        label: (file.excluded ? '× ' : chosen.has(file.path) ? '☑ ' : '□ ') + oneLine(file.path),
+        detail: stats[i],
+        get preview() {
+          return file.excluded ? [file.excluded] : patchPreview(file);
+        },
+        action: file.excluded
+          ? undefined
+          : () => {
+              if (chosen.has(file.path)) chosen.delete(file.path);
+              else chosen.add(file.path);
+              draw(i);
+            },
+      }));
+      const save = () => apply(new Set(chosen));
+      const all = chosen.size === available.length;
+      const toggleIndex = files.length;
+      const toggleAll = (targetIndex = latest.current.dialog.selection) => {
+        if (all) chosen.clear();
+        else for (const file of available) chosen.add(file.path);
+        draw(Math.max(0, Math.min(targetIndex, files.length - 1)));
+      };
+      const toggleRowAction = () => toggleAll(toggleIndex);
+      const count = chosen.size + '/' + snapshot.files.length;
+      files.push(
+        {
+          label: all ? tr('清空选择', 'Clear all') : tr('全选可用文件', 'Select all available'),
+          detail: 'A',
+          action: toggleRowAction,
+        },
+        {label: tr('确认范围', 'Apply scope') + ' · ' + count, action: save},
+      );
+      page(
+        files,
+        count +
+          tr(
+            ' · 空格切换 · A 全选/清空 · Enter 确认 · Esc 取消',
+            ' · Space toggle · A all/none · Enter apply · Esc cancel',
+          ),
+        back,
+        (input, key, row) => {
+          if (key.ctrl || key.meta || key.escape) return false;
+          if (key.return) {
+            if (row?.action === toggleRowAction) toggleRowAction();
+            else save();
+          } else if (input.toLowerCase() === 'a') toggleAll();
+          else if (input === ' ' && row?.action !== save) row?.action?.();
+          else return false;
+          return true;
+        },
+        index,
+      );
+    }
+    draw(0);
+  }
   function confirm(
     snapshot: Snapshot,
     paths: Set<string>,
@@ -356,17 +537,74 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
     const session = state?.sessionId;
     const model = active && {id: active.id, provider: active.provider};
     const redraw = (i: number, save = persist) => confirm(snapshot, paths, save, i, sources);
-    const files = snapshot.files.filter((f) => paths.has(f.path));
-    const prompt = reviewPrompt(files);
+    const files = snapshot.files.filter((f) => !f.excluded && paths.has(f.path));
+    const total = snapshot.files.length;
+    const excluded = snapshot.files.filter((f) => f.excluded).length;
+    const scope =
+      snapshot.scope === 'worktree'
+        ? tr('当前改动', 'Current changes')
+        : snapshot.scope === 'staged'
+          ? tr('待提交改动', 'Staged changes')
+          : snapshot.scope.commit.slice(0, 8);
+    if (!total || total === excluded) {
+      page(
+        [
+          {label: tr('返回', 'Back'), action: home},
+          ...snapshot.files.map((f) => ({label: '× ' + oneLine(f.path), detail: f.excluded})),
+        ],
+        scope + ' · ' + (total ? tr('全部文件均已排除', 'All files excluded') : tr('没有改动', 'No changes')),
+        home,
+      );
+      return;
+    }
+    const untracked = snapshot.files.filter((f) => !f.excluded && f.untracked && !paths.has(f.path)).length;
+    const other = total - files.length - excluded - untracked;
+    const notes = [
+      untracked ? untracked + tr(' 个未跟踪文件未选', ' untracked not selected') : '',
+      other ? other + tr(' 个其他文件未选', ' other unselected') : '',
+      excluded ? excluded + tr(' 个已排除', ' excluded') : '',
+    ].filter(Boolean);
+    let added = 0,
+      removed = 0;
+    for (const file of files) {
+      const stats = reviewLineStats(file.patch);
+      added += stats.added;
+      removed += stats.removed;
+    }
+    const prompt = files.length ? reviewPrompt(files) : '';
+    const bytes = Buffer.byteLength(prompt);
+    const size = bytes < 1024 ? bytes + ' B' : (bytes / 1024).toFixed(1) + ' KiB';
+    const count = files.length + '/' + total;
+    const summary = [count + tr(' 个文件', ' files'), '+' + added + ' -' + removed, size, scope].join(' · ');
+    const scopePreview = [
+      scope,
+      count + tr(' 个文件', ' files') + ' · ' + size,
+      '+' + added + ' -' + removed,
+      ...notes,
+    ];
+    const adjust = () =>
+      chooseFiles(
+        snapshot,
+        paths,
+        () => redraw(blocked ? 0 : 2),
+        (next) => confirm(snapshot, next, persist, 0, sources),
+      );
+    const blocked = !files.length
+      ? tr('请选择文件', 'Select files')
+      : bytes > reviewLimit
+        ? tr('超过 96 KiB，请减少文件', 'Over 96 KiB · select fewer files')
+        : '';
     const rows: Choice[] = [
       {
-        label:
-          tr('发送审查 · 可能计费', 'Send for review · may incur charges') +
-          ' · ' +
-          files.length +
-          '/' +
-          snapshot.files.length,
-        detail: Buffer.byteLength(prompt) + ' B · U' + snapshot.context,
+        label: tr('开始审查 · 可能计费', 'Start review · may incur charges'),
+        preview: [
+          ...scopePreview,
+          '',
+          tr('接收方', 'Recipients'),
+          ...sources.map(recipient),
+          '',
+          tr('比较基准', 'Base') + ' · ' + (snapshot.base.slice(0, 8) || '∅') + ' · U' + snapshot.context,
+        ],
         action: () => {
           const live = chat.snapshot().state;
           if (
@@ -404,50 +642,36 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
         },
       },
       {
-        label: tr('预览发送内容', 'Preview request'),
-        action: () => view(prompt, () => redraw(1)),
-      },
-      {
-        label: persist ? tr('☑ 本地保存报告', '☑ Save report locally') : tr('□ 仅内存', '□ Memory only'),
-        action: () => redraw(2, !persist),
-      },
-      {
         label: tr('选择审查模型', 'Select reviewers') + ' · ' + sources.length,
         detail: sources.map((m) => m.id).join(', '),
         preview: sources.map(recipient),
         action: () =>
           chooseSources(
             sources,
-            () => redraw(3),
+            () => redraw(1),
             (next) => confirm(snapshot, paths, persist, 0, next),
           ),
       },
-      ...snapshot.files.map((file, i) => ({
-        label: (file.excluded ? '× ' : paths.has(file.path) ? '☑ ' : '□ ') + oneLine(file.path),
-        detail: file.excluded,
-        get preview() {
-          return patchPreview(file);
-        },
-        action: file.excluded
-          ? undefined
-          : () => {
-              if (paths.has(file.path)) paths.delete(file.path);
-              else paths.add(file.path);
-              redraw(i + 4);
-            },
-      })),
+      {label: tr('审查范围', 'Review scope') + ' · ' + count, preview: scopePreview, action: adjust},
+      {
+        label: tr('预览发送内容', 'Preview request'),
+        detail: size,
+        action: () => view(prompt || tr('未选择文件', 'No files selected'), () => redraw(blocked ? 2 : 3)),
+      },
+      {
+        label: persist ? tr('☑ 本地保存报告', '☑ Save report locally') : tr('□ 仅内存', '□ Memory only'),
+        action: () => redraw(blocked ? 3 : 4, !persist),
+      },
     ];
-    page(
-      rows,
-      (sources.map(recipient).join(', ') || '—') +
-        ' · ' +
-        (snapshot.base.slice(0, 8) || '∅') +
-        ' · ' +
-        tr('Enter 切换文件', 'Enter toggles files'),
-      home,
-      undefined,
-      index,
-    );
+    if (blocked) {
+      rows.splice(2, 1);
+      rows[0] = {
+        label: tr('审查范围', 'Review scope') + ' · ' + blocked,
+        action: adjust,
+        preview: scopePreview,
+      };
+    }
+    page(rows, [summary, ...notes].join(' · '), home, undefined, index);
   }
   function sourceLog(run: Run, back: () => void) {
     const active = currentAttempts(run.attempts);
@@ -760,6 +984,9 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
     open: () => (manager.run ? results(manager.run) : home()),
     progress: attempts.length > 1 ? ' ' + attempts.filter((a) => a.ended).length + '/' + attempts.length : '',
     running: manager.run?.status === 'running',
-    close: () => manager.close(),
+    close: () => {
+      abortCounts();
+      return manager.close();
+    },
   };
 }

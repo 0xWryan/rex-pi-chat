@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,16 +10,150 @@ import {render} from 'ink';
 import {createElement, useSyncExternalStore} from 'react';
 
 import {Chat} from '../dist/chat.js';
+import {defaultReviewFiles} from '../dist/review-snapshot.js';
+import {useReview} from '../dist/use-review.js';
+import {useDialogState} from '../dist/use-dialog.js';
 import {createRowActions} from '../dist/row-actions.js';
 import {attachmentPayload} from '../dist/attachments.js';
 import {draft} from '../dist/editor.js';
 import {useSessionEditor} from '../dist/use-session-editor.js';
+
+test('review file defaults never include untracked, excluded or optional contents', () => {
+  const tracked = {path: 'main.ts', patch: '+ok'};
+  assert.deepEqual(
+    defaultReviewFiles([
+      tracked,
+      {path: 'local.ts', patch: '+local', untracked: true},
+      {path: 'a.lock', patch: '+lock', optional: true},
+      {path: '.env', patch: '', excluded: 'sensitive'},
+    ]),
+    [tracked],
+  );
+});
 
 async function makeFixture(dir, name, lines) {
   const path = join(dir, name);
   await writeFile(path, ['#!' + process.execPath, ...lines].join('\n') + '\n', {mode: 0o700});
   return path;
 }
+
+test('review file counters cannot hold the process open on a stalled Git read', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-review-git-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  await makeFixture(dir, 'git', ['setInterval(() => {}, 1000);']);
+  const module = new URL('../dist/review-snapshot.js', import.meta.url).href;
+  const probe = `import {reviewCounts} from ${JSON.stringify(module)};
+    await reviewCounts(process.cwd()).catch((e) => console.log(e.name));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+    env: {...process.env, PATH: dir},
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(out.trim(), 'AbortError');
+});
+
+test('P0-10: review home aborts stalled Git counts immediately on close and ignores late counts after navigation', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-review-home-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  await makeFixture(dir, 'git', ['setInterval(() => {}, 1000);']);
+  const reviewMod = new URL('../dist/use-review.js', import.meta.url).href;
+  const dialogMod = new URL('../dist/use-dialog.js', import.meta.url).href;
+  const probe = `
+    import {render} from 'ink';
+    import {createElement} from 'react';
+    import {PassThrough} from 'node:stream';
+    import {useReview} from ${JSON.stringify(reviewMod)};
+    import {useDialogState} from ${JSON.stringify(dialogMod)};
+    let api, dlg;
+    const chat = {options: {cwd: ${JSON.stringify(dir)}}, snapshot: () => ({state: {sessionId: 's1'}}), models: async () => []};
+    function Harness() {
+      dlg = useDialogState();
+      api = useReview({chat, state: {state: {sessionId: 's1'}}, dialog: dlg, sessionEditor: {}, setFocus: () => {}, showFeedback: () => {}});
+      return null;
+    }
+    const stdout = new PassThrough();
+    const stdin = new PassThrough();
+    stdout.columns = 100; stdout.rows = 30;
+    const app = render(createElement(Harness), {stdout, stdin, debug: true, patchConsole: false, exitOnCtrlC: false});
+    const t0 = Date.now();
+    api.open();
+    await new Promise((r) => setTimeout(r, 30));
+    await api.close();
+    app.unmount();
+    app.cleanup();
+    process.on('beforeExit', () => console.log(Date.now() - t0));
+  `;
+  const elapsed = Number(
+    execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+      env: {...process.env, PATH: dir + ':' + process.env.PATH},
+      encoding: 'utf8',
+      timeout: 5000,
+    }).trim(),
+  );
+  assert.ok(elapsed < 800, `closing review home waited ${elapsed}ms for stalled git`);
+
+  // Late Git counts finishing after leaving home() must never overwrite the newer menu page.
+  const lateDir = await mkdtemp(join(tmpdir(), 'pi-review-late-'));
+  t.after(() => rm(lateDir, {recursive: true, force: true}));
+  await makeFixture(lateDir, 'git', [
+    'const args = process.argv.slice(2);',
+    'setTimeout(() => {',
+    '  if (args.includes("--show-toplevel")) process.stdout.write(process.cwd() + "\\n");',
+    '  else if (args.includes("HEAD")) process.stdout.write("a".repeat(40) + "\\n");',
+    '  else process.stdout.write("late.txt\\0");',
+    '  process.exit(0);',
+    '}, 120);',
+  ]);
+  const oldPath = process.env.PATH;
+  process.env.PATH = lateDir + ':' + oldPath;
+  t.after(() => {
+    process.env.PATH = oldPath;
+  });
+  let api, dlg;
+  const chat = {
+    options: {cwd: lateDir},
+    snapshot: () => ({state: {sessionId: 's1'}}),
+    models: async () => [],
+  };
+  function LateHarness() {
+    dlg = useDialogState();
+    api = useReview({
+      chat,
+      state: {state: {sessionId: 's1'}},
+      dialog: dlg,
+      sessionEditor: {},
+      setFocus: () => {},
+      showFeedback: () => {},
+    });
+    return null;
+  }
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  stdout.columns = 100;
+  stdout.rows = 30;
+  const app = render(createElement(LateHarness), {
+    stdout,
+    stdin,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(async () => {
+    await api.close();
+    app.unmount();
+    app.cleanup();
+  });
+  api.open();
+  await waitFor(() => dlg.menu?.kind === 'review');
+  const homeId = dlg.menu.id;
+  // Navigate to a completely different menu while Git counts are still in flight.
+  dlg.showOptions('help', [{label: 'other-page', detail: 'untouched'}], 'other');
+  await waitFor(() => dlg.menu?.kind === 'help' && dlg.menu.id !== homeId);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(dlg.menu.kind, 'help');
+  assert.deepEqual(dlg.menu.options, [{label: 'other-page', detail: 'untouched'}]);
+});
 
 async function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;

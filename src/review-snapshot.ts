@@ -12,6 +12,7 @@ export type ReviewFile = {
   patch: string;
   excluded?: string;
   optional?: boolean;
+  untracked?: boolean;
   deleted?: boolean;
   current?: string;
 };
@@ -23,6 +24,9 @@ export type Snapshot = {
   id: string;
   context: number;
 };
+export function defaultReviewFiles(files: ReviewFile[]) {
+  return files.filter((f) => !f.optional && !f.untracked && !f.excluded);
+}
 const exec = promisify(execFile);
 export const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 const sensitive =
@@ -59,6 +63,30 @@ export async function commits(cwd: string) {
 }
 export async function reviewRoot(cwd: string, signal?: AbortSignal) {
   return realpath((await runGit(signal, cwd, 'rev-parse', '--show-toplevel')).replace(/\r?\n$/, ''));
+}
+async function reviewHead(root: string, signal?: AbortSignal) {
+  try {
+    return (await runGit(signal, root, 'rev-parse', '--verify', '--quiet', 'HEAD')).trim();
+  } catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 1) throw error;
+    await runGit(signal, root, 'symbolic-ref', 'HEAD');
+    return '';
+  }
+}
+
+// The home page only needs names. Do not read patches or untracked file bodies here.
+export async function reviewCounts(cwd: string, signal = AbortSignal.timeout(1500), knownRoot?: string) {
+  const root = knownRoot ?? (await reviewRoot(cwd, signal));
+  const head = await reviewHead(root, signal);
+  const names = async (...args: string[]) =>
+    (await runGit(signal, root, ...args)).split('\0').filter(Boolean);
+  const diff = ['diff', '--no-ext-diff', '--no-textconv', '-M', '--name-only', '-z'];
+  const [tracked, staged, others] = await Promise.all([
+    head ? names(...diff, head, '--') : names('ls-files', '--cached', '-z'),
+    names(...diff, '--cached', '--'),
+    names('ls-files', '--others', '--exclude-standard', '-z'),
+  ]);
+  return {worktree: new Set([...tracked, ...others]).size, staged: staged.length};
 }
 async function regular(root: string, path: string, mode: 'body', signal?: AbortSignal): Promise<Buffer>;
 async function regular(
@@ -108,15 +136,7 @@ export async function capture(
   const git = runGit.bind(null, signal);
   const root = await reviewRoot(cwd, signal);
   const history = typeof scope === 'object';
-  const head = history
-    ? scope.commit
-    : (
-        await git(root, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(async (e) => {
-          if (e.code !== 1) throw e;
-          await git(root, 'symbolic-ref', 'HEAD');
-          return '';
-        })
-      ).trim();
+  const head = history ? scope.commit : await reviewHead(root, signal);
   if (head && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) throw Error('Invalid commit');
   let base = head;
   if (history) {
@@ -156,7 +176,7 @@ export async function capture(
       entries.push({paths: [path], meta: '?'});
   if (entries.length > 400)
     throw Error(tr('范围超过 400 个文件，请缩小范围', 'Over 400 files. Narrow the scope.'));
-  const files: ReviewFile[] = [];
+  const byPath = new Map<string, ReviewFile>();
   let total = 0;
   for (const {paths, meta} of entries) {
     signal?.throwIfAborted();
@@ -164,14 +184,23 @@ export async function capture(
     const row: ReviewFile = {
       path,
       patch: '',
+      ...(meta === '?' ? {untracked: true} : {}),
       optional: meta === '?' || paths.some((p) => /(?:lock\.json|\.lock|\.min\.js|pnpm-lock.yaml)$/i.test(p)),
       ...(meta.endsWith(' D') ? {deleted: true} : {}),
     };
-    files.push(row);
+    // git rm --cached can produce both a deletion and an untracked copy at the same path.
+    // Selection is path-based, so the pair must be a single opt-in change.
+    const prior = byPath.get(path);
+    byPath.set(path, row);
+    if (prior?.excluded) {
+      row.excluded = prior.excluded;
+      continue;
+    }
     if (
       paths.some((p) => !p || /[\x00-\x1f\x7f-\x9f\ufffd]/.test(p) || sensitive.test(p) || secret.test(p)) ||
       /120000|160000/.test(meta.slice(0, 14))
     ) {
+      if (prior) total -= Buffer.byteLength(prior.patch);
       row.excluded = tr('敏感路径或链接', 'Sensitive path or link');
       continue;
     }
@@ -189,6 +218,7 @@ export async function capture(
           lines.map((l) => '+' + l).join('\n') +
           '\n';
       } else row.patch = await git(root, ...diff, '-U' + context, '--', ...paths);
+      if (prior) row.patch = prior.patch + row.patch;
       if (
         !row.patch ||
         Buffer.byteLength(row.patch) > limit ||
@@ -200,9 +230,10 @@ export async function capture(
       if (scope === 'worktree' && !meta.endsWith(' D') && !row.current) {
         row.current = await regular(root, path, 'digest', signal);
       }
-      total += Buffer.byteLength(row.patch);
+      total += Buffer.byteLength(row.patch) - (prior ? Buffer.byteLength(prior.patch) : 0);
     } catch {
       signal?.throwIfAborted();
+      if (prior) total -= Buffer.byteLength(prior.patch);
       row.excluded = tr(
         '疑似密钥、二进制、超限或读取失败',
         'Possible secret, binary, oversized or unreadable',
@@ -212,6 +243,7 @@ export async function capture(
     if (total > 12 * 1024 * 1024) throw Error('Review exceeds 12 MiB');
   }
   signal?.throwIfAborted();
+  const files = [...byPath.values()];
   return {
     root,
     scope,

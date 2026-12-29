@@ -77,6 +77,10 @@ Press Ctrl+S to stash the current text draft. Press it again to restore the draf
 
 ## Review changes
 
+Run `/code-review` and choose **Review current changes**, **Review staged changes**, or **Review a commit**. Check the summary and choose **Start review** to send the selected changes to the current model. Additional reviewers require confirmation and may incur separate charges. **Review history** opens saved reports without sending code.
+
+Untracked files, lockfiles and minified JS are opt-in. Under **Review scope**, click or press Space to toggle files, A to select all eligible files or clear them, Enter to apply, and Esc to discard changes. Excluded files stay blocked. Use **Preview request** to verify the content before sending. Split requests larger than 96 KiB into smaller selections.
+
 Use `/branch` to switch local branches in the working directory, `/status` for an overview and `/diff` for staged and unstaged changes and on-demand previews of untracked files. Use brackets to jump between hunks, `<` and `>` to page, O to open the file and R to quote nearby lines. Git can refuse a switch that would overwrite edits. The changes below a reply cover successful edit and write tools. Open an entry with Enter, press O to open the file and Esc to return. Check shell changes separately with `/diff`.
 
 In Rex, use Cmd+K for workspaces or `/split` for a terminal alongside the chat. Other terminals use text icons. Pi RPC supports selection, confirmation, input and multiline editing. Extensions that require native Pi terminal components have [RPC limitations](https://docs.pi.dev/latest/rpc-extension-ui).

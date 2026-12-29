@@ -4,12 +4,18 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mkdtemp, writeFile, symlink, rm, mkdir, readdir} from 'node:fs/promises';
-import {capture, verifyWorkingCopy, hash} from '../dist/review-snapshot.js';
+import {capture, defaultReviewFiles, reviewCounts, verifyWorkingCopy, hash} from '../dist/review-snapshot.js';
+import {reviewLineStats} from '../dist/review-protocol.js';
 import {report, fixDraft, reviewPrompt, sanitized, patchPreview} from '../dist/review-protocol.js';
 import {recent, saveRun} from '../dist/review-store.js';
 import {ReviewManager, verify} from '../dist/review-manager.js';
 import {aggregate} from '../dist/review-sources.js';
-import {reviewChoices} from '../dist/use-review.js';
+import {reviewChoices, useReview} from '../dist/use-review.js';
+import {useDialogState} from '../dist/use-dialog.js';
+import {formatSplitPreview} from '../dist/panels.js';
+import {render} from 'ink';
+import {createElement} from 'react';
+import {PassThrough} from 'node:stream';
 import {bindRoutes, reviewPi} from '../dist/review-adapters.js';
 import {slashItems, commandChoices} from '../dist/command-palette.js';
 
@@ -30,6 +36,7 @@ async function repo(t) {
 }
 test('review snapshots separate unborn, staged, committed and net changes from nested cwd', async (t) => {
   const {dir, git, write} = await repo(t);
+  assert.deepEqual(await reviewCounts(dir), {worktree: 1, staged: 1});
   await mkdir(join(dir, 'sub'));
   assert.match((await capture(dir, 'staged')).files[0].patch, /\+old/);
   assert.match((await capture(dir, 'worktree')).files[0].patch, /\+old/);
@@ -40,6 +47,7 @@ test('review snapshots separate unborn, staged, committed and net changes from n
   git('add', 'a.txt');
   await write('a.txt', 'old\n');
   assert.equal((await capture(dir, 'worktree')).files.length, 0);
+  assert.deepEqual(await reviewCounts(join(dir, 'sub')), {worktree: 0, staged: 1});
   const staged = await capture(join(dir, 'sub'), 'staged');
   assert.match(staged.files[0].patch, /\+new/);
   await assert.rejects(verifyWorkingCopy(staged, ['a.txt']));
@@ -50,6 +58,138 @@ test('review snapshots separate unborn, staged, committed and net changes from n
   git('mv', 'a.txt', 'b.txt');
   await write('b.txt', 'old\n');
   assert.match((await capture(dir, 'worktree')).files[0].patch, /rename from a.txt/);
+});
+test('review file counts and default selection keep an untracked replacement private', async (t) => {
+  const {dir, git, write} = await repo(t);
+  git('commit', '-qm', 'base');
+  git('rm', '--cached', 'a.txt');
+  await write('a.txt', 'private replacement\n');
+  const {files} = await capture(dir, 'worktree');
+  const selected = new Set(defaultReviewFiles(files).map((f) => f.path));
+  assert.doesNotMatch(reviewPrompt(files.filter((f) => selected.has(f.path))), /private replacement/);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].untracked, true);
+  assert.match(files[0].patch, /private replacement/);
+  assert.match(files[0].patch, /-old/);
+  assert.deepEqual(reviewLineStats(files[0].patch), {added: 1, removed: 1});
+  assert.deepEqual(await reviewCounts(dir), {worktree: 1, staged: 1});
+});
+test('review file summary counts patch lines even when content looks like file headers', () => {
+  assert.deepEqual(reviewLineStats('--- a/f\n+++ b/f\n@@ -1 +1,2 @@\n---old\n+++new\n+more\n'), {
+    added: 2,
+    removed: 1,
+  });
+  assert.deepEqual(reviewLineStats('@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n'), {
+    added: 1,
+    removed: 1,
+  });
+  assert.deepEqual(reviewLineStats('rename from a\nrename to b'), {added: 0, removed: 0});
+});
+test('review scope toggles cleanly with Enter/A/Space without losing selection or truncating split previews', async (t) => {
+  const {dir, git, write} = await repo(t);
+  git('commit', '-qm', 'base');
+  await write('a.txt', 'changed\n');
+  await write('one.txt', '1\n');
+  await write('two.txt', '2\n');
+  await write('.env', 'SECRET=1\n');
+  let api, dlg;
+  const chat = {
+    options: {cwd: dir},
+    snapshot: () => ({state: {sessionId: 's1', model: {provider: 'p', id: 'm'}}}),
+    models: async () => [],
+  };
+  function Harness() {
+    dlg = useDialogState();
+    api = useReview({
+      chat,
+      state: {state: {sessionId: 's1'}},
+      dialog: dlg,
+      sessionEditor: {},
+      setFocus: () => {},
+      showFeedback: () => {},
+    });
+    return null;
+  }
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  stdout.columns = 100;
+  stdout.rows = 30;
+  const app = render(createElement(Harness), {
+    stdout,
+    stdin,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(async () => {
+    await api.close();
+    app.unmount();
+    app.cleanup();
+  });
+  const waitFor = async (fn) => {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (fn()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.fail('Timed out waiting for review dialog state');
+  };
+
+  api.open();
+  await waitFor(() => dlg.menu?.options?.length === 4);
+  // Every home preview keeps its explanatory text untruncated even at 80-col preview width (31 cols).
+  for (const row of dlg.menu.options) {
+    const lines = formatSplitPreview(row.preview, 31, false, 10).map((l) => l.text);
+    assert.ok(
+      lines.every((line) => !line.endsWith('…')),
+      'home preview truncated: ' + JSON.stringify(lines),
+    );
+  }
+
+  // Open current changes (a.txt deleted in worktree + one.txt/two.txt untracked + .env excluded).
+  dlg.menu.options[0].action();
+  await waitFor(() => dlg.menu?.options?.some((o) => /预览发送内容|Preview request/.test(o.label)));
+  // Confirm preview should not truncate its title or subtitle at 31 cols.
+  for (const row of dlg.menu.options.filter((o) => o.preview?.length)) {
+    const preview = formatSplitPreview(row.preview, 31, false, 10);
+    assert.ok(!preview[0].text.endsWith('…'), 'confirm preview title truncated: ' + preview[0].text);
+    if (preview[1])
+      assert.ok(!preview[1].text.endsWith('…'), 'confirm preview subtitle truncated: ' + preview[1].text);
+  }
+
+  // Enter Review scope (blocked or unblocked).
+  const scopeRow = dlg.menu.options.find((o) => /审查范围|Review scope/.test(o.label));
+  scopeRow.action();
+  await waitFor(() => dlg.menu?.options?.some((o) => o.detail === 'A'));
+  const toggleIndex = dlg.menu.options.findIndex((o) => o.detail === 'A');
+  const applyIndex = toggleIndex + 1;
+  assert.ok(dlg.menu.options.some((o) => o.label.startsWith('× .env')));
+
+  // Pressing A from the toggleAll row keeps selection on toggleIndex and never selects excluded .env.
+  dlg.setSelection(toggleIndex);
+  await waitFor(() => dlg.selection === toggleIndex);
+  dlg.menu.reviewKey('a', {}, dlg.menu.options[toggleIndex], 80);
+  await waitFor(() => dlg.menu.description.startsWith('3/4'));
+  assert.equal(dlg.selection, toggleIndex);
+  assert.ok(dlg.menu.options.some((o) => o.label === '× .env'));
+
+  // Pressing Enter on the Clear-all / Select-all row toggles selection instead of exiting.
+  dlg.menu.reviewKey('', {return: true}, dlg.menu.options[toggleIndex], 80);
+  await waitFor(() => dlg.menu.description.startsWith('0/4'));
+  assert.equal(dlg.selection, toggleIndex);
+  assert.equal(dlg.menu.options[toggleIndex].detail, 'A');
+
+  // Pressing Space on Apply scope must not accidentally submit.
+  dlg.setSelection(applyIndex);
+  await waitFor(() => dlg.selection === applyIndex);
+  assert.equal(dlg.menu.reviewKey(' ', {}, dlg.menu.options[applyIndex], 80), false);
+  assert.equal(dlg.menu.options[toggleIndex].detail, 'A');
+
+  // Pressing Enter on Apply scope applies 0/4 selection and shows 0 B in confirm summary.
+  dlg.menu.reviewKey('', {return: true}, dlg.menu.options[applyIndex], 80);
+  await waitFor(() => dlg.menu?.options?.some((o) => /预览发送内容|Preview request/.test(o.label)));
+  const previewOption = dlg.menu.options.find((o) => /预览发送内容|Preview request/.test(o.label));
+  assert.equal(previewOption.detail, '0 B');
 });
 test('review excludes removed secrets, environment files and symlinks', async (t) => {
   const {dir, git, write} = await repo(t);

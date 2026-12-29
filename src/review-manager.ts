@@ -2,7 +2,7 @@ import {capture, hash, type Snapshot} from './review-snapshot.js';
 import {randomUUID} from 'node:crypto';
 import {saveRun} from './review-store.js';
 import {reviewPi, type Reviewer, type ReviewModel} from './review-adapters.js';
-import {reviewPrompt, report, sanitized} from './review-protocol.js';
+import {reviewLimit, reviewPrompt, report, sanitized} from './review-protocol.js';
 import {aggregate, currentAttempts, uniqueModels, type Group, type Attempt} from './review-sources.js';
 import {tr} from './locale.js';
 
@@ -62,7 +62,7 @@ export class ReviewManager {
     const files = snapshot.files.filter((f) => !f.excluded && paths.includes(f.path));
     if (!files.length) throw Error(tr('没有可发送的文件', 'No files selected'));
     const prompt = reviewPrompt(files);
-    if (Buffer.byteLength(prompt) > 96 * 1024)
+    if (Buffer.byteLength(prompt) > reviewLimit)
       throw Error(tr('超过 96 KiB，请减少文件', 'Over 96 KiB. Select fewer files.'));
     const run: Run = {
       record: Date.now() + '-' + randomUUID(),

@@ -24,6 +24,35 @@ export function sanitized(value: string) {
     )
     .join('\n');
 }
+export const reviewLimit = 96 * 1024;
+
+export function reviewLineStats(patch: string) {
+  let added = 0,
+    removed = 0,
+    oldLeft = 0,
+    newLeft = 0;
+  for (const line of patch.split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      newLeft = hunk[4] === undefined ? 1 : Number(hunk[4]);
+      continue;
+    }
+    if (!oldLeft && !newLeft) continue;
+    if (line.startsWith('+')) {
+      added++;
+      newLeft = Math.max(0, newLeft - 1);
+    } else if (line.startsWith('-')) {
+      removed++;
+      oldLeft = Math.max(0, oldLeft - 1);
+    } else if (!line.startsWith('\\')) {
+      oldLeft = Math.max(0, oldLeft - 1);
+      newLeft = Math.max(0, newLeft - 1);
+    }
+  }
+  return {added, removed};
+}
+
 export function reviewPrompt(files: ReviewFile[]) {
   return (
     tr('用中文审查以下变更。', 'Review the following changes in English.') +

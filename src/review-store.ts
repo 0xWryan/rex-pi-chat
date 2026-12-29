@@ -54,6 +54,10 @@ export async function saveRun(run: Run) {
   }
   for (const old of (await records(dir)).slice(10)) await unlink(join(dir, old)).catch(() => {});
 }
+export async function savedReportCount(cwd: string, signal?: AbortSignal, knownRoot?: string) {
+  const root = knownRoot ?? (await reviewRoot(cwd, signal));
+  return (await records(folder(root)).catch(() => [])).length;
+}
 export async function recent(cwd: string) {
   const root = await reviewRoot(cwd);
   const dir = folder(root);
