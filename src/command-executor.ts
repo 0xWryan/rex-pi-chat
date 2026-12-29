@@ -10,7 +10,8 @@ export function canExecute(cmd: string, chat: Chat, ready: (action: string) => b
   return Boolean(
     entry &&
       (entry.busy ||
-        (cmd === '/reload' && chat.snapshot().phase === 'offline') ||
+        (cmd === '/reload' &&
+          (chat.snapshot().phase === 'offline' || chat.snapshot().phase === 'stopping')) ||
         ready(tr('执行命令', 'Run command'))),
   );
 }

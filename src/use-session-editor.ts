@@ -196,7 +196,9 @@ export function useSessionEditor(
       setValue((old) =>
         update.mode === 'replace'
           ? draft(update.text)
-          : draft(update.text + (old.text ? '\n' + old.text : '')),
+          : !update.text
+            ? old
+            : draft(update.text + (old.text ? '\n' + old.text : '')),
       );
     } else {
       // Preserve draft updates belonging to a session the user already navigated away from.
@@ -206,7 +208,9 @@ export function useSessionEditor(
       const merged =
         update.mode === 'replace'
           ? draft(update.text)
-          : draft(update.text + (existing.text ? '\n' + existing.text : ''));
+          : !update.text
+            ? existing
+            : draft(update.text + (existing.text ? '\n' + existing.text : ''));
       setBounded(inactiveEditors.current, update.sessionId, {...cached, value: merged}, MAX_CACHED_SESSIONS);
       void writeLocalAsync(targetKey, merged.text);
     }

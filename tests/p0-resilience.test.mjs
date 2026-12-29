@@ -1,0 +1,615 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PassThrough} from 'node:stream';
+import test from 'node:test';
+
+import {render} from 'ink';
+import {createElement, useSyncExternalStore} from 'react';
+
+import {Chat} from '../dist/chat.js';
+import {draft} from '../dist/editor.js';
+import {useSessionEditor} from '../dist/use-session-editor.js';
+
+async function makeFixture(dir, name, lines) {
+  const path = join(dir, name);
+  await writeFile(path, ['#!' + process.execPath, ...lines].join('\n') + '\n', {mode: 0o700});
+  return path;
+}
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.fail('Timed out waiting for condition');
+}
+
+function mountEditor(chat, cwd) {
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  stdout.columns = 80;
+  stdout.rows = 24;
+  let latest;
+  function Probe() {
+    const state = useSyncExternalStore(chat.subscribe, chat.snapshot, chat.snapshot);
+    latest = useSessionEditor(
+      chat,
+      state,
+      () => {},
+      () => {},
+    );
+    return null;
+  }
+  const view = render(createElement(Probe), {
+    stdout,
+    stdin,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  return {
+    get: () => latest,
+    unmount: () => {
+      view.unmount();
+      view.cleanup();
+    },
+    cwd,
+  };
+}
+
+test('P0-1: session switch desync (history failure and state failure) blocks sending until reload reconciles target session and draft', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-p0-switch-'));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  const sessionA = join(dir, 'A.jsonl');
+  const sessionB = join(dir, 'B.jsonl');
+  const logFile = join(dir, 'rpc.log');
+  const modeFile = join(dir, 'fail-mode');
+
+  const fixture = await makeFixture(dir, 'pi-p0-switch', [
+    'const fs = require("node:fs");',
+    'const sessionA = ' + JSON.stringify(sessionA) + ';',
+    'const sessionB = ' + JSON.stringify(sessionB) + ';',
+    'const logFile = ' + JSON.stringify(logFile) + ';',
+    'const modeFile = ' + JSON.stringify(modeFile) + ';',
+    'const send = obj => process.stdout.write(JSON.stringify(obj) + "\\n");',
+    'const sIdx = process.argv.indexOf("--session");',
+    'const initialFile = sIdx >= 0 ? process.argv[sIdx + 1] : sessionA;',
+    'let current = initialFile === sessionB ? "B" : "A";',
+    'const currentFile = () => (current === "B" ? sessionB : sessionA);',
+    'const log = (line) => fs.appendFileSync(logFile, line + "\\n");',
+    'const mode = () => (fs.existsSync(modeFile) ? fs.readFileSync(modeFile, "utf8").trim() : "");',
+    'let buf = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", c => {',
+    '  buf += c;',
+    '  let nl;',
+    '  while ((nl = buf.indexOf("\\n")) !== -1) {',
+    '    const req = JSON.parse(buf.slice(0, nl));',
+    '    buf = buf.slice(nl + 1);',
+    '    const ok = (data) => send(data === undefined ? {type: "response", command: req.type, id: req.id, success: true} : {type: "response", command: req.type, id: req.id, success: true, data});',
+    '    const err = (msg) => send({type: "response", command: req.type, id: req.id, success: false, error: msg});',
+    '    log(current + ":" + req.type + (req.message ? " " + req.message : ""));',
+    '    switch (req.type) {',
+    '      case "get_state":',
+    '        if (current === "B" && mode() === "fail-state") { err("state unreadable"); break; }',
+    '        ok({sessionId: current, sessionFile: currentFile(), thinkingLevel: "medium", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 1, pendingMessageCount: 0});',
+    '        break;',
+    '      case "get_entries":',
+    '        if (current === "B" && mode() === "fail-history") { err("entries unreadable"); break; }',
+    '        ok({entries: [{type: "message", id: current + "-m1", parentId: null, message: {role: "user", content: "history-" + current}}], leafId: current + "-m1"});',
+    '        break;',
+    '      case "get_messages":',
+    '        if (current === "B" && mode() === "fail-history") { err("messages unreadable"); break; }',
+    '        ok({messages: [{role: "user", content: "history-" + current}]});',
+    '        break;',
+    '      case "switch_session":',
+    '        if (mode() === "cancel") { ok({cancelled: true}); break; }',
+    '        current = req.sessionPath === sessionB ? "B" : "A";',
+    '        ok({cancelled: false});',
+    '        break;',
+    '      case "get_session_stats": ok({sessionId: current, userMessages: 1, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 1, tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}); break;',
+    '      case "get_commands": ok({commands: []}); break;',
+    '      case "prompt":',
+    '        ok({disposition: "started"});',
+    '        send({type: "agent_start"});',
+    '        send({type: "message_end", message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "reply-" + current}]}});',
+    '        send({type: "agent_settled", aborted: false});',
+    '        break;',
+    '      default: ok();',
+    '    }',
+    '  }',
+    '});',
+  ]);
+
+  const chat = new Chat({cwd: dir, executable: fixture, session: sessionA});
+  t.after(() => chat.close());
+  const editor = mountEditor(chat, dir);
+  t.after(() => editor.unmount());
+
+  await chat.start();
+  await waitFor(() => chat.snapshot().phase === 'ready' && chat.snapshot().state?.sessionId === 'A');
+  await waitFor(() => editor.get().editorSessionId === 'A');
+  editor.get().setValue(draft('draft-in-A'));
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Explicit cancellation stays ready on A.
+  await writeFile(modeFile, 'cancel');
+  assert.equal(await chat.switchSession(sessionB), false);
+  assert.equal(chat.snapshot().phase, 'ready');
+  assert.equal(chat.snapshot().state?.sessionId, 'A');
+
+  // Case 1: switch_session moves backend to B, but get_entries + get_messages fail.
+  await writeFile(modeFile, 'fail-history');
+  assert.equal(await chat.switchSession(sessionB), false);
+  assert.equal(chat.snapshot().phase, 'offline', 'must block sending instead of resuming ready on A');
+  assert.equal(await chat.prompt('A-only'), false);
+  assert.equal(await chat.steer('A-steer'), false);
+  assert.equal(await chat.followUp('A-follow'), false);
+  let lines = (await readFile(logFile, 'utf8')).trim().split('\n');
+  assert.equal(
+    lines.filter((l) => l.includes(':prompt')).length,
+    0,
+    'backend must receive zero prompts before recovery',
+  );
+
+  // Clear fault and reload -> reconnects cleanly to B, preserving A draft separately.
+  await writeFile(modeFile, '');
+  assert.equal(await chat.reload(), true);
+  assert.equal(chat.snapshot().phase, 'ready');
+  assert.equal(chat.snapshot().state?.sessionId, 'B');
+  assert.ok(chat.snapshot().items.some((i) => i.text === 'history-B'));
+  await waitFor(() => editor.get().editorSessionId === 'B');
+  assert.equal(editor.get().value.text, '', 'A draft must not leak into B');
+  editor.get().setValue(draft('draft-in-B'));
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Switch back to A cleanly, then test Case 2: get_state fails after switch_session moves backend to B.
+  assert.equal(await chat.switchSession(sessionA), true);
+  await waitFor(() => editor.get().editorSessionId === 'A');
+  assert.equal(editor.get().value.text, 'draft-in-A');
+
+  await writeFile(modeFile, 'fail-state');
+  assert.equal(await chat.switchSession(sessionB), false);
+  assert.equal(chat.snapshot().phase, 'offline');
+  assert.equal(await chat.prompt('A-only-2'), false);
+  lines = (await readFile(logFile, 'utf8')).trim().split('\n');
+  assert.equal(
+    lines.filter((l) => l.includes(':prompt')).length,
+    0,
+    'backend must receive zero prompts when get_state failed after switch',
+  );
+
+  await writeFile(modeFile, '');
+  assert.equal(await chat.reload(), true);
+  assert.equal(chat.snapshot().state?.sessionId, 'B');
+  await waitFor(() => editor.get().editorSessionId === 'B');
+  assert.equal(editor.get().value.text, 'draft-in-B', 'reloaded target session must match B draft');
+  assert.equal(await chat.prompt('B-only'), true);
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  lines = (await readFile(logFile, 'utf8')).trim().split('\n');
+  assert.deepEqual(
+    lines.filter((l) => l.includes(':prompt')),
+    ['B:prompt B-only'],
+  );
+});
+
+test('P0-2: late steer/followUp failure and success from session A never contaminate session B draft, attachments, or queue count', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-p0-draft-'));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  const sessionA = join(dir, 'A.jsonl');
+  const sessionB = join(dir, 'B.jsonl');
+  const releaseGate = join(dir, 'release-gate');
+  const finishTurnGate = join(dir, 'finish-turn');
+
+  const fixture = await makeFixture(dir, 'pi-p0-draft', [
+    'const fs = require("node:fs");',
+    'const sessionA = ' + JSON.stringify(sessionA) + ';',
+    'const sessionB = ' + JSON.stringify(sessionB) + ';',
+    'const releaseGate = ' + JSON.stringify(releaseGate) + ';',
+    'const finishTurnGate = ' + JSON.stringify(finishTurnGate) + ';',
+    'const send = obj => process.stdout.write(JSON.stringify(obj) + "\\n");',
+    'let current = "A";',
+    'const pending = [];',
+    'const flushGates = setInterval(() => {',
+    '  if (fs.existsSync(finishTurnGate)) {',
+    '    fs.unlinkSync(finishTurnGate);',
+    '    send({type: "agent_settled", aborted: false});',
+    '  }',
+    '  if (fs.existsSync(releaseGate) && pending.length) {',
+    '    const mode = fs.readFileSync(releaseGate, "utf8").trim();',
+    '    fs.unlinkSync(releaseGate);',
+    '    while (pending.length) {',
+    '      const req = pending.shift();',
+    '      if (mode === "ok") send({type: "response", command: req.type, id: req.id, success: true, data: {disposition: "queued"}});',
+    '      else send({type: "response", command: req.type, id: req.id, success: false, error: "late " + req.type + " failed"});',
+    '    }',
+    '  }',
+    '}, 10);',
+    'flushGates.unref();',
+    'let buf = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", c => {',
+    '  buf += c;',
+    '  let nl;',
+    '  while ((nl = buf.indexOf("\\n")) !== -1) {',
+    '    const req = JSON.parse(buf.slice(0, nl));',
+    '    buf = buf.slice(nl + 1);',
+    '    const ok = (data) => send(data === undefined ? {type: "response", command: req.type, id: req.id, success: true} : {type: "response", command: req.type, id: req.id, success: true, data});',
+    '    switch (req.type) {',
+    '      case "get_state": ok({sessionId: current, sessionFile: current === "B" ? sessionB : sessionA, thinkingLevel: "medium", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0}); break;',
+    '      case "get_entries": ok({entries: [], leafId: null}); break;',
+    '      case "get_session_stats": ok({sessionId: current, userMessages: 0, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 0, tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}); break;',
+    '      case "get_commands": ok({commands: []}); break;',
+    '      case "switch_session": current = req.sessionPath === sessionB ? "B" : "A"; ok({cancelled: false}); break;',
+    '      case "prompt": ok({disposition: "started"}); send({type: "agent_start"}); break;',
+    '      case "steer":',
+    '      case "follow_up":',
+    '        pending.push(req);',
+    '        break;',
+    '      default: ok();',
+    '    }',
+    '  }',
+    '});',
+  ]);
+
+  const chat = new Chat({cwd: dir, executable: fixture, session: sessionA});
+  t.after(() => chat.close());
+  const editor = mountEditor(chat, dir);
+  t.after(() => editor.unmount());
+
+  await chat.start();
+  await waitFor(() => chat.snapshot().phase === 'ready' && editor.get().editorSessionId === 'A');
+
+  // Test both steer and followUp late failures with attachments.
+  for (const kind of ['steer', 'followUp']) {
+    const fileA = {name: `${kind}-A.txt`, text: `payload-${kind}`, size: 12};
+    const fileB = {name: `${kind}-B.txt`, text: 'keep-in-B', size: 9};
+
+    assert.equal(await chat.prompt(`work-${kind}`), true);
+    await waitFor(() => chat.snapshot().phase === 'working');
+    const reqPromise =
+      kind === 'steer' ? chat.steer(`A-only-${kind}`, [fileA]) : chat.followUp(`A-only-${kind}`, [fileA]);
+
+    // Turn finishes in A, user switches to B, sets B's own draft and attachment.
+    await writeFile(finishTurnGate, '1');
+    await waitFor(() => chat.snapshot().phase === 'ready');
+    assert.equal(await chat.switchSession(sessionB), true);
+    await waitFor(() => editor.get().editorSessionId === 'B');
+    editor.get().setValue(draft(`B-draft-${kind}`));
+    editor.get().setAttachments((old) => new Map(old).set(editor.get().fileKey, [fileB]));
+    await waitFor(() => editor.get().files.some((f) => f.name === fileB.name));
+
+    // Release delayed failure from A while viewing B.
+    await writeFile(releaseGate, 'fail');
+    assert.equal(await reqPromise, false);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Session B must remain completely clean.
+    assert.equal(chat.snapshot().draft?.sessionId, 'A');
+    assert.equal(editor.get().value.text, `B-draft-${kind}`);
+    assert.deepEqual(
+      editor.get().files.map((f) => f.name),
+      [fileB.name],
+    );
+
+    // Switch back to A -> A's text and attachment are restored exactly once.
+    assert.equal(await chat.switchSession(sessionA), true);
+    await waitFor(() => editor.get().editorSessionId === 'A');
+    assert.equal(editor.get().value.text, `A-only-${kind}`);
+    assert.deepEqual(
+      editor.get().files.map((f) => f.name),
+      [fileA.name],
+    );
+    editor.get().setValue(draft(''));
+    editor.get().setAttachments((old) => {
+      const next = new Map(old);
+      next.delete(editor.get().fileKey);
+      return next;
+    });
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  // Late queued success from A must NOT increment B's queuedCount even if B is working.
+  assert.equal(await chat.prompt('work-late-ok'), true);
+  await waitFor(() => chat.snapshot().phase === 'working');
+  const lateSteerOk = chat.steer('late-ok-steer');
+  const lateFollowOk = chat.followUp('late-ok-follow');
+  await writeFile(finishTurnGate, '1');
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  assert.equal(await chat.switchSession(sessionB), true);
+  await waitFor(() => chat.snapshot().state?.sessionId === 'B');
+  assert.equal(await chat.prompt('work-in-B'), true);
+  await waitFor(() => chat.snapshot().phase === 'working');
+  assert.equal(chat.snapshot().queuedCount, 0);
+
+  await writeFile(releaseGate, 'ok');
+  assert.equal(await lateSteerOk, true);
+  assert.equal(await lateFollowOk, true);
+  assert.equal(chat.snapshot().queuedCount, 0, 'late queued ack from A must never bump B queuedCount');
+});
+
+test('P0-3 & P1-4: stop() recovers cleanly when prompt ack is missing, isolates late responses, and ignores orphaned agent_settled', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-p0-stop-'));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  const logFile = join(dir, 'stop.log');
+  const modeFile = join(dir, 'stop-mode');
+  const lateGate = join(dir, 'late-gate');
+
+  const fixture = await makeFixture(dir, 'pi-p0-stop', [
+    'const fs = require("node:fs");',
+    'const logFile = ' + JSON.stringify(logFile) + ';',
+    'const modeFile = ' + JSON.stringify(modeFile) + ';',
+    'const lateGate = ' + JSON.stringify(lateGate) + ';',
+    'const send = obj => process.stdout.write(JSON.stringify(obj) + "\\n");',
+    'const log = (line) => fs.appendFileSync(logFile, line + "\\n");',
+    'const mode = () => (fs.existsSync(modeFile) ? fs.readFileSync(modeFile, "utf8").trim() : "");',
+    'let heldPrompt = null;',
+    'let startedAfterHold = false;',
+    'const poll = setInterval(() => {',
+    '  if (!heldPrompt || !fs.existsSync(lateGate)) return;',
+    '  const action = fs.readFileSync(lateGate, "utf8").trim();',
+    '  fs.unlinkSync(lateGate);',
+    '  const req = heldPrompt;',
+    '  heldPrompt = null;',
+    '  if (action === "late-ack") send({type: "response", command: "prompt", id: req.id, success: true, data: {disposition: "started"}});',
+    '  else if (action === "late-err") send({type: "response", command: "prompt", id: req.id, success: false, error: "late prompt boom"});',
+    '  else if (action === "late-start") { startedAfterHold = true; send({type: "agent_start"}); }',
+    '  else if (action === "exit") process.exit(1);',
+    '}, 10);',
+    'poll.unref();',
+    'let buf = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", c => {',
+    '  buf += c;',
+    '  let nl;',
+    '  while ((nl = buf.indexOf("\\n")) !== -1) {',
+    '    const req = JSON.parse(buf.slice(0, nl));',
+    '    buf = buf.slice(nl + 1);',
+    '    const ok = (data) => send(data === undefined ? {type: "response", command: req.type, id: req.id, success: true} : {type: "response", command: req.type, id: req.id, success: true, data});',
+    '    const err = (msg) => send({type: "response", command: req.type, id: req.id, success: false, error: msg});',
+    '    log(req.type + (req.message ? ":" + req.message : ""));',
+    '    switch (req.type) {',
+    '      case "get_state":',
+    '        if (mode() === "state-fail") { err("state hung"); break; }',
+    '        ok({sessionId: "S1", sessionFile: ' +
+      JSON.stringify(join(dir, 'S1.jsonl')) +
+      ', thinkingLevel: "medium", isStreaming: mode() === "still-streaming", isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0});',
+    '        break;',
+    '      case "get_entries": ok({entries: [], leafId: null}); break;',
+    '      case "get_session_stats": ok({sessionId: "S1", userMessages: 0, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 0, tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}); break;',
+    '      case "get_commands": ok({commands: []}); break;',
+    '      case "clear_queue": ok({steering: [], followUp: []}); break;',
+    '      case "abort":',
+    '        ok();',
+    '        if (mode() === "settle-on-abort" && startedAfterHold) {',
+    '          startedAfterHold = false;',
+    '          send({type: "agent_settled", aborted: true});',
+    '        }',
+    '        break;',
+    '      case "abort_bash": ok(); break;',
+    '      case "prompt":',
+    '        if (req.message.startsWith("never-ack")) {',
+    '          heldPrompt = req;',
+    '          break;',
+    '        }',
+    '        ok({disposition: "started"});',
+    '        send({type: "agent_start"});',
+    '        break;',
+    '      default: ok();',
+    '    }',
+    '  }',
+    '});',
+  ]);
+
+  const chat = new Chat({cwd: dir, executable: fixture, stopTimeoutMs: 60});
+  t.after(() => chat.close());
+  await chat.start();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+
+  // Case A: never-ack prompt + stop() -> get_state confirms idle -> recovers to ready, preserves draft once,
+  // never auto-resends, and late ack from turn 1 cannot corrupt or abort turn 2.
+  const p1 = chat.prompt('never-ack-1');
+  await waitFor(() => chat.snapshot().phase === 'working');
+  await chat.stop();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  assert.equal(chat.snapshot().draft?.text, 'never-ack-1');
+  assert.equal(chat.snapshot().draft?.sequence, 1);
+  assert.match(chat.snapshot().notice?.text ?? '', /发送结果未知|outcome unknown/);
+
+  // Start Turn 2, then deliver Turn 1's late ack while Turn 2 is running.
+  assert.equal(await chat.prompt('turn-2'), true);
+  await waitFor(() => chat.snapshot().phase === 'working');
+  const abortsBefore = (await readFile(logFile, 'utf8')).split('\n').filter((l) => l === 'abort').length;
+  await writeFile(lateGate, 'late-ack');
+  await p1;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(chat.snapshot().phase, 'working', 'late ack must not overwrite Turn 2');
+  const abortsAfter = (await readFile(logFile, 'utf8')).split('\n').filter((l) => l === 'abort').length;
+  assert.equal(abortsAfter, abortsBefore, 'late ack must not send abort to Turn 2');
+  // Never auto-resent never-ack-1.
+  const sentPrompts = (await readFile(logFile, 'utf8')).split('\n').filter((l) => l.startsWith('prompt:'));
+  assert.deepEqual(sentPrompts, ['prompt:never-ack-1', 'prompt:turn-2']);
+
+  // Stop Turn 2 (now runStarted=true, settles immediately and records 1 orphanedSettled).
+  await chat.stop();
+  assert.equal(chat.snapshot().phase, 'ready');
+
+  // P1-4: Start Turn 3 and inject Turn 2's late agent_settled(aborted: true) -> must NOT kill Turn 3!
+  assert.equal(await chat.prompt('turn-3'), true);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(chat.snapshot().phase, 'working');
+  chat.event({type: 'agent_settled', aborted: true});
+  assert.equal(chat.snapshot().phase, 'working', 'orphaned aborted agent_settled must not clear Turn 3');
+  chat.event({type: 'agent_settled', aborted: false});
+  assert.equal(chat.snapshot().phase, 'ready');
+
+  // Case B: never-ack prompt + stop() + late error arriving during Turn 4 does not double-restore draft or clobber Turn 4.
+  const pErr = chat.prompt('never-ack-err');
+  await waitFor(() => chat.snapshot().phase === 'working');
+  await chat.stop();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  const seqAfterRecover = chat.snapshot().draft?.sequence;
+  assert.equal(chat.snapshot().draft?.text, 'never-ack-err');
+  assert.equal(await chat.prompt('turn-4'), true);
+  await waitFor(() => chat.snapshot().phase === 'working');
+  await writeFile(lateGate, 'late-err');
+  await pErr;
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(chat.snapshot().phase, 'working');
+  assert.equal(chat.snapshot().draft?.sequence, seqAfterRecover, 'late error must not double-restore draft');
+  await chat.stop();
+  assert.equal(chat.snapshot().phase, 'ready');
+
+  // Case C: late agent_start arrives while still stopping -> aborts and settles cleanly.
+  await writeFile(modeFile, 'settle-on-abort');
+  const pLateStart = chat.prompt('never-ack-late-start');
+  await waitFor(() => chat.snapshot().phase === 'working');
+  await chat.stop();
+  await writeFile(lateGate, 'late-start');
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  await writeFile(modeFile, '');
+  void pLateStart;
+
+  // Case D: get_state cannot confirm idle (fails or still streaming) -> enters offline with draft preserved and reload() recovers.
+  for (const fault of ['state-fail', 'still-streaming']) {
+    await writeFile(modeFile, fault);
+    const pOffline = chat.prompt('never-ack-' + fault);
+    await waitFor(() => chat.snapshot().phase === 'working');
+    await chat.stop();
+    await waitFor(() => chat.snapshot().phase === 'offline');
+    assert.equal(chat.snapshot().draft?.text, 'never-ack-' + fault);
+    await writeFile(modeFile, '');
+    assert.equal(await chat.reload(), true);
+    assert.equal(chat.snapshot().phase, 'ready');
+    await pOffline;
+  }
+
+  // Case E: backend exits while stopping -> enters offline and reload() recovers.
+  const pExit = chat.prompt('never-ack-exit');
+  await waitFor(() => chat.snapshot().phase === 'working');
+  await chat.stop();
+  await writeFile(lateGate, 'exit');
+  await waitFor(() => chat.snapshot().phase === 'offline');
+  assert.equal(await chat.reload(), true);
+  assert.equal(chat.snapshot().phase, 'ready');
+  await pExit;
+
+  // Case F: direct reload() while in stopping recovers cleanly without losing user text.
+  const chatSlow = new Chat({cwd: dir, executable: fixture, stopTimeoutMs: 10_000});
+  t.after(() => chatSlow.close());
+  await chatSlow.start();
+  await waitFor(() => chatSlow.snapshot().phase === 'ready');
+  const pSlow = chatSlow.prompt('never-ack-reload');
+  await waitFor(() => chatSlow.snapshot().phase === 'working');
+  await chatSlow.stop();
+  assert.equal(chatSlow.snapshot().phase, 'stopping');
+  assert.equal(await chatSlow.reload(), true);
+  assert.equal(chatSlow.snapshot().phase, 'ready');
+  assert.equal(chatSlow.snapshot().draft?.text, 'never-ack-reload');
+  await pSlow;
+});
+
+test('P0-01: prompt with attachments recovers original text and files on both explicit rejection and mid-flight disconnect without auto-resending', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-p0-send-'));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  const logFile = join(dir, 'send.log');
+  const fixture = await makeFixture(dir, 'pi-p0-send', [
+    'const fs = require("node:fs");',
+    'const logFile = ' + JSON.stringify(logFile) + ';',
+    'const send = obj => process.stdout.write(JSON.stringify(obj) + "\\n");',
+    'let buf = "";',
+    'process.stdin.setEncoding("utf8");',
+    'process.stdin.on("data", c => {',
+    '  buf += c;',
+    '  let nl;',
+    '  while ((nl = buf.indexOf("\\n")) !== -1) {',
+    '    const req = JSON.parse(buf.slice(0, nl));',
+    '    buf = buf.slice(nl + 1);',
+    '    const ok = (data) => send(data === undefined ? {type: "response", command: req.type, id: req.id, success: true} : {type: "response", command: req.type, id: req.id, success: true, data});',
+    '    const err = (msg) => send({type: "response", command: req.type, id: req.id, success: false, error: msg});',
+    '    if (req.type === "prompt") fs.appendFileSync(logFile, req.message + "\\n");',
+    '    switch (req.type) {',
+    '      case "get_state": ok({sessionId: "S1", sessionFile: ' +
+      JSON.stringify(join(dir, 'S1.jsonl')) +
+      ', thinkingLevel: "medium", isStreaming: false, isCompacting: false, steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0}); break;',
+    '      case "get_entries": ok({entries: [], leafId: null}); break;',
+    '      case "get_session_stats": ok({sessionId: "S1", userMessages: 0, assistantMessages: 0, toolCalls: 0, toolResults: 0, totalMessages: 0, tokens: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0}, cost: 0}); break;',
+    '      case "get_commands": ok({commands: []}); break;',
+    '      case "prompt":',
+    '        if (req.message.includes("reject-me")) { err("explicit reject"); break; }',
+    '        if (req.message.includes("crash-me")) { process.exit(1); break; }',
+    '        ok({disposition: "started"});',
+    '        send({type: "agent_start"});',
+    '        send({type: "agent_settled", aborted: false});',
+    '        break;',
+    '      default: ok();',
+    '    }',
+    '  }',
+    '});',
+  ]);
+
+  const chat = new Chat({cwd: dir, executable: fixture});
+  t.after(() => chat.close());
+  await chat.start();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+
+  const fileA = {name: 'spec.txt', text: 'important content', size: 17};
+
+  // 1. Explicit rejection recovers text and attachments once.
+  await chat.prompt('reject-me', [fileA]);
+  assert.equal(chat.snapshot().phase, 'ready');
+  assert.equal(chat.snapshot().draft?.text, 'reject-me');
+  assert.equal(chat.snapshot().draft?.sessionId, 'S1');
+  assert.deepEqual(
+    chat.snapshot().draft?.files?.map((f) => f.name),
+    ['spec.txt'],
+  );
+
+  // 2. Mid-flight disconnect (process crash before ack) MUST recover text and attachments once and never auto-resend on reload.
+  const seqBeforeCrash = chat.snapshot().draft?.sequence ?? 0;
+  await chat.prompt('crash-me', [fileA]);
+  await waitFor(() => chat.snapshot().phase === 'offline');
+  assert.equal(chat.snapshot().draft?.sequence, seqBeforeCrash + 1);
+  assert.equal(chat.snapshot().draft?.text, 'crash-me');
+  assert.equal(chat.snapshot().draft?.sessionId, 'S1');
+  assert.deepEqual(
+    chat.snapshot().draft?.files?.map((f) => f.name),
+    ['spec.txt'],
+  );
+
+  assert.equal(await chat.reload(), true);
+  assert.equal(chat.snapshot().phase, 'ready');
+  const sent = (await readFile(logFile, 'utf8')).trim().split('\n');
+  assert.equal(sent.filter((l) => l.includes('crash-me')).length, 1, 'reload must never auto-resend');
+});

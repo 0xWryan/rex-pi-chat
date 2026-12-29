@@ -154,18 +154,30 @@ export class Chat {
   private runStarted = false;
   private promptPreflight = false;
   private preflightStopRequested = false;
+  private pendingPreflight?: {
+    runEpoch: number;
+    sessionEpoch: number;
+    sourceSessionId?: string;
+    text?: string;
+    files?: Attachment[];
+    recovered: boolean;
+  };
+  private orphanedSettled = 0;
+  private reloadSessionOverride?: string;
+  private lastObservedSessionFile?: string;
   private nativeSettled = false;
   private promptFailed = false;
   private cyclingLevel = false;
   private cyclingModel = false;
   private reloading = false;
   private legacyTimer?: NodeJS.Timeout;
+  private stopTimer?: NodeJS.Timeout;
   private flushTimer?: NodeJS.Timeout;
   private pendingActivity?: string;
   private disposed = false;
 
   constructor(
-    readonly options: PiOptions,
+    readonly options: PiOptions & {stopTimeoutMs?: number},
     private readonly markStartup?: (stage: string) => void,
   ) {
     this.rpc = this.createRpc(options.session);
@@ -209,6 +221,7 @@ export class Chat {
     this.activeWorkerAbort?.abort();
     this.activeWorkerAbort = undefined;
     clearTimeout(this.legacyTimer);
+    this.clearStopTimer();
     this.cancelFlush();
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
@@ -230,13 +243,24 @@ export class Chat {
       return false;
     if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return false;
     const planning = this.planning;
+    const rpc = this.rpc;
     const runEpoch = ++this.workEpoch;
     const sessionEpoch = this.version;
+    const sourceSessionId = this.value.state?.sessionId;
     this.activeWork = 'prompt';
     this.promptFailed = false;
     this.runStarted = false;
     this.promptPreflight = true;
     this.preflightStopRequested = false;
+    this.pendingPreflight = {
+      runEpoch,
+      sessionEpoch,
+      sourceSessionId,
+      text: source === 'local' ? recoveryText : undefined,
+      files: source === 'local' ? files : undefined,
+      recovered: false,
+    };
+    this.clearStopTimer();
     this.stateRefreshEpoch++;
     this.set({
       phase: 'working',
@@ -248,19 +272,21 @@ export class Chat {
     });
     try {
       if (planning || this.guarded) {
-        const {commands} = await this.rpc.call({type: 'get_commands'}, 5000);
+        const {commands} = await rpc.call({type: 'get_commands'}, 5000);
         if (!commands.some((c) => c.source === 'extension' && c.name === '__pi_chat_plan')) {
           throw new Error(tr('只读保护不可用，已取消发送', 'Plan guard unavailable. Prompt cancelled'));
         }
         if (
           this.disposed ||
+          this.rpc !== rpc ||
           this.preflightStopRequested ||
           this.version !== sessionEpoch ||
+          this.workEpoch !== runEpoch ||
           this.planning !== planning
         )
           throw new Error('Plan cancelled');
         if (planning) this.guarded = true;
-        const ack = await this.rpc.call(
+        const ack = await rpc.call(
           {type: 'prompt', message: '/__pi_chat_plan ' + (planning ? 'on' : 'off')},
           5000,
         );
@@ -269,26 +295,37 @@ export class Chat {
         if (
           this.preflightStopRequested ||
           this.disposed ||
+          this.rpc !== rpc ||
           this.version !== sessionEpoch ||
+          this.workEpoch !== runEpoch ||
           this.planning !== planning
         )
           throw new Error('Plan cancelled');
       }
-      const result = await this.rpc.call({type: 'prompt', ...attachmentPayload(text, files)}, 0);
+      const result = await rpc.call({type: 'prompt', ...attachmentPayload(text, files)}, 0);
+      if (
+        this.disposed ||
+        this.rpc !== rpc ||
+        this.snapshot().phase === 'offline' ||
+        this.version !== sessionEpoch ||
+        this.workEpoch !== runEpoch
+      )
+        return true;
+      this.clearStopTimer();
       this.promptPreflight = false;
-      if (this.disposed || this.snapshot().phase === 'offline' || this.version !== sessionEpoch) return true;
+      this.pendingPreflight = undefined;
       if (this.preflightStopRequested) {
         this.preflightStopRequested = false;
         if (result?.disposition === 'started' || this.runStarted) {
-          void this.rpc.call({type: 'abort'}).catch(() => undefined);
+          void rpc.call({type: 'abort'}).catch(() => undefined);
           return true;
         }
-        if (this.workEpoch === runEpoch) this.activeWork = undefined;
+        this.activeWork = undefined;
         if (this.snapshot().phase === 'stopping') this.settle(true);
         return true;
       }
       if (!this.runStarted && (result?.disposition === 'handled' || !result?.disposition)) {
-        if (this.workEpoch === runEpoch) this.activeWork = undefined;
+        this.activeWork = undefined;
         if (this.snapshot().phase !== 'stopping') {
           this.set({
             phase: 'ready',
@@ -301,26 +338,44 @@ export class Chat {
         const prevSessionId = this.value.state?.sessionId;
         const prevMessageCount = this.value.state?.messageCount;
         const fresh = await this.refreshState();
-        if (this.workEpoch !== runEpoch || this.version !== sessionEpoch || this.disposed) return true;
+        if (this.workEpoch !== runEpoch || this.version !== sessionEpoch || this.rpc !== rpc || this.disposed)
+          return true;
         const current = fresh?.state;
-        if (
-          current &&
-          (current.sessionFile !== prevSessionFile ||
-            current.sessionId !== prevSessionId ||
-            current.messageCount !== prevMessageCount)
-        ) {
-          await this.loadHistory(undefined, fresh);
+        const sessionChanged = Boolean(
+          current && (current.sessionFile !== prevSessionFile || current.sessionId !== prevSessionId),
+        );
+        if (current && (sessionChanged || current.messageCount !== prevMessageCount)) {
+          try {
+            await this.loadHistory(undefined, fresh);
+          } catch (loadError) {
+            if (sessionChanged) {
+              this.enterSessionDesync(loadError, this.lastObservedSessionFile ?? current.sessionFile);
+              return true;
+            }
+            throw loadError;
+          }
         } else {
           void this.refreshGit();
         }
       }
       return true;
     } catch (error) {
+      const stillCurrent =
+        !this.disposed && this.rpc === rpc && this.version === sessionEpoch && this.workEpoch === runEpoch;
+      if (!stillCurrent) {
+        if (source === 'peer') throw error;
+        return true;
+      }
+      this.clearStopTimer();
       this.promptPreflight = false;
       this.preflightStopRequested = false;
-      if (this.workEpoch === runEpoch) this.activeWork = undefined;
-      if (source === 'local') this.setDraft(recoveryText, 'prepend', files);
-      if (this.snapshot().phase !== 'offline' && this.workEpoch === runEpoch) {
+      const preflight = this.pendingPreflight;
+      this.pendingPreflight = undefined;
+      this.activeWork = undefined;
+      if (source === 'local' && !preflight?.recovered) {
+        this.setDraft(recoveryText, 'prepend', files, sourceSessionId);
+      }
+      if (this.snapshot().phase !== 'offline') {
         this.set({
           phase: 'ready',
           activity: this.statusLine(),
@@ -357,17 +412,35 @@ export class Chat {
       );
       return false;
     }
+    const rpc = this.rpc;
+    const sessionEpoch = this.version;
+    const sourceSessionId = this.value.state?.sessionId;
     try {
-      const res = await this.rpc.call({type: 'steer', ...attachmentPayload(text, files)}, 10_000);
-      if (res?.disposition === 'queued' && !this.value.queue) {
+      const res = await rpc.call({type: 'steer', ...attachmentPayload(text, files)}, 10_000);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId &&
+        this.value.phase === 'working' &&
+        res?.disposition === 'queued' &&
+        !this.value.queue
+      ) {
         this.stateRefreshEpoch++;
         this.set({queuedCount: this.value.queuedCount + 1});
       }
       return true;
     } catch (error) {
       if (source === 'peer') throw error;
-      this.setDraft(text, 'prepend', files);
-      this.notice(tr('引导发送失败 · ', 'Steering failed · ') + errorText(error), true);
+      this.setDraft(text, 'prepend', files, sourceSessionId);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId
+      ) {
+        this.notice(tr('引导发送失败 · ', 'Steering failed · ') + errorText(error), true);
+      }
       return false;
     }
   }
@@ -392,16 +465,34 @@ export class Chat {
       );
       return false;
     }
+    const rpc = this.rpc;
+    const sessionEpoch = this.version;
+    const sourceSessionId = this.value.state?.sessionId;
     try {
-      const res = await this.rpc.call({type: 'follow_up', ...attachmentPayload(text, files)}, 10_000);
-      if (res?.disposition === 'queued' && !this.value.queue) {
+      const res = await rpc.call({type: 'follow_up', ...attachmentPayload(text, files)}, 10_000);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId &&
+        this.value.phase === 'working' &&
+        res?.disposition === 'queued' &&
+        !this.value.queue
+      ) {
         this.stateRefreshEpoch++;
         this.set({queuedCount: this.value.queuedCount + 1});
       }
       return true;
     } catch (error) {
-      this.setDraft(text, 'prepend', files);
-      this.notice(tr('排队发送失败 · ', 'Queue failed · ') + errorText(error), true);
+      this.setDraft(text, 'prepend', files, sourceSessionId);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId
+      ) {
+        this.notice(tr('排队发送失败 · ', 'Queue failed · ') + errorText(error), true);
+      }
       return false;
     }
   }
@@ -760,8 +851,16 @@ export class Chat {
   }
 
   async stop(): Promise<void> {
+    if (this.value.phase === 'stopping' && this.promptPreflight && !this.runStarted) {
+      await this.verifyPreflightStop(this.workEpoch, this.version, this.rpc);
+      return;
+    }
     if (this.value.phase !== 'working') return;
     const work = this.activeWork;
+    const rpc = this.rpc;
+    const runEpoch = this.workEpoch;
+    const sessionEpoch = this.version;
+    const sourceSessionId = this.value.state?.sessionId;
     if (work === 'worker') {
       if (!this.activeWorkerAbort) return;
       this.set({phase: 'stopping', activity: 'Stopping CLI…'});
@@ -773,32 +872,39 @@ export class Chat {
     try {
       let cleared = false;
       try {
-        const queued = await this.rpc.call({type: 'clear_queue'}, 5_000);
+        const queued = await rpc.call({type: 'clear_queue'}, 5_000);
         cleared = true;
         const lines = [...queued.steering, ...queued.followUp];
-        if (lines.length) this.restoreQueuedDraft(lines);
+        if (lines.length) this.restoreQueuedDraft(lines, sourceSessionId);
       } catch {
         // Keep queue state intact if clear_queue failed.
       }
-      if (cleared) {
+      if (cleared && this.rpc === rpc && this.version === sessionEpoch) {
         this.stateRefreshEpoch++;
         this.set({queuedCount: 0, queue: undefined});
       }
-      if (this.snapshot().phase !== 'stopping') return;
+      if (this.snapshot().phase !== 'stopping' || this.rpc !== rpc || this.workEpoch !== runEpoch) return;
       if (work === 'bash') {
-        await this.rpc.call({type: 'abort_bash'});
-        if (this.snapshot().phase === 'stopping') this.settle(true);
+        await rpc.call({type: 'abort_bash'});
+        if (this.snapshot().phase === 'stopping' && this.rpc === rpc && this.workEpoch === runEpoch)
+          this.settle(true);
       } else {
         const [abortResult] = await Promise.allSettled([
-          this.rpc.call({type: 'abort'}),
-          this.rpc.call({type: 'abort_bash'}).catch(() => undefined),
+          rpc.call({type: 'abort'}),
+          rpc.call({type: 'abort_bash'}).catch(() => undefined),
         ]);
         if (abortResult.status === 'rejected') throw abortResult.reason;
-        if (this.snapshot().phase === 'stopping' && !(this.promptPreflight && !this.runStarted)) {
-          this.settle(true);
+        if (this.snapshot().phase === 'stopping' && this.rpc === rpc && this.workEpoch === runEpoch) {
+          if (!(this.promptPreflight && !this.runStarted)) {
+            if (work === 'prompt' || this.activeWork === 'prompt') this.orphanedSettled++;
+            this.settle(true);
+          } else {
+            this.armStopWatchdog(runEpoch, sessionEpoch, rpc);
+          }
         }
       }
     } catch (error) {
+      if (this.rpc !== rpc || this.workEpoch !== runEpoch) return;
       this.preflightStopRequested = false;
       if (this.snapshot().phase === 'stopping') {
         this.set({
@@ -926,19 +1032,36 @@ export class Chat {
   }
 
   async clearQueue(restore: boolean) {
+    const rpc = this.rpc;
+    const sessionEpoch = this.version;
+    const sourceSessionId = this.value.state?.sessionId;
     try {
-      const res = await this.rpc.call({type: 'clear_queue'});
-      this.stateRefreshEpoch++;
-      this.set({queuedCount: 0, queue: undefined});
+      const res = await rpc.call({type: 'clear_queue'});
       const lines = [...res.steering, ...res.followUp];
-      if (restore && lines.length) this.restoreQueuedDraft(lines);
-      this.notice(
-        lines.length
-          ? tr('已移出队列 · ', 'Removed from queue · ') + lines.length
-          : tr('队列已空', 'Queue empty'),
-      );
+      if (restore && lines.length) this.restoreQueuedDraft(lines, sourceSessionId);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId
+      ) {
+        this.stateRefreshEpoch++;
+        this.set({queuedCount: 0, queue: undefined});
+        this.notice(
+          lines.length
+            ? tr('已移出队列 · ', 'Removed from queue · ') + lines.length
+            : tr('队列已空', 'Queue empty'),
+        );
+      }
     } catch (error) {
-      this.notice(errorText(error), true);
+      if (
+        !this.disposed &&
+        this.rpc === rpc &&
+        this.version === sessionEpoch &&
+        this.value.state?.sessionId === sourceSessionId
+      ) {
+        this.notice(errorText(error), true);
+      }
     }
   }
 
@@ -960,20 +1083,26 @@ export class Chat {
       activity: copy ? 'Cloning session…' : 'Forking session…',
       notice: undefined,
     });
+    let branched = false;
+    let targetSessionFile: string | undefined;
     try {
       // Forking after the last reply also uses Pi's clone RPC.
       const result =
         entryId === undefined
           ? await rpc.call({type: 'clone'}, 0)
           : await rpc.call({type: 'fork', entryId}, 0);
+      if (this.disposed || rpc !== this.rpc || this.snapshot().phase === 'offline') return false;
       if (result?.cancelled) {
         this.notice(
           copy ? tr('Pi 取消了会话克隆', 'Clone cancelled') : tr('Pi 取消了会话分叉', 'Fork cancelled'),
         );
         return false;
       }
+      branched = true;
       const state = {...(await rpc.call({type: 'get_state'}))};
+      targetSessionFile = state.sessionFile;
       if (!state.sessionId || state.sessionId === original.sessionId) {
+        branched = false;
         throw new Error(tr('未能打开新会话', 'Cannot open new session'));
       }
       let warning: string | undefined;
@@ -1002,6 +1131,10 @@ export class Chat {
       if (warning) this.notice(warning, true);
       return this.snapshot().phase === 'ready';
     } catch (error) {
+      if (branched && !this.disposed && rpc === this.rpc && this.snapshot().phase !== 'offline') {
+        this.enterSessionDesync(error, this.lastObservedSessionFile ?? targetSessionFile);
+        return false;
+      }
       this.notice(
         (copy ? tr('克隆失败 · ', 'Clone failed · ') : tr('分叉失败 · ', 'Fork failed · ')) +
           errorText(error),
@@ -1047,10 +1180,15 @@ export class Chat {
   }
 
   async reload(): Promise<boolean> {
-    if (this.disposed || this.reloading || (this.value.phase !== 'ready' && this.value.phase !== 'offline'))
+    if (
+      this.disposed ||
+      this.reloading ||
+      (this.value.phase !== 'ready' && this.value.phase !== 'offline' && this.value.phase !== 'stopping')
+    )
       return false;
     this.reloading = true;
-    const session = this.value.state?.sessionFile ?? this.options.session;
+    if (this.value.phase === 'stopping') this.recoverPreflightDraft();
+    const session = this.reloadSessionOverride ?? this.value.state?.sessionFile ?? this.options.session;
     const previous = this.rpc;
     const next = this.createRpc(session);
     this.rpc = next;
@@ -1059,6 +1197,7 @@ export class Chat {
     this.stateRefreshEpoch++;
     clearTimeout(this.legacyTimer);
     this.legacyTimer = undefined;
+    this.clearStopTimer();
     this.cancelFlush();
     this.activeWork = undefined;
     this.activeWorkerAbort?.abort();
@@ -1069,6 +1208,8 @@ export class Chat {
     this.runStarted = false;
     this.promptPreflight = false;
     this.preflightStopRequested = false;
+    this.pendingPreflight = undefined;
+    this.orphanedSettled = 0;
     this.localApproval?.finish(false);
     this.dialogs.length = 0;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
@@ -1109,21 +1250,37 @@ export class Chat {
 
   async switchSession(path?: string): Promise<boolean> {
     if (this.value.phase !== 'ready' || (path && path === this.value.state?.sessionFile)) return false;
+    const rpc = this.rpc;
     this.set({phase: 'switching', activity: 'Loading session…', notice: undefined});
+    let switched = false;
     try {
       const result = path
-        ? await this.rpc.call({type: 'switch_session', sessionPath: path}, 0)
-        : await this.rpc.call({type: 'new_session'}, 0);
+        ? await rpc.call({type: 'switch_session', sessionPath: path}, 0)
+        : await rpc.call({type: 'new_session'}, 0);
+      if (this.disposed || this.rpc !== rpc || this.snapshot().phase === 'offline') return false;
       if (result?.cancelled) {
         this.set({phase: 'ready', activity: this.statusLine()});
         this.notice(tr('Pi 取消了会话切换', 'Switch cancelled'));
         return false;
       }
+      switched = true;
       await this.loadHistory();
       return this.snapshot().phase === 'ready';
     } catch (error) {
-      if (this.snapshot().phase !== 'offline') this.set({phase: 'ready', activity: this.statusLine()});
-      this.notice(errorText(error), true);
+      if (this.disposed || this.rpc !== rpc || this.snapshot().phase === 'offline') return false;
+      if (!switched) {
+        try {
+          await this.loadHistory();
+          if (!this.disposed && this.rpc === rpc && this.snapshot().phase !== 'offline') {
+            this.notice(errorText(error), true);
+          }
+          return false;
+        } catch (syncError) {
+          this.enterSessionDesync(syncError, this.lastObservedSessionFile);
+          return false;
+        }
+      }
+      this.enterSessionDesync(error, this.lastObservedSessionFile ?? path);
       return false;
     }
   }
@@ -1426,8 +1583,10 @@ export class Chat {
 
   private async loadHistory(mark?: (stage: string) => void, fresh?: FreshState): Promise<void> {
     this.localApproval?.finish(false);
+    this.lastObservedSessionFile = fresh?.state?.sessionFile;
     const epoch = ++this.version;
     const state = fresh?.state ?? (await this.rpc.call({type: 'get_state'}));
+    this.lastObservedSessionFile = state.sessionFile;
     mark?.('get_state');
     const rpc = this.rpc;
     const current = () => epoch === this.version && !this.disposed && this.value.phase !== 'offline';
@@ -1440,6 +1599,13 @@ export class Chat {
     if (!current()) return;
     const catalogChanged = this.registerModel(state.model);
     this.cancelFlush();
+    this.clearStopTimer();
+    this.reloadSessionOverride = undefined;
+    this.orphanedSettled = 0;
+    this.runStarted = Boolean(state.isStreaming);
+    this.promptPreflight = false;
+    this.preflightStopRequested = false;
+    this.pendingPreflight = undefined;
     this.workEpoch++;
     this.stateRefreshEpoch++;
     this.activeWork = state.isStreaming ? 'prompt' : undefined;
@@ -1552,6 +1718,7 @@ export class Chat {
   }
 
   private event(event: PiEvent): void {
+    if (this.disposed || this.value.phase === 'offline') return;
     switch (event.type) {
       case 'queue_update':
         this.stateRefreshEpoch++;
@@ -1566,6 +1733,7 @@ export class Chat {
         this.activeWork = 'prompt';
         this.stateRefreshEpoch++;
         clearTimeout(this.legacyTimer);
+        this.clearStopTimer();
         if (this.preflightStopRequested) {
           this.preflightStopRequested = false;
           void this.rpc.call({type: 'abort'}).catch(() => undefined);
@@ -1585,6 +1753,15 @@ export class Chat {
         return;
       case 'agent_settled':
         this.nativeSettled = true;
+        if (
+          this.orphanedSettled > 0 &&
+          this.value.phase !== 'stopping' &&
+          (event.aborted || !this.runStarted)
+        ) {
+          this.orphanedSettled--;
+          return;
+        }
+        if (this.value.phase !== 'working' && this.value.phase !== 'stopping') return;
         this.settle(event.aborted);
         return;
       case 'message_update': {
@@ -1843,14 +2020,120 @@ export class Chat {
     this.legacyTimer = setTimeout(() => this.settle(this.value.phase === 'stopping'), 300);
   }
 
-  private settle(aborted: boolean): void {
+  private clearStopTimer(): void {
+    clearTimeout(this.stopTimer);
+    this.stopTimer = undefined;
+  }
+
+  private recoverPreflightDraft(runEpoch?: number): void {
+    const preflight = this.pendingPreflight;
+    if (!preflight || preflight.recovered || (runEpoch !== undefined && preflight.runEpoch !== runEpoch))
+      return;
+    preflight.recovered = true;
+    if (preflight.text || preflight.files?.length) {
+      this.setDraft(
+        preflight.text ?? '',
+        'prepend',
+        preflight.files?.length ? preflight.files : undefined,
+        preflight.sourceSessionId,
+      );
+    }
+  }
+
+  private armStopWatchdog(runEpoch: number, sessionEpoch: number, rpc: PiProcess): void {
+    this.clearStopTimer();
+    const timeoutMs = this.options.stopTimeoutMs ?? 1500;
+    this.stopTimer = setTimeout(() => {
+      this.stopTimer = undefined;
+      void this.verifyPreflightStop(runEpoch, sessionEpoch, rpc);
+    }, timeoutMs);
+    this.stopTimer.unref?.();
+  }
+
+  private async verifyPreflightStop(runEpoch: number, sessionEpoch: number, rpc: PiProcess): Promise<void> {
+    if (
+      this.disposed ||
+      this.rpc !== rpc ||
+      this.version !== sessionEpoch ||
+      this.workEpoch !== runEpoch ||
+      this.snapshot().phase !== 'stopping' ||
+      !this.promptPreflight ||
+      this.runStarted
+    )
+      return;
+    this.clearStopTimer();
+    const state = await rpc.call({type: 'get_state'}, 5_000).catch(() => undefined);
+    if (
+      this.disposed ||
+      this.rpc !== rpc ||
+      this.version !== sessionEpoch ||
+      this.workEpoch !== runEpoch ||
+      this.snapshot().phase !== 'stopping' ||
+      !this.promptPreflight ||
+      this.runStarted
+    )
+      return;
+    this.recoverPreflightDraft(runEpoch);
+    this.promptPreflight = false;
+    this.preflightStopRequested = false;
+    this.pendingPreflight = undefined;
+    if (state && !state.isStreaming) {
+      const current = this.value.state;
+      const sessionMismatch = Boolean(
+        (current?.sessionId && state.sessionId && state.sessionId !== current.sessionId) ||
+          (current?.sessionFile && state.sessionFile && state.sessionFile !== current.sessionFile),
+      );
+      if (sessionMismatch) {
+        this.enterSessionDesync(
+          new Error(tr('停止期间会话已变化', 'Session changed while stopping')),
+          state.sessionFile,
+        );
+        return;
+      }
+      this.settle(
+        true,
+        tr('已停止 · 未收到发送确认，发送结果未知', 'Stopped · prompt ack missing, send outcome unknown'),
+      );
+      return;
+    }
+    this.offline(
+      new Error(
+        tr(
+          '停止后无法确认后端任务状态，发送结果未知，请按 Ctrl+R 重新连接',
+          'Could not confirm task stop; send outcome unknown. Press Ctrl+R to reconnect',
+        ),
+      ),
+    );
+    void rpc.close().catch(() => undefined);
+  }
+
+  private enterSessionDesync(error: unknown, targetSessionFile?: string): void {
+    const stale = this.rpc;
+    if (targetSessionFile) this.reloadSessionOverride = targetSessionFile;
+    this.offline(
+      new Error(
+        tr(
+          '会话状态同步失败，已暂停发送，请按 Ctrl+R 重新连接 · ',
+          'Session state out of sync; sending paused. Press Ctrl+R to reconnect · ',
+        ) + errorText(error),
+      ),
+    );
+    void stale.close().catch(() => undefined);
+  }
+
+  private settle(aborted: boolean, noticeText?: string): void {
     clearTimeout(this.legacyTimer);
+    this.clearStopTimer();
     this.cancelFlush();
     this.workEpoch++;
     this.stateRefreshEpoch++;
     this.activeWork = undefined;
     this.runningTools.clear();
+    this.runStarted = false;
+    this.promptPreflight = false;
     this.preflightStopRequested = false;
+    this.pendingPreflight = undefined;
+    if (!aborted) this.orphanedSettled = 0;
     this.transcript.finish(aborted);
     const items = this.transcript.snapshot();
     const id = this.value.state?.sessionId;
@@ -1873,7 +2156,7 @@ export class Chat {
       queue: undefined,
       turnStartedAt: undefined,
       ...(aborted || this.promptFailed ? {interruptedTurn: this.workEpoch} : {}),
-      ...(aborted ? {notice: {text: tr('已停止', 'Stopped'), error: false}} : {}),
+      ...(aborted ? {notice: {text: noticeText ?? tr('已停止', 'Stopped'), error: Boolean(noticeText)}} : {}),
       ...(sessions ? {sessions} : {}),
     });
     void this.refresh();
@@ -1882,8 +2165,11 @@ export class Chat {
   private offline(error: unknown): void {
     if (this.value.phase === 'offline' || this.disposed) return;
     if (this.value.phase === 'connecting') this.markStartup?.('offline');
+    if (this.promptPreflight && !this.runStarted) this.recoverPreflightDraft();
     clearTimeout(this.legacyTimer);
+    this.clearStopTimer();
     this.cancelFlush();
+    this.version++;
     this.workEpoch++;
     this.activeWork = undefined;
     this.activeWorkerAbort?.abort();
@@ -1895,8 +2181,11 @@ export class Chat {
     this.asyncWidgets.clear();
     this.customWidgets.clear();
     this.guarded = false;
+    this.runStarted = false;
     this.promptPreflight = false;
     this.preflightStopRequested = false;
+    this.pendingPreflight = undefined;
+    this.orphanedSettled = 0;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);
     this.dialogTimers.clear();
     this.localApproval?.finish(false);
@@ -1917,7 +2206,7 @@ export class Chat {
     });
   }
 
-  private restoreQueuedDraft(lines: readonly string[]): void {
+  private restoreQueuedDraft(lines: readonly string[], sessionId = this.value.state?.sessionId): void {
     const texts: string[] = [];
     const files: Attachment[] = [];
     for (const line of lines) {
@@ -1931,7 +2220,7 @@ export class Chat {
       }
     }
     const text = texts.join('\n\n');
-    if (text || files.length) this.setDraft(text, 'prepend', files.length ? files : undefined);
+    if (text || files.length) this.setDraft(text, 'prepend', files.length ? files : undefined, sessionId);
   }
 
   private scheduleFlush(activity?: string): void {
@@ -2061,13 +2350,18 @@ export class Chat {
     return `Running ${entries.length} tools…`;
   }
 
-  private setDraft(text: string, mode: DraftUpdate['mode'], files?: Attachment[]): void {
+  private setDraft(
+    text: string,
+    mode: DraftUpdate['mode'],
+    files?: Attachment[],
+    sessionId = this.value.state?.sessionId,
+  ): void {
     this.set({
       draft: {
         sequence: ++this.draftSequence,
         mode,
         text: cleanText(text),
-        sessionId: this.value.state?.sessionId,
+        sessionId,
         files,
       },
     });

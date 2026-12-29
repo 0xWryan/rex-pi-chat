@@ -449,11 +449,13 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
     if (live.phase === 'working') {
       const req = mode === 'followUp' ? chat.followUp(rawText) : chat.steer(rawText);
       void req.then((ok) => {
-        if (ok)
-          showFeedback(
-            mode === 'followUp' ? tr('已加入跟进队列', 'Queued') : tr('已发送实时引导', 'Steering sent'),
-          );
-        else restoreRejected(saved, [], targetSession, prevDraftSeq);
+        if (ok) {
+          if (chat.snapshot().state?.sessionId === targetSession) {
+            showFeedback(
+              mode === 'followUp' ? tr('已加入跟进队列', 'Queued') : tr('已发送实时引导', 'Steering sent'),
+            );
+          }
+        } else restoreRejected(saved, [], targetSession, prevDraftSeq);
       });
       return;
     }
@@ -566,13 +568,16 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       });
     } else if (mode === 'followUp') {
       void chat.followUp(prevDraft.text, prevFiles).then((ok) => {
-        if (ok) showFeedback(tr('已加入跟进队列', 'Queued'));
-        else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+        if (ok) {
+          if (chat.snapshot().state?.sessionId === liveSession) showFeedback(tr('已加入跟进队列', 'Queued'));
+        } else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     } else {
       void chat.steer(prevDraft.text, prevFiles).then((ok) => {
-        if (ok) showFeedback(tr('已发送实时引导', 'Steering sent'));
-        else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
+        if (ok) {
+          if (chat.snapshot().state?.sessionId === liveSession)
+            showFeedback(tr('已发送实时引导', 'Steering sent'));
+        } else restoreRejected(prevDraft, prevFiles, liveSession, prevDraftSeq);
       });
     }
   }
