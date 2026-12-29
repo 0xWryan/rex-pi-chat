@@ -321,13 +321,15 @@ export function useDialogLayout(options: PanelOptions) {
               ...subMetrics,
             ]
           : undefined,
+      fieldRows: menu.btwField ? 4 : undefined,
       field:
-        menu.kind === 'peerName' ||
+        menu.btwField ??
+        (menu.kind === 'peerName' ||
         menu.kind === 'rename' ||
         menu.kind === 'worktreeAdd' ||
         menu.kind === 'peerMessage'
           ? field
-          : undefined,
+          : undefined),
       groupLabel: groupLabels[menu.kind] === MENU_NAMES[menu.kind] ? undefined : groupLabels[menu.kind],
       options:
         fileSearchOptions ??
@@ -378,6 +380,7 @@ export function useDialogLayout(options: PanelOptions) {
             ? menu.kind
             : historySearch ||
                 menu.kind === 'review' ||
+                menu.kind === 'btw' ||
                 menu.kind === 'tasks' ||
                 menu.kind === 'files' ||
                 menu.kind === 'tools' ||

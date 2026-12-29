@@ -74,6 +74,7 @@ export type Snapshot = {
   draft?: DraftUpdate;
   title?: string;
   pending?: string;
+  pendingUserText?: string;
   queue?: {steering: readonly string[]; followUp: readonly string[]};
   queuedCount: number;
   turnStartedAt?: number;
@@ -242,6 +243,7 @@ export class Chat {
       activity: 'Waiting…',
       notice: undefined,
       pending: [cleanText(text), ...files.map((f) => '[' + f.name + ']')].filter(Boolean).join('\n'),
+      pendingUserText: source === 'local' ? cleanText(recoveryText) : '',
       turnStartedAt: Date.now(),
     });
     try {
@@ -502,6 +504,7 @@ export class Chat {
     if (userItem) {
       userItem.timestamp = Date.now();
       userItem.localOnly = true;
+      userItem.directWorker = true;
     }
     this.transcript.tool(toolId, {
       name: 'orchestrate_agents',
@@ -639,6 +642,7 @@ export class Chat {
       ].join('');
       const replyItem = this.transcript.add('assistant', body);
       if (replyItem) {
+        replyItem.directWorker = true;
         replyItem.timestamp = Date.now();
         replyItem.reply = {
           model: res.model ? `${agentLabel} (${res.model})` : agentLabel,
@@ -2078,6 +2082,7 @@ export class Chat {
     if (this.disposed) return;
     const canGuide = (patch.phase ?? this.value.phase) === 'working' && this.activeWork === 'prompt';
     this.value = {...this.value, ...patch, canGuide};
+    if (this.value.pending === undefined) this.value.pendingUserText = undefined;
     for (const listener of this.listeners) listener();
   }
 }

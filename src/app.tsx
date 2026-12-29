@@ -1,5 +1,6 @@
 import {useSessionActions} from './session-actions.js';
 import {useReview} from './use-review.js';
+import {useSideQuestion} from './use-side-question.js';
 import {useWorkbenchMenus} from './use-workbench-menus.js';
 import {sessionRows, sessionTabs, diffLabels, toolTabs} from './workbench.js';
 import {controlLetters, defaultControls, type Shortcut} from './shortcuts.js';
@@ -207,6 +208,11 @@ export function App({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [toolFocus, setToolFocus] = useState<string>();
   const dialog = useDialogState();
+  // Extension choices must never inherit selection changes from a background menu.
+  const [extensionSelection, setExtensionSelection] = useState(0);
+  const visibleDialog = state.dialog
+    ? {...dialog, selection: extensionSelection, setSelection: setExtensionSelection}
+    : dialog;
   const {menu, setMenu, setSelection, setCodeOffset, query, setQuery, setField, serial, showOptions} = dialog;
   const [historyHits, setHistoryHits] = useState<HistoryHits>();
 
@@ -256,7 +262,7 @@ export function App({
     chat,
     state,
     sessionEditor,
-    Boolean(menu || state.dialog || planMode),
+    Boolean((menu && !menu.sideQuestion) || state.dialog || planMode),
     showFeedback,
     showOptions,
   );
@@ -371,7 +377,7 @@ export function App({
   const initializeDialog = useEffectEvent(() => {
     if (!extension) return;
     setField(draft(extension.method === 'editor' ? extension.prefill : ''));
-    setSelection(0);
+    setExtensionSelection(0);
     if (uiSettings.notifications && lastNotifiedDialogRef.current !== extension.id) {
       lastNotifiedDialogRef.current = extension.id;
       notifyTerminal(
@@ -634,7 +640,7 @@ export function App({
       chat,
       state,
       items,
-      dialog,
+      dialog: visibleDialog,
       viewport,
       completions,
       choices,
@@ -651,7 +657,7 @@ export function App({
       setOffset,
     });
 
-  const {choose, closeMenu, restoreList, handleDialogKey} = useDialogController(dialog, {
+  const {choose, closeMenu, restoreList, handleDialogKey} = useDialogController(visibleDialog, {
     chat,
     extension,
     panel,
@@ -1069,8 +1075,10 @@ export function App({
   }
 
   const review = useReview(actionContext);
+  const side = useSideQuestion(actionContext);
   const {submit, runBuiltin, runWithDraft, planWarning, chooseSlash} = useCommandActions(actionContext, {
     review: review.open,
+    ask: side.open,
     planMode,
     setPlanMode,
     pendingPlanReviewRef,
@@ -1134,6 +1142,7 @@ export function App({
     if (quittingRef.current) return;
     const risk =
       review.running ||
+      side.running ||
       jobs.list.some((j) => !j.end) ||
       busy ||
       state.asyncSubagents?.runs.some((r) => ['running', 'queued'].includes(r.state ?? '')) ||
@@ -1157,7 +1166,7 @@ export function App({
     }
     quittingRef.current = true;
     sessionEditor.saveBeforeQuit(saved);
-    void review.close().finally(() => exit());
+    void Promise.allSettled([review.close(), side.close()]).then(() => exit());
   }
 
   const terminalInput = useTerminalInput({
@@ -1172,7 +1181,7 @@ export function App({
     viewport,
     sessionEditor,
     completions,
-    dialog,
+    dialog: visibleDialog,
     panel,
     modal,
     uiSettings,
@@ -1459,6 +1468,8 @@ export function App({
     reviewRunning: review.running,
     reviewProgress: review.progress,
     onReview: review.open,
+    sideRunning: side.running,
+    onSide: side.open,
     onRowAction,
     onJumpRow: (rowIndex: number) => setOffset(normalizeOffset(clamp(rowIndex, 0, bottom), bottom)),
     insertQuote,
@@ -1508,13 +1519,17 @@ export function App({
       }
     },
     onFieldClick: ({x, y}: Point) => {
-      if (panelFieldView && modal) setField(panelFieldView.clicked(Math.max(0, x), y));
+      if (panelFieldView && modal) {
+        const next = panelFieldView.clicked(Math.max(0, x), y);
+        if (!extension && menu?.btwClick) menu.btwClick(next);
+        else setField(next);
+      }
     },
   };
 
   return (
     <ChatScreen
-      context={actionContext}
+      context={extension ? {...actionContext, dialog: visibleDialog} : actionContext}
       agentPanel={agentPanel}
       runCount={subagentRuns.length}
       pendingSupervisorRunIds={pendingSupervisorRunIds}

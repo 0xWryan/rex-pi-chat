@@ -202,6 +202,13 @@ const registry: Entry[] = [
     busy: true,
   },
   {command: '/name', group: 'sessions', zh: '重命名当前会话 (/name 标题)', en: 'Rename session'},
+  {
+    command: '/side-question',
+    group: 'workspace',
+    zh: '临时追问 · 独立上下文',
+    en: 'Side question · independent context',
+    busy: true,
+  },
   {command: '/diff', group: 'workspace', zh: '双栏审阅工作区 Git 变更', en: 'Review Git changes', busy: true},
   {
     command: '/code-review',

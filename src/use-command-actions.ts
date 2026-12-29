@@ -28,6 +28,7 @@ import {type PeerServer} from './peer-bus.js';
 
 type CommandActions = {
   review: () => void;
+  ask: (question: string, command?: string) => void;
   planMode: boolean;
   setPlanMode: (on: boolean) => void;
   pendingPlanReviewRef: PendingPlanReview;
@@ -124,6 +125,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
   const ready = state.phase === 'ready';
   function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
     if (preserveDraft) setValue(preserveDraft);
+    if (cmd === '/side-question' || cmd === '/btw') return actions.ask(arg);
     if (cmd === '/code-review' || cmd === '/review') return actions.review();
     if (!canExecute(cmd, chat, guardReady)) return;
     dispatchBuiltin(cmd, arg, preserveDraft);
@@ -360,6 +362,12 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
     }
   }
 
+  function isSideQuestion(cmd: string) {
+    return (
+      cmd === '/side-question' ||
+      (cmd === '/btw' && !state.commands.some((c) => c.name.toLowerCase() === 'btw'))
+    );
+  }
   function executeCommand(rawText: string, mode: 'default' | 'followUp' = 'default', prevDraft?: Draft) {
     const text = rawText.trim();
     if (!text) return;
@@ -367,6 +375,14 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
 
     // Handle built-in slash commands (case-insensitive) BEFORE busy steer/followUp so they never leak to the LLM.
     const {cmd, arg} = splitCommand(text);
+    if (isSideQuestion(cmd)) {
+      if (cmd === '/btw' && !state.commandsReady)
+        return showFeedback(
+          tr('命令未加载，请用 /side-question', 'Use /side-question until commands load'),
+          'warning',
+        );
+      return actions.ask(arg, rawText);
+    }
     if (
       cmd === '/code-review' ||
       (cmd === '/review' && !state.commands.some((c) => c.name.toLowerCase() === 'review'))
@@ -455,6 +471,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
   }
 
   function submit(mode: 'default' | 'followUp' = 'default') {
+    if (isSideQuestion(splitCommand(value.text.trimStart()).cmd)) return executeCommand(value.text);
     if (
       /^\/code-review(?:\s|$)/i.test(value.text.trim()) ||
       (/^\/review(?:\s|$)/i.test(value.text.trim()) &&
@@ -626,6 +643,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       return;
     }
     if (inline) return runWithDraft(item, replaceSlash(value, slash.start, ''));
+    if (item.command === '/btw' || item.command === '/side-question') return actions.ask('', value.text);
     if (item.command === '/name') {
       historyIndex.current = -1;
       setValue(draft('/name '));

@@ -29,6 +29,7 @@ type MessageItem = {
   timestamp?: number;
   failed?: boolean;
   localOnly?: boolean;
+  directWorker?: boolean;
   reply?: ReplyDetails;
 };
 export type ThinkingItem = {
@@ -201,6 +202,17 @@ export class Transcript {
           };
         }
       } else if (entry.type === 'custom_message') {
+        if (
+          entry.customType === 'pi-chat-direct-worker' &&
+          entry.details &&
+          typeof entry.details === 'object' &&
+          'userEntryId' in entry.details &&
+          entry.details.userEntryId &&
+          entry.details.userEntryId === entry.parentId
+        ) {
+          const previous = this.entries.at(-1);
+          if (previous?.kind === 'user') previous.directWorker = true;
+        }
         this.message({
           role: 'custom',
           customType: entry.customType,
@@ -678,6 +690,7 @@ export class Transcript {
       if (user) {
         user.timestamp = message.timestamp;
         user.localOnly = true;
+        user.directWorker = true;
       }
     }
     const status =
@@ -700,6 +713,7 @@ export class Transcript {
     if (status === 'done' && output.trim()) {
       const item = this.add('assistant', output);
       if (item) {
+        item.directWorker = true;
         item.timestamp = message.timestamp;
         item.reply = {
           model:

@@ -82,7 +82,14 @@ function forwardKey(value: unknown, env: Record<string, string>, alias: string) 
   env[alias] = process.env[name];
   return '$' + alias;
 }
-export const reviewPi: Reviewer = async (model, prompt, signal) => {
+export const reviewPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'review');
+export const askPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'question');
+async function runIsolated(
+  model: ReviewModel,
+  prompt: string,
+  signal: AbortSignal,
+  purpose: 'review' | 'question',
+) {
   signal.throwIfAborted();
   const dir = await mkdtemp(join(tmpdir(), 'pi-chat-review-'));
   try {
@@ -94,8 +101,8 @@ export const reviewPi: Reviewer = async (model, prompt, signal) => {
     if (model[route]?.digest !== routeDigest(provider, model.id, selected, auth))
       throw Error(
         tr(
-          '模型配置已变化，请重新发起审查并确认接收方',
-          'Model configuration changed. Start a new review and confirm recipients.',
+          '模型配置已变化，请重新发起并确认接收方',
+          'Model configuration changed. Start again and confirm recipients.',
         ),
       );
     if (selected) {
@@ -145,11 +152,11 @@ export const reviewPi: Reviewer = async (model, prompt, signal) => {
         else if (reply?.text) resolve(reply.text);
         else reject(Error(reply?.error ?? 'Review worker exited without a report'));
       });
-      child.send({...model, prompt}, (err: Error | null) => {
+      child.send({...model, prompt, purpose}, (err: Error | null) => {
         if (err) stop();
       });
     });
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
-};
+}

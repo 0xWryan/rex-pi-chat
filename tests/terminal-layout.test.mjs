@@ -672,6 +672,8 @@ test('session details shares one idle row with agent and queue actions and yield
     theme: color,
     queueBadge: '队列 1',
     subagentBadge: '子代理 2/2',
+    sideBadge: '追问中',
+    onSide: () => hits.push('side'),
     onInspect: () => hits.push('details'),
     onSubagents: () => hits.push('agents'),
     onQueue: () => hits.push('queue'),
@@ -687,10 +689,10 @@ test('session details shares one idle row with agent and queue actions and yield
     {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
   );
   try {
-    for (const label of ['会话', '详情', '子代理', '队列']) {
+    for (const label of ['会话', '详情', '子代理', '队列', '追问中']) {
       pointer.press({x: widthOf(idle.split(label)[0]), y: 0}, 'main');
     }
-    assert.deepEqual(hits, ['details', 'details', 'agents', 'queue']);
+    assert.deepEqual(hits, ['details', 'details', 'agents', 'queue', 'side']);
   } finally {
     view.unmount();
     view.cleanup();

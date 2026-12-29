@@ -505,6 +505,8 @@ export const StatusBar = memo(function StatusBar({
   subagentBadge,
   queueBadge,
   reviewBadge = '',
+  sideBadge = '',
+  onSide,
   onReview,
   showLatest,
   scrollPercent,
@@ -538,6 +540,8 @@ export const StatusBar = memo(function StatusBar({
   subagentBadge: string;
   queueBadge: string;
   reviewBadge?: string;
+  sideBadge?: string;
+  onSide?: () => void;
   onReview?: () => void;
   showLatest: boolean;
   scrollPercent?: number;
@@ -586,8 +590,15 @@ export const StatusBar = memo(function StatusBar({
   const stop = width < 42 ? 'Esc' : tr('Esc 停止', 'Esc Stop');
   const reserve = (showStop ? widthOf(stop) + 1 : 0) + 16;
   if (widthOf(subagentBadge + queueBadge) + reserve + 2 > width) subagentBadge = '';
-  if (widthOf(subagentBadge + queueBadge + reviewBadge) + reserve + 4 > width) reviewBadge = '';
-  const remaining = width - reserve - widthOf(subagentBadge + queueBadge + reviewBadge) - 2;
+  if (widthOf(subagentBadge + queueBadge + sideBadge) + reserve + 4 > width) sideBadge = sideBadge ? '?' : '';
+  if (widthOf(subagentBadge + queueBadge + sideBadge) + reserve + 4 > width) sideBadge = '';
+  if (
+    widthOf(subagentBadge + queueBadge + reviewBadge + sideBadge) + reserve + 4 + (sideBadge ? 1 : 0) >
+    width
+  )
+    reviewBadge = '';
+  const remaining =
+    width - reserve - widthOf(subagentBadge + queueBadge + reviewBadge + sideBadge) - 2 - (sideBadge ? 1 : 0);
   const latest = tr('↓ 最新', '↓ Latest');
   const progress = scrollPercent === undefined ? '' : `${scrollPercent}% ${latest}`;
   const latestLabel =
@@ -602,6 +613,7 @@ export const StatusBar = memo(function StatusBar({
     (subagentBadge ? widthOf(subagentBadge) + 1 : 0) +
     (queueBadge ? widthOf(queueBadge) + 1 : 0) +
     (reviewBadge ? widthOf(reviewBadge) + 1 : 0) +
+    (sideBadge ? widthOf(sideBadge) + 1 : 0) +
     (latestLabel ? widthOf(latestLabel) + 1 : 0) +
     (showStop ? widthOf(stop) + 1 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
@@ -652,6 +664,15 @@ export const StatusBar = memo(function StatusBar({
             {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue} />}
             {reviewBadge && onReview && (
               <Action label={reviewBadge} padding={0} tone={color.brand} onPress={onReview} />
+            )}
+            {sideBadge && onSide && (
+              <Action
+                label={sideBadge}
+                ariaLabel={tr('追问中', 'Asking')}
+                padding={0}
+                tone={color.brand}
+                onPress={onSide}
+              />
             )}
             {latestLabel && (
               <Action

@@ -11,6 +11,8 @@ export function slashItems(
   ready = false,
 ): SlashItem[] {
   const builtins = builtinSlashItems(hasWorkspace);
+  if (ready && !commands.some((c) => c.name.toLowerCase() === 'btw'))
+    builtins.push({command: '/btw', description: tr('临时追问', 'Side question')});
   if (ready && !commands.some((c) => c.name.toLowerCase() === 'review'))
     builtins.push({command: '/review', description: tr('代码审查', 'Code review')});
   const seen = new Set(builtins.map((item) => item.command));

@@ -312,7 +312,8 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       insertAt,
     } = actions;
     if (!panel) return;
-    if (!extension && menu?.reviewKey?.(input, key, panel.options?.[safeSelection])) return;
+    if (!extension && menu?.reviewKey?.(input, key, panel.options?.[safeSelection], modal?.bodyWidth ?? 1))
+      return;
     if (menu && !extension && panel.codeOffset !== undefined && modal) {
       const {viewer, setViewer} = dialog;
       if (key.ctrl && input.toLowerCase() === 'f') {

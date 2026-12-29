@@ -309,6 +309,7 @@ export function useTerminalInput(options: TerminalOptions) {
   usePaste((text) => {
     resetClicks();
     if (small || preview) return;
+    if (!extension && menu?.btwPaste) return menu.btwPaste(text);
     if (panel?.field)
       setField((old) =>
         insert(

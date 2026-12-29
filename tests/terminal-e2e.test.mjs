@@ -135,6 +135,9 @@ import json, os, pathlib, sys, time
 for line in sys.stdin:
     req = json.loads(line)
     cmd = req['type']
+    if cmd=='extension_ui_response':
+        pathlib.Path('choice').write_text(json.dumps(req))
+        continue
     if cmd == 'get_state':
         while not pathlib.Path('release').exists():
             if os.getppid()==1: sys.exit(0)
@@ -144,6 +147,8 @@ for line in sys.stdin:
     elif cmd == 'get_entries':
         history = pathlib.Path('history')
         data = dict(entries=json.loads(history.read_text()) if history.exists() else [],leafId='m1' if history.exists() else None)
+    elif cmd=='get_commands' and pathlib.Path('btw-ready').exists():
+        data=dict(commands=[])
     elif cmd=='get_available_models' and pathlib.Path('sample.txt').exists():
         data=dict(models=[dict(id=i,name=i,provider='test') for i in ['mock','second']])
     elif cmd == 'prompt':
@@ -159,6 +164,11 @@ for line in sys.stdin:
             time.sleep(.01)
         print(json.dumps(dict(type='message_end',message=dict(role='assistant',stopReason='error',errorMessage='TEST-FAILURE',content=[]))),flush=True)
         print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
+    if cmd=='prompt' and pathlib.Path('btw-auth').exists():
+        while not pathlib.Path('choose-now').exists():
+            if os.getppid()==1: sys.exit(0)
+            time.sleep(.02)
+        print(json.dumps(dict(type='extension_ui_request',id='choose',method='select',title='pick-option',options=['FIRST','SECOND'])),flush=True)
 """)
         fake.chmod(0o755)
         args.extend(['--pi',str(fake),'--no-listen','--profile-startup'])
@@ -176,7 +186,10 @@ for line in sys.stdin:
     try:
         if startup:
             expect('Edit draft')
-            if sys.argv[1] in ('startup-review','startup-cross-review'):
+            if sys.argv[1] in ('startup-review','startup-cross-review','startup-btw','startup-btw-auth'):
+                btw=sys.argv[1].startswith('startup-btw')
+                auth=sys.argv[1]=='startup-btw-auth'
+                if auth: pathlib.Path(project,'btw-auth').touch()
                 cross=sys.argv[1]=='startup-cross-review'
                 requests=[]
                 import http.server, threading
@@ -185,10 +198,16 @@ for line in sys.stdin:
                     def do_POST(self):
                         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                         requests.append(data)
-                        assert 'sample.txt' in str(data) and not data.get('tools')
+                        assert not data.get('tools')
+                        if btw:
+                            assert 'sample.txt' not in str(data) and 'why now' in str(data)
+                            assert 'first-prompt' in str(data)
+                            assert 'code reviewer' not in str(data)
+                        else: assert 'sample.txt' in str(data)
                         assert release_review.wait(10)
                         finding=dict(severity='P1',path='sample.txt',line=1,side='new',title='fix item',description='impact',evidence='sample')
                         content=json.dumps(dict(schemaVersion=1,summary='fixture',findings=[finding]))
+                        if btw: content='answer-only'
                         self.send_response(200)
                         self.send_header('Content-Type','text/event-stream')
                         self.end_headers()
@@ -205,9 +224,85 @@ for line in sys.stdin:
                 (agent/'models.json').write_text(json.dumps(dict(providers=dict(test=provider))))
                 subprocess.run(['git','init','-q'],cwd=project,env=env,check=True)
                 pathlib.Path(project,'sample.txt').write_text('sample')
+                if btw: pathlib.Path(project,'btw-ready').touch()
                 subprocess.run(['git','add','sample.txt'],cwd=project,env=env,check=True)
                 gate.touch()
                 expect('Mock Model')
+                if btw:
+                    send(b'first-prompt')
+                    expect('first-prompt')
+                    send(b'\r')
+                    expect('Waiting')
+                    send(b'/btw why now')
+                    expect('why now')
+                    send(b'\x1b[13;3u')
+                    expect('Ask separately')
+                    assert len(sent.read_text().splitlines())==1 and not requests
+                    send(b'\r')
+                    expect('Esc to hide')
+                    if auth:
+                        pathlib.Path(project,'choose-now').touch()
+                        expect('pick-option')
+                        time.sleep(.16)
+                        send(b'\x1b[B')
+                        time.sleep(.2)
+                        release_review.set()
+                        time.sleep(1)
+                        send(b'\r')
+                        expect('View answer')
+                        time.sleep(.15)
+                        assert json.loads(pathlib.Path(project,'choice').read_text())['value']=='SECOND'
+                        send(b'\x1b')
+                        expect('Waiting')
+                        send(b'\x11')
+                        expect('Ctrl+Q')
+                        send(b'\x11')
+                        expect('[pi-chat startup] rpc_start=')
+                        assert proc.wait(timeout=6)==0
+                        sys.exit(0)
+                    send(b'\x1b')
+                    expect('Asking')
+                    release_review.set()
+                    expect('Side answer ready',12)
+                    send(b'/side-question')
+                    expect('/side-question')
+                    send(b'\r')
+                    expect('View answer')
+                    send(b'\r')
+                    expect('answer-only')
+                    assert len(sent.read_text().splitlines())==1 and len(requests)==1
+                    send(b'\x1b')
+                    expect('View answer')
+                    send(b'\x1b[B')
+                    time.sleep(.12)
+                    send(b'\r')
+                    expect('Enter preview')
+                    send(b'next-question')
+                    expect('next-question')
+                    send(b'\x1b[<0;13;14M\x1b[<0;13;14m')
+                    time.sleep(.14)
+                    send(b'XYZ')
+                    expect('XYZ-question')
+                    send(b'\x05')
+                    time.sleep(.12)
+                    send(b'\x1b[13;3u')
+                    time.sleep(.12)
+                    send(b'second-line')
+                    expect('second-line')
+                    send(b'\r')
+                    expect('Ask separately')
+                    send(b'q')
+                    expect('> answer-only')
+                    send(b'\x1a')
+                    time.sleep(.15)
+                    assert len(sent.read_text().splitlines())==1 and len(requests)==1
+                    expect('Waiting')
+                    send(b'\x11')
+                    expect('Ctrl+Q')
+                    send(b'\x11')
+                    expect('[pi-chat startup] rpc_start=')
+                    assert proc.wait(timeout=6)==0
+                    sys.exit(0)
                 send(b'/code-review')
                 expect('/code-review')
                 send(b'\r')
@@ -880,6 +975,8 @@ for (const mode of [
   'chat-scroll',
   'startup-send',
   'startup-review',
+  'startup-btw',
+  'startup-btw-auth',
   'startup-cross-review',
   'startup-retry',
   'startup-edit',
