@@ -62,6 +62,37 @@ def stop(reason):
     raise SystemExit(1)
 mark('running','核对输入')
 (out/'scope.txt').write_bytes(git('diff','--stat',base)+git('ls-files','--others','--exclude-standard'))
+audit_pat = re.compile(
+    r'\bawait\b|\.call\([^)]*,\s*0\s*\)|setTimeout\(|setInterval\(|catch\s*\(|setDraft\(|setDragRows\(|phase:\s*[\'"]ready[\'"]|agent_settled|switchSession|enterSessionDesync|recoverPreflightDraft|clearSelection\('
+)
+audit_lines = []
+diff_text = git('-c','core.quotepath=false','diff','--no-color','--no-ext-diff','-U0',base,'--','src').decode(errors='replace')
+cur_file = ''
+old_line = 0
+new_line = 0
+for raw in diff_text.splitlines():
+    if raw.startswith('+++ b/'):
+        cur_file = raw[6:]
+    elif raw.startswith('@@ '):
+        m = re.search(r'-(\d+)(?:,\d+)? \+(\d+)', raw)
+        old_line = int(m.group(1)) if m else 0
+        new_line = int(m.group(2)) if m else 0
+    elif raw.startswith('+') and not raw.startswith('+++'):
+        code = raw[1:]
+        if audit_pat.search(code):
+            audit_lines.append(f'+ {cur_file}:{new_line}: {code.strip()}')
+        new_line += 1
+    elif raw.startswith('-') and not raw.startswith('---'):
+        code = raw[1:]
+        if audit_pat.search(code):
+            audit_lines.append(f'- {cur_file}:{old_line}: {code.strip()}')
+        old_line += 1
+for extra in git('-c','core.quotepath=false','ls-files','--others','--exclude-standard','-z','--','src').decode().split('\0'):
+    if extra and re.fullmatch(r'src/.*\.tsx?', extra) and (repo/extra).is_file():
+        for idx, code in enumerate((repo/extra).read_text(errors='replace').splitlines(), 1):
+            if audit_pat.search(code):
+                audit_lines.append(f'+ {extra}:{idx}: {code.strip()}')
+(out/'audit.txt').write_text('\n'.join(audit_lines) + ('\n' if audit_lines else ''))
 with tempfile.TemporaryDirectory(prefix='rex-review-') as folder:
     work = Path(folder)
     for name,(sha,mode) in files.items():
@@ -109,6 +140,14 @@ with tempfile.TemporaryDirectory(prefix='rex-review-') as folder:
             (out/'format.patch').write_text(patch)
             if not patch:
                 stop('未产生预期差异')
+    pkg_scripts = json.loads((work/'package.json').read_text()).get('scripts',{})
+    if not (work/'tests/p0-resilience.test.mjs').exists() or 'test:p0' not in pkg_scripts:
+        stop('缺少 P0 回归测试或 package.json test:p0 脚本')
+    if not run('p0',['npm','run','test:p0'],cache=True):
+        stop('P0 故障注入门禁失败，查看 p0.log')
+    p0_summary=(out/'p0.log').read_text(errors='replace')
+    if not re.search(r'(?:#|ℹ) pass [1-9]',p0_summary) or not re.search(r'(?:#|ℹ) fail 0\b',p0_summary):
+        stop('未识别 P0 测试统计，请人工核对')
     if not run('check',['npm','run','check'],cache=True):
         msg=(out/'check.log').read_text(errors='replace')
         failures=[s[:200] for s in msg.splitlines() if re.search(r'^(not ok|✖)|error TS\d+|ENOENT|EACCES',s)]

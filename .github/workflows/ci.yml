@@ -29,6 +29,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Run P0 resilience and chaos gate
+        run: npm run test:p0
       - run: npm run check
       - name: Test global installation outside the source directory
         run: |

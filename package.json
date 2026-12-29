@@ -41,6 +41,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:p0": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/p0-resilience.test.mjs tests/chaos-resilience.test.mjs tests/rendering-and-editor.test.mjs",
     "test:e2e": "npm run --silent build && PI_CHAT_LANG=zh-CN node --test tests/terminal-e2e.test.mjs",
     "benchmark": "npm run --silent build && PI_CHAT_BENCHMARK=1 node --test tests/performance.test.mjs",
     "lint": "biome lint --diagnostic-level=error src tests",
