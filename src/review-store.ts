@@ -70,11 +70,21 @@ export async function recent(cwd: string) {
         )
       )
         continue;
+      const models = Array.isArray(data.attempts)
+        ? new Set(
+            data.attempts
+              .filter((a: {model?: {provider?: unknown; id?: unknown}}) => typeof a?.model?.id === 'string')
+              .map(
+                (a: {model: {provider?: string; id: string}}) => (a.model.provider ?? '') + '/' + a.model.id,
+              ),
+          ).size
+        : 1;
       result.push({
         label:
           new Date(Number(name.slice(0, 13))).toLocaleString() +
           ' · ' +
           sanitized(String(data.model.id)) +
+          (models > 1 ? ' +' + (models - 1) : '') +
           ' · ' +
           sanitized(String(data.status)),
         text: sanitized(

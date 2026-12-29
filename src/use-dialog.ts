@@ -22,7 +22,7 @@ export function useDialogState() {
   const [menu, setMenu] = useState<Menu>();
   const [selection, setSelection] = useState(0);
   const [codeOffset, setCodeOffset] = useState(0);
-  const [viewer, setViewer] = useState<{id: number; query: Draft; index: number}>();
+  const [viewer, setViewer] = useState<{id: number; query: Draft; index: number; jump?: number}>();
   const [previewOffset, setPreviewOffset] = useState(0);
   const [query, setQuery] = useState<Draft>(() => draft());
   const [field, setField] = useState<Draft>(() => draft());
@@ -324,7 +324,11 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
         if (key.escape || (key.ctrl && input === 'c')) return setViewer(undefined);
         if (key.return) {
           const n = panel.viewerCount || 1;
-          return setViewer({...viewer, index: (viewer.index + (key.shift ? n - 1 : 1)) % n});
+          return setViewer({
+            ...viewer,
+            index: (viewer.index + (key.shift ? n - 1 : 1)) % n,
+            jump: (viewer.jump ?? 0) + 1,
+          });
         }
         if (!key.upArrow && !key.downArrow && !key.pageUp && !key.pageDown) {
           const next = edit(viewer.query, input, key, modal.bodyWidth - 2);

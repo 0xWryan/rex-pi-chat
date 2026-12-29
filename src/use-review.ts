@@ -1,8 +1,9 @@
 import {useEffect, useRef, useState} from 'react';
+import {useResetOnChange} from './use-reset-on-change.js';
 import type {ActionContext} from './action-context.js';
 import type {Menu} from './app-helpers.js';
 import type {Choice} from './panels.js';
-import {draft, edit, insert, recordDraftChange} from './editor.js';
+import {draft, edit, insert, recordDraftChange, type Draft} from './editor.js';
 import {tr} from './locale.js';
 import {oneLine, errorText, cleanText} from './text.js';
 import {capture, commits, verifyWorkingCopy, type Scope, type Snapshot} from './review-snapshot.js';
@@ -31,9 +32,13 @@ export function reviewChoices(options: Choice[]) {
   for (const row of options) row.keepOpen = true;
   return options;
 }
-export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
+function searchPrompt(value: Draft) {
+  return '/ ' + value.text.slice(0, value.cursor) + '▏' + value.text.slice(value.cursor);
+}
+export function useReview({chat, state, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
   const {serial, setSelection, setMenu, setQuery, setCodeOffset} = dialog;
   const cwd = chat.options.cwd;
+  const sessionId = state.state?.sessionId;
   const latest = useRef({dialog, showFeedback});
   latest.current = {dialog, showFeedback};
   const [, refresh] = useState(0);
@@ -52,8 +57,12 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         waiting.current = undefined;
         const last = run.attempts.at(-1);
         const retryFailure =
-          last && run.attempts.length > currentAttempts(run.attempts).length && last.status === 'failed'
-            ? last.summary
+          last &&
+          run.attempts.length > currentAttempts(run.attempts).length &&
+          (last.status === 'failed' || last.status === 'timeout' || last.status === 'unstructured')
+            ? last.status === 'timeout'
+              ? tr('审查超时', 'Review timed out')
+              : last.summary
             : undefined;
         if (retryFailure && run.session === chat.snapshot().state?.sessionId)
           latest.current.showFeedback(retryFailure, 'warning');
@@ -73,6 +82,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         }
       }),
   );
+  useResetOnChange([sessionId], () => manager.cancelProbe());
   useEffect(
     () => () => {
       waiting.current = undefined;
@@ -89,6 +99,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
     index = 0,
     restoreTop = 0,
     existingId?: number,
+    btwPaste?: Menu['btwPaste'],
   ) {
     const id = existingId === serial.current ? existingId : ++serial.current;
     setMenu({
@@ -99,6 +110,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       description,
       back,
       reviewKey,
+      btwPaste,
     });
     setSelection(index);
     setQuery(draft());
@@ -241,7 +253,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           page(
             rows,
             editing
-              ? '/ ' + filter.text + '▏'
+              ? searchPrompt(filter)
               : tr(
                   '空格切换 · / 搜索 · T 测试 · Enter 确认',
                   'Space toggle · / search · T test · Enter confirm',
@@ -317,6 +329,14 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
               return true;
             },
             index,
+            0,
+            undefined,
+            editing
+              ? (text) => {
+                  filter = insert(filter, oneLine(text));
+                  draw();
+                }
+              : undefined,
           );
         }
         draw();
@@ -661,7 +681,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       listId = page(
         rows,
         searching
-          ? '/ ' + query.text + '▏'
+          ? searchPrompt(query)
           : status +
               ' · ' +
               (local()
@@ -674,9 +694,15 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           const i = row ? rows.findIndex((r) => r.action === row.action) : 0;
           const f = visible[i];
           if (searching) {
-            if (key.escape || key.return || (key.ctrl && input === 'c')) searching = false;
-            else query = edit(query, input, key, 60);
-            draw(i, f, latest.current.dialog.previewOffset);
+            if (key.escape || key.return || (key.ctrl && input === 'c')) {
+              searching = false;
+              draw(i, f, latest.current.dialog.previewOffset);
+            } else {
+              const next = edit(query, input, key, 60);
+              const reset = next.text !== query.text && !f;
+              query = next;
+              draw(reset ? 0 : i, f, reset ? 0 : latest.current.dialog.previewOffset);
+            }
             return true;
           }
           if (key.escape && query.text) {
@@ -719,6 +745,12 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
         index,
         top,
         listId,
+        searching
+          ? (text) => {
+              query = insert(query, oneLine(text));
+              draw(0, undefined, 0);
+            }
+          : undefined,
       );
     }
     draw();

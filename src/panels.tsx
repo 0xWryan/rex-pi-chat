@@ -1646,7 +1646,7 @@ export const DialogPanel = memo(function DialogPanel({
                             </Text>
                           ) : (
                             <ChoiceLabel
-                              query={panel.search?.text}
+                              query={panel.search?.text.trim()}
                               exact
                               text={pLine?.text ?? ''}
                               width={previewWidth}

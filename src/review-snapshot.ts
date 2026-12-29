@@ -12,6 +12,7 @@ export type ReviewFile = {
   patch: string;
   excluded?: string;
   optional?: boolean;
+  deleted?: boolean;
   current?: string;
 };
 export type Snapshot = {
@@ -164,6 +165,7 @@ export async function capture(
       path,
       patch: '',
       optional: meta === '?' || paths.some((p) => /(?:lock\.json|\.lock|\.min\.js|pnpm-lock.yaml)$/i.test(p)),
+      ...(meta.endsWith(' D') ? {deleted: true} : {}),
     };
     files.push(row);
     if (
@@ -227,6 +229,17 @@ export async function verifyWorkingCopy(snapshot: Snapshot, paths: string[]) {
   for (const path of new Set(paths)) {
     const file = snapshot.files.find((f) => f.path === path);
     if (!file || file.excluded) throw Error('Unknown file');
+    if (file.deleted) {
+      try {
+        await lstat(join(root, path));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw e;
+      }
+      throw Error(
+        tr('工作树与审查版本不同，请重新审查工作区', 'Working copy differs. Review the working tree.'),
+      );
+    }
     const revision = scope === 'staged' ? '' : scope.commit;
     const oid = (await git(root, 'rev-parse', '--verify', '--end-of-options', revision + ':' + path)).trim();
     if (!/^[a-f0-9]{40,64}$/.test(oid)) throw Error('Invalid object');

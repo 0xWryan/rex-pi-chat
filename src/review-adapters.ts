@@ -74,13 +74,57 @@ export function reviewEnvironment(dir: string, provider: string, source: NodeJS.
   return env;
 }
 
-// Resolve custom key references under a private name so configuration cannot set Node startup flags.
-function forwardKey(value: unknown, env: Record<string, string>, alias: string) {
-  if (typeof value !== 'string') return value;
-  const name = value.match(/^\$?([a-zA-Z_]\w*)$/)?.[1] ?? value.match(/^\$\{([a-zA-Z_]\w*)\}$/)?.[1];
-  if (!name || !Object.hasOwn(process.env, name) || !process.env[name]) return value;
-  env[alias] = process.env[name];
-  return '$' + alias;
+// Resolve $VAR and ${VAR} template references under private aliases so configuration
+// never matches bare literal keys or sets Node startup flags.
+function forwardTemplate(value: string, env: Record<string, string>, aliases: Map<string, string>) {
+  let out = '';
+  let i = 0;
+  while (i < value.length) {
+    const dollar = value.indexOf('$', i);
+    if (dollar < 0) return out + value.slice(i);
+    out += value.slice(i, dollar);
+    const next = value[dollar + 1];
+    if (next === '$' || next === '!') {
+      out += '$' + next;
+      i = dollar + 2;
+      continue;
+    }
+    let name: string | undefined;
+    let end = dollar + 1;
+    if (next === '{') {
+      const close = value.indexOf('}', dollar + 2);
+      const inner = close > dollar + 2 ? value.slice(dollar + 2, close) : '';
+      if (close > dollar + 2 && /^[a-zA-Z_]\w*$/.test(inner)) {
+        name = inner;
+        end = close + 1;
+      }
+    } else {
+      const match = value.slice(dollar + 1).match(/^[a-zA-Z_]\w*/);
+      if (match) {
+        name = match[0];
+        end = dollar + 1 + name.length;
+      }
+    }
+    if (name && Object.hasOwn(process.env, name) && process.env[name]) {
+      let alias = aliases.get(name);
+      if (!alias) {
+        alias = 'PI_REVIEW_VAR_' + aliases.size;
+        aliases.set(name, alias);
+        env[alias] = process.env[name]!;
+      }
+      out += '${' + alias + '}';
+    } else {
+      out += value.slice(dollar, end);
+    }
+    i = end;
+  }
+  return out;
+}
+function forwardHeaders(headers: unknown, env: Record<string, string>, aliases: Map<string, string>) {
+  if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return;
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (typeof v === 'string') (headers as Record<string, unknown>)[k] = forwardTemplate(v, env, aliases);
+  }
 }
 export const reviewPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'review');
 export const askPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'question');
@@ -95,6 +139,7 @@ async function runIsolated(
   try {
     const {provider} = model;
     const env = reviewEnvironment(dir, provider);
+    const aliases = new Map<string, string>();
     const models = (await config('models.json')).providers ?? {};
     const auth = await config('auth.json');
     const selected = Object.hasOwn(models, provider) ? models[provider] : undefined;
@@ -107,7 +152,13 @@ async function runIsolated(
       );
     if (selected) {
       if (typeof selected.apiKey === 'string')
-        selected.apiKey = forwardKey(selected.apiKey, env, 'PI_REVIEW_MODEL_KEY');
+        selected.apiKey = forwardTemplate(selected.apiKey, env, aliases);
+      forwardHeaders(selected.headers, env, aliases);
+      if (Array.isArray(selected.models)) {
+        for (const entry of selected.models) {
+          if (entry && typeof entry === 'object') forwardHeaders(entry.headers, env, aliases);
+        }
+      }
       // Command-valued credentials can run shell commands even without agent tools.
       const json = JSON.stringify({providers: {[provider]: selected}}, (_, v) => {
         if (typeof v === 'string' && v.trimStart().startsWith('!'))
@@ -121,8 +172,25 @@ async function runIsolated(
       if (!credential || typeof credential !== 'object' || Array.isArray(credential))
         throw Error('Invalid Pi credential');
       if (credential.type === 'api_key') {
-        if (typeof credential.key !== 'string' || !credential.key.trim()) throw Error('Invalid Pi API key');
-        credential.key = forwardKey(credential.key, env, 'PI_REVIEW_AUTH_KEY');
+        const hasEnv =
+          credential.env !== undefined &&
+          credential.env !== null &&
+          typeof credential.env === 'object' &&
+          !Array.isArray(credential.env) &&
+          Object.values(credential.env).every((v) => typeof v === 'string');
+        if (credential.env !== undefined && !hasEnv) throw Error('Invalid Pi credential');
+        if (credential.key !== undefined) {
+          if (typeof credential.key !== 'string' || !credential.key.trim()) throw Error('Invalid Pi API key');
+          if (credential.key.trimStart().startsWith('!')) throw Error('Shell credentials unsupported');
+          credential.key = forwardTemplate(credential.key, env, aliases);
+        } else if (!hasEnv) {
+          throw Error('Invalid Pi API key');
+        }
+        if (hasEnv) {
+          for (const v of Object.values(credential.env as Record<string, string>)) {
+            if (v.trimStart().startsWith('!')) throw Error('Shell credentials unsupported');
+          }
+        }
       }
       if (credential.type === 'oauth' && !(credential.expires > Date.now() + 600000))
         throw Error('Refresh Pi login before reviewing');

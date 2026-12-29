@@ -37,7 +37,13 @@ export function commandChoices(items: readonly SlashItem[], run: (item: SlashIte
   const aliases = new Map(
     [...commandByName.values()].filter((e) => e.alias).map((e) => [e.alias, e.command]),
   );
+  const dynamicAliases = new Map<string, string>([
+    ['/side-question', '/btw'],
+    ['/code-review', '/review'],
+  ]);
+  const builtinAliasNames = new Set(dynamicAliases.values());
   for (const item of items) {
+    if (!item.fromPi && builtinAliasNames.has(item.command)) continue;
     const entry = item.fromPi ? undefined : commandByName.get(item.command);
     if (entry?.alias) continue;
     const group = entry?.group ?? 'extensions';
@@ -51,7 +57,14 @@ export function commandChoices(items: readonly SlashItem[], run: (item: SlashIte
       group: commandGroups[group],
       detail,
       search: entry
-        ? [entry.zh, entry.en, aliases.get(item.command), shortcut, commandGroups[group]].join(' ')
+        ? [
+            entry.zh,
+            entry.en,
+            aliases.get(item.command),
+            dynamicAliases.get(item.command),
+            shortcut,
+            commandGroups[group],
+          ].join(' ')
         : item.badge,
       action: () => run(item),
     });

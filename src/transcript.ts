@@ -685,7 +685,10 @@ export class Transcript {
           ? `/${details.target} ${details.task}`
           : '';
     // Older custom-only records have no Pi user entry to fork from.
-    if (cmdText && !details.userEntryId) {
+    if (details.userEntryId) {
+      const previous = this.entries.at(-1);
+      if (previous?.kind === 'user') previous.directWorker = true;
+    } else if (cmdText) {
       const user = this.add('user', cmdText);
       if (user) {
         user.timestamp = message.timestamp;

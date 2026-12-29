@@ -1,7 +1,7 @@
 import {useRef, useEffect, useState} from 'react';
 import type {ActionContext} from './action-context.js';
 import type {Item} from './transcript.js';
-import type {Menu} from './app-helpers.js';
+import {MAX_CACHED_SESSIONS, setBounded, type Menu} from './app-helpers.js';
 import type {Choice} from './panels.js';
 import {draft, edit, insert, recordDraftChange} from './editor.js';
 import {tr} from './locale.js';
@@ -125,6 +125,15 @@ export function useSideQuestion(context: ActionContext) {
     }
     function editor(thread: Thread) {
       let value = draft(thread.question);
+      const cancel = () => {
+        if (!thread.question && !thread.turns.length) {
+          serial.current++;
+          setMenu(undefined);
+          setFocus('draft');
+          return;
+        }
+        draw(thread);
+      };
       const update = () => {
         setMenu((old) => (old?.id === owner ? {...old, btwField: value} : old));
       };
@@ -133,7 +142,7 @@ export function useSideQuestion(context: ActionContext) {
         btwField: value,
         description: tr('Enter 预览 · Shift+Enter 换行', 'Enter preview · Shift+Enter newline'),
         options: [],
-        back: () => draw(thread),
+        back: cancel,
         btwClick: (next) => {
           value = next;
           update();
@@ -144,7 +153,7 @@ export function useSideQuestion(context: ActionContext) {
         },
         reviewKey: (input, key, _row, width) => {
           if (key.escape || (key.ctrl && input === 'c')) {
-            draw(thread);
+            cancel();
             return true;
           }
           if (key.return && !key.shift && !key.meta) {
@@ -180,7 +189,7 @@ export function useSideQuestion(context: ActionContext) {
           'warning',
         );
       const asked = thread.question;
-      threads.current.set(session, thread);
+      setBounded(threads.current, session, thread, MAX_CACHED_SESSIONS);
       const stop = new AbortController();
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(120000)]);
       thread.error = undefined;

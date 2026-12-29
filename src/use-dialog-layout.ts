@@ -436,11 +436,11 @@ export function useDialogLayout(options: PanelOptions) {
     return true;
   }
   const viewerWidth = modal?.bodyWidth;
-  useEffect(() => {
+  useResetOnChange([currentHit, viewerWidth, viewer?.jump], () => {
     if (!currentHit || !viewerWidth) return;
     setSelection(currentHit.row);
     setCodeOffset((old) => revealHit(old, viewerWidth, currentHit));
-  }, [currentHit, viewerWidth, setSelection, setCodeOffset]);
+  });
   const safeSelection = modal ? clamp(selection, 0, modal.maxSelect) : 0;
   // Live-scroll background transcript when navigating /outline; Esc restores pre-outline offset.
   useEffect(() => {

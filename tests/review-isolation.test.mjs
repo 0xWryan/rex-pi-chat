@@ -141,3 +141,131 @@ test('Pi review sends only the packet to a local model, without tools, ambient i
   );
   assert.equal((await bindRoutes([target]))[0][route].origin, 'https://custom.invalid');
 });
+
+test('Pi review forwards template apiKey/headers without leaking bare host env vars', async (t) => {
+  const d = await mkdtemp(join(tmpdir(), 'review-headers-'));
+  const oldDir = process.env.PI_CODING_AGENT_DIR;
+  const oldKey = process.env.REVIEW_TPL_KEY;
+  const oldHeader = process.env.REVIEW_TPL_HEADER;
+  const oldModelHeader = process.env.REVIEW_TPL_MODEL_HEADER;
+  const oldCollision = process.env.REVIEW_LITERAL_COLLISION;
+  process.env.PI_CODING_AGENT_DIR = d;
+  process.env.REVIEW_TPL_KEY = 'secret-key';
+  process.env.REVIEW_TPL_HEADER = 'gw-token';
+  process.env.REVIEW_TPL_MODEL_HEADER = 'model-token';
+  process.env.REVIEW_LITERAL_COLLISION = 'MUST_NOT_LEAK';
+  const seenHeaders = [];
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+      /* drain */
+    }
+    seenHeaders.push(req.headers);
+    res.writeHead(200, {'content-type': 'text/event-stream'});
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          id: 'local',
+          object: 'chat.completion.chunk',
+          model: 'fixture',
+          choices: [{index: 0, delta: {role: 'assistant', content: 'OK'}, finish_reason: null}],
+        }) +
+        '\n\n',
+    );
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          id: 'local',
+          object: 'chat.completion.chunk',
+          model: 'fixture',
+          choices: [{index: 0, delta: {}, finish_reason: 'stop'}],
+        }) +
+        '\n\n',
+    );
+    res.end('data: [DONE]\n\n');
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    server.close();
+    for (const [k, v] of [
+      ['PI_CODING_AGENT_DIR', oldDir],
+      ['REVIEW_TPL_KEY', oldKey],
+      ['REVIEW_TPL_HEADER', oldHeader],
+      ['REVIEW_TPL_MODEL_HEADER', oldModelHeader],
+      ['REVIEW_LITERAL_COLLISION', oldCollision],
+    ]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await rm(d, {recursive: true, force: true});
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+  const target = {provider: 'local', id: 'fixture'};
+
+  // Bare literal key matching a host env var name must stay literal and never leak the env value.
+  await writeFile(
+    join(d, 'models.json'),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl,
+          api: 'openai-completions',
+          apiKey: 'REVIEW_LITERAL_COLLISION',
+          models: [{id: 'fixture', name: 'fixture', contextWindow: 65536, maxTokens: 4096}],
+        },
+      },
+    }),
+  );
+  const [bare] = await bindRoutes([target]);
+  assert.equal(await reviewPi(bare, 'ping', AbortSignal.timeout(15000)), 'OK');
+  assert.equal(seenHeaders[0].authorization, 'Bearer REVIEW_LITERAL_COLLISION');
+
+  // Template apiKey + provider/model headers resolve $VAR / ${VAR}, while $$ stays literal.
+  await writeFile(
+    join(d, 'models.json'),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl,
+          api: 'openai-completions',
+          apiKey: 'tok-${REVIEW_TPL_KEY}',
+          headers: {'x-gw': 'hdr-$REVIEW_TPL_HEADER', 'x-esc': '$$REVIEW_LITERAL_COLLISION'},
+          models: [
+            {
+              id: 'fixture',
+              name: 'fixture',
+              contextWindow: 65536,
+              maxTokens: 4096,
+              headers: {'x-model': '${REVIEW_TPL_MODEL_HEADER}'},
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const [templated] = await bindRoutes([target]);
+  assert.equal(await reviewPi(templated, 'ping', AbortSignal.timeout(15000)), 'OK');
+  assert.equal(seenHeaders[1].authorization, 'Bearer tok-secret-key');
+  assert.equal(seenHeaders[1]['x-gw'], 'hdr-gw-token');
+  assert.equal(seenHeaders[1]['x-esc'], '$REVIEW_LITERAL_COLLISION');
+  assert.equal(seenHeaders[1]['x-model'], 'model-token');
+
+  // auth.json api_key credentials with env are allowed, while shell commands are rejected.
+  await writeFile(join(d, 'auth.json'), JSON.stringify({local: {type: 'api_key', env: {CUSTOM: '!whoami'}}}));
+  const [badEnv] = await bindRoutes([target]);
+  await assert.rejects(reviewPi(badEnv, 'ping', AbortSignal.timeout(5000)), /Shell credentials unsupported/);
+  await writeFile(
+    join(d, 'auth.json'),
+    JSON.stringify({local: {type: 'api_key', key: '$CUSTOM', env: {CUSTOM: 'from-auth-env'}}}),
+  );
+  const [goodEnv] = await bindRoutes([target]);
+  assert.equal(await reviewPi(goodEnv, 'ping', AbortSignal.timeout(15000)), 'OK');
+  assert.equal(seenHeaders[2].authorization, 'Bearer from-auth-env');
+  // env-only api_key credentials pass review-adapters validation (not rejected as "Invalid Pi API key").
+  await writeFile(
+    join(d, 'auth.json'),
+    JSON.stringify({local: {type: 'api_key', env: {CUSTOM: 'env-only'}}}),
+  );
+  const [envOnly] = await bindRoutes([target]);
+  await assert.rejects(reviewPi(envOnly, 'ping', AbortSignal.timeout(15000)), /Incomplete model response/);
+});

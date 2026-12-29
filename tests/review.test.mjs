@@ -11,7 +11,7 @@ import {ReviewManager, verify} from '../dist/review-manager.js';
 import {aggregate} from '../dist/review-sources.js';
 import {reviewChoices} from '../dist/use-review.js';
 import {bindRoutes, reviewPi} from '../dist/review-adapters.js';
-import {slashItems} from '../dist/command-palette.js';
+import {slashItems, commandChoices} from '../dist/command-palette.js';
 
 async function repo(t) {
   const dir = await mkdtemp(join(tmpdir(), 'review-git-'));
@@ -142,6 +142,35 @@ test('review alias preserves a Pi command and waits for discovery', () => {
   assert.equal(items([], false).length, 0);
   assert.equal(items([], true).length, 1);
   assert.equal(items([{name: 'review', source: 'extension'}], true)[0].fromPi, true);
+  // Command palette keeps /code-review and /side-question under workspace without duplicating built-in aliases in extensions.
+  const palette = commandChoices(slashItems([], false, true), () => {});
+  assert.ok(!palette.some((c) => c.label === '/review' || c.label === '/btw'));
+  assert.match(palette.find((c) => c.label === '/code-review')?.search ?? '', /\/review/);
+  assert.match(palette.find((c) => c.label === '/side-question')?.search ?? '', /\/btw/);
+  const withPi = commandChoices(
+    slashItems([{name: 'review', description: 'ext', source: 'extension'}], false, true),
+    () => {},
+  );
+  assert.ok(withPi.some((c) => c.label === '/review'));
+});
+
+test('verifyWorkingCopy allows deleted files in staged and commit reviews when still deleted', async (t) => {
+  const {dir, git, write} = await repo(t);
+  git('commit', '-qm', 'base');
+  git('rm', '-q', 'a.txt');
+  const staged = await capture(dir, 'staged');
+  assert.equal(staged.files[0].deleted, true);
+  await verifyWorkingCopy(staged, ['a.txt']);
+  await write('a.txt', 'recreated\n');
+  await assert.rejects(verifyWorkingCopy(staged, ['a.txt']));
+  await rm(join(dir, 'a.txt'));
+  git('commit', '-qm', 'delete');
+  const commit = git('rev-parse', 'HEAD');
+  const committed = await capture(dir, {commit});
+  assert.equal(committed.files[0].deleted, true);
+  await verifyWorkingCopy(committed, ['a.txt']);
+  await write('a.txt', 'recreated\n');
+  await assert.rejects(verifyWorkingCopy(committed, ['a.txt']));
 });
 
 test('review preserves source references and small changes to large tracked files', async (t) => {
@@ -194,6 +223,17 @@ test('review history skips corrupt records and cleans temp files after failed re
   const rows = await recent(dir);
   assert.equal(rows.length, 1);
   assert.match(rows[0].text, /intact/);
+  await saveRun({
+    ...run,
+    record: '1700000000004-eee',
+    attempts: [
+      {id: '1', model: {provider: 'p', id: 'fixture'}, status: 'complete', summary: '', findings: []},
+      {id: '2', model: {provider: 'p', id: 'second'}, status: 'complete', summary: '', findings: []},
+      {id: '3', model: {provider: 'p', id: 'third'}, status: 'failed', summary: '', findings: []},
+    ],
+  });
+  const multi = await recent(dir);
+  assert.match(multi[0].label, /fixture \+2/);
 });
 
 test('cross review limits concurrency, isolates failures, retries a single source and keeps decisions', async (t) => {

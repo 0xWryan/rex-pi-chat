@@ -14,6 +14,12 @@ test('local commands and direct workers do not replace or contaminate main quest
   t.reset([...main, {role: 'custom', customType: 'pi-chat-direct-worker', details}]);
   const expected = {prompt: 'main', answer: 'reply', truncated: false};
   assert.deepEqual(questionSource([...t.snapshot(), {kind: 'user', localOnly: true, text: '!ls'}]), expected);
+  t.reset([
+    ...main,
+    {role: 'user', content: 'private command'},
+    {role: 'custom', customType: 'pi-chat-direct-worker', details: {...details, userEntryId: 'u'}},
+  ]);
+  assert.deepEqual(questionSource(t.snapshot()), expected);
   t.resetEntries([
     ...main.map((message) => ({type: 'message', message})),
     {type: 'message', id: 'u', message: {role: 'user', content: 'private command'}},
