@@ -57,9 +57,10 @@ export function handoffCommand(
   actions: PeerActions & {
     peerId?: string;
     guardReady: (action: string) => boolean;
+    serial?: {current: number};
   },
 ) {
-  const {chat, selfName, peerId, showFeedback, showOptions, guardReady} = actions;
+  const {chat, selfName, peerId, showFeedback, showOptions, guardReady, serial} = actions;
   const targetMatch = /^@(\S+)(?:\s+([\s\S]*))?$/.exec(arg);
   if (targetMatch) {
     const peerRef = targetMatch[1]!;
@@ -94,8 +95,13 @@ export function handoffCommand(
       }
     });
   };
+  const session = chat.snapshot().state?.sessionId;
+  const reqId = serial ? ++serial.current : undefined;
+  const stale = () =>
+    (reqId !== undefined && serial?.current !== reqId) || chat.snapshot().state?.sessionId !== session;
   void listPeers({excludeId: peerId, verifySocket: true})
     .then((peers) => {
+      if (stale()) return;
       if (!peers.length) {
         startLocalHandoff();
         return;
@@ -119,7 +125,9 @@ export function handoffCommand(
         tr('选择交接目标（上下文将精炼打包后传递）', 'Choose target for summary'),
       );
     })
-    .catch(() => startLocalHandoff());
+    .catch(() => {
+      if (!stale()) startLocalHandoff();
+    });
   return;
 }
 
@@ -133,9 +141,10 @@ export function peerChoices(
     rename: () => void;
     reply: (peer: PeerInfo, reply: string) => void;
     openSplit?: () => void;
+    serial?: {current: number};
   },
 ): Choice[] {
-  const {chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback} = actions;
+  const {chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback, serial} = actions;
   return [
     {
       group: tr('当前窗口', 'This window'),
@@ -216,8 +225,15 @@ export function peerChoices(
                 group: tr(`与 @${peer.name} 协作`, `Work with @${peer.name}`),
                 label: tr('查看 @', 'Read @') + peer.name + tr(' 最近一条回复', ' latest reply'),
                 action: () => {
+                  const reqId = serial?.current;
+                  const session = chat.snapshot().state?.sessionId;
                   void callPeer(peer.socketPath, {type: 'status'}, 30000)
                     .then((res) => {
+                      if (
+                        (reqId !== undefined && serial?.current !== reqId) ||
+                        chat.snapshot().state?.sessionId !== session
+                      )
+                        return;
                       if (!res.ok) {
                         showFeedback(
                           tr('读取状态失败 · ', 'Status failed · ') + (res.error ?? ''),
@@ -228,9 +244,14 @@ export function peerChoices(
                       const reply = res.lastReply?.trim() || tr('(该窗口暂无回复内容)', '(no reply yet)');
                       actions.reply(peer, reply);
                     })
-                    .catch((err) =>
-                      showFeedback(tr('读取失败 · ', 'Read failed · ') + errorText(err), 'warning'),
-                    );
+                    .catch((err) => {
+                      if (
+                        (reqId !== undefined && serial?.current !== reqId) ||
+                        chat.snapshot().state?.sessionId !== session
+                      )
+                        return;
+                      showFeedback(tr('读取失败 · ', 'Read failed · ') + errorText(err), 'warning');
+                    });
                 },
               },
             ],

@@ -310,22 +310,24 @@ export function useTerminalInput(options: TerminalOptions) {
     resetClicks();
     if (small || preview) return;
     if (!extension && menu?.btwPaste) return menu.btwPaste(text);
-    if (panel?.field)
-      setField((old) =>
-        insert(
-          old,
-          extension?.method === 'input' || menu?.kind === 'rename' || menu?.kind === 'peerName'
-            ? oneLine(text)
-            : text,
-        ),
-      );
-    else if (panel?.search && dialog.viewer) {
-      dialog.setViewer({...dialog.viewer, query: insert(dialog.viewer.query, oneLine(text)), index: 0});
+    if (panel?.field) {
+      const singleLine =
+        extension?.method === 'input' ||
+        menu?.kind === 'rename' ||
+        menu?.kind === 'peerName' ||
+        menu?.kind === 'worktreeAdd';
+      setField((old) => insert(old, singleLine ? oneLine(text).slice(0, 200) : text));
+    } else if (panel?.search && dialog.viewer) {
+      dialog.setViewer({
+        ...dialog.viewer,
+        query: insert(dialog.viewer.query, oneLine(text).slice(0, 512)),
+        index: 0,
+      });
     } else if (panel?.search) {
-      setQuery((old) => insert(old, oneLine(text)));
+      setQuery((old) => insert(old, oneLine(text).slice(0, 512)));
       setSelection(0);
     } else if (!panel && find) {
-      setFind(insert(find, oneLine(text)));
+      setFind(insert(find, oneLine(text).slice(0, 512)));
       setMatchIndex(0);
     } else if (!panel && focus === 'draft') {
       const inShellMode = currentValue.current.text.trimStart().startsWith('!');

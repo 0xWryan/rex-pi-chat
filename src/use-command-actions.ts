@@ -300,6 +300,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
           guardReady,
           showFeedback,
           showOptions,
+          serial,
         });
       case '/notify': {
         const next = !uiSettings.notifications;

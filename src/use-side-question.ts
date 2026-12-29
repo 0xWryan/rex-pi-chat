@@ -3,7 +3,7 @@ import type {ActionContext} from './action-context.js';
 import type {Item} from './transcript.js';
 import {MAX_CACHED_SESSIONS, setBounded, type Menu} from './app-helpers.js';
 import type {Choice} from './panels.js';
-import {draft, edit, insert, recordDraftChange} from './editor.js';
+import {draft, edit, insert, pasteDraft, recordDraftChange} from './editor.js';
 import {tr} from './locale.js';
 import {oneLine, errorText} from './text.js';
 import {sanitized} from './review-protocol.js';
@@ -148,7 +148,7 @@ export function useSideQuestion(context: ActionContext) {
           update();
         },
         btwPaste: (text) => {
-          value = insert(value, text);
+          value = pasteDraft(value, text);
           update();
         },
         reviewKey: (input, key, _row, width) => {
@@ -182,6 +182,11 @@ export function useSideQuestion(context: ActionContext) {
     }
     function send(thread: Thread, packet: string) {
       if (!visible() || active.current || chat.snapshot().dialog) return;
+      if (Buffer.byteLength(packet) > 96 * 1024)
+        return showFeedback(
+          tr('追问内容超过 96 KiB，请精简问题', 'Question exceeds 96 KiB. Shorten it.'),
+          'warning',
+        );
       const live = chat.snapshot().state?.model;
       if (!live || modelKey(live) !== modelKey(thread.model))
         return showFeedback(
@@ -227,13 +232,25 @@ export function useSideQuestion(context: ActionContext) {
     }
     function draw(thread: Thread) {
       const rows: Choice[] = [];
-      const add = (label: string, action: () => void, text?: string) =>
-        rows.push({label, action, keepOpen: true, preview: text?.split('\n')});
+      const add = (label: string, action: () => void, text?: () => string) =>
+        rows.push({
+          label,
+          action,
+          keepOpen: true,
+          ...(text
+            ? {
+                get preview() {
+                  return text().split('\n');
+                },
+              }
+            : {}),
+        });
       const name = modelLabel(thread.model) + ' ' + (thread.model[route]?.origin ?? '');
       const last = thread.turns.at(-1);
       const q = thread.question.trim();
-      const packet = JSON.stringify({source: thread.source, history: thread.turns, question: q}, null, 2);
-      const preview = [q, thread.source.prompt, thread.source.answer].filter(Boolean).join('\n');
+      const buildPacket = () =>
+        JSON.stringify({source: thread.source, history: thread.turns, question: q}, null, 2);
+      const buildPreview = () => [q, thread.source.prompt, thread.source.answer].filter(Boolean).join('\n');
       if (active.current?.thread === thread) {
         const task = active.current;
         task.resume = () => {
@@ -241,7 +258,7 @@ export function useSideQuestion(context: ActionContext) {
           draw(thread);
           return true;
         };
-        add(tr('停止追问', 'Stop question'), () => task.stop.abort(), preview);
+        add(tr('停止追问', 'Stop question'), () => task.stop.abort(), buildPreview);
         page({
           kind: 'btw',
           options: rows,
@@ -255,19 +272,28 @@ export function useSideQuestion(context: ActionContext) {
           () => {
             if (active.current)
               return showFeedback(tr('另一个追问正在运行', 'Another question is running'), 'warning');
-            send(thread, packet);
+            send(thread, buildPacket());
           },
-          preview,
+          buildPreview,
         );
-      if (last && !q) add(tr('查看回答', 'View answer'), () => view(last.answer, thread), last.answer);
-      add(q ? tr('编辑问题', 'Edit question') : tr('继续追问', 'Follow up'), () => editor(thread), q);
+      if (last && !q)
+        add(
+          tr('查看回答', 'View answer'),
+          () => view(last.answer, thread),
+          () => last.answer,
+        );
+      add(
+        q ? tr('编辑问题', 'Edit question') : tr('继续追问', 'Follow up'),
+        () => editor(thread),
+        () => q,
+      );
       add(
         tr('查看发送内容', 'Preview request') +
           ' · ' +
           thread.time +
           (thread.source.truncated ? tr(' · 已截断', ' · truncated') : ''),
-        () => view(packet, thread),
-        packet,
+        () => view(buildPacket(), thread),
+        buildPacket,
       );
       function quote() {
         if (!last || !visible()) return;

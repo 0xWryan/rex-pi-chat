@@ -1,7 +1,7 @@
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {tr} from './locale.js';
-import {constants, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, resolve} from 'node:path';
@@ -104,10 +104,16 @@ export function claimScratch(cwd: string) {
       mkdirSync(dirname(lock), {recursive: true, mode: 0o700});
       try {
         const owner = Number(readFileSync(lock, 'utf8'));
-        if (owner > 0) process.kill(owner, 0);
-        continue;
+        if (owner > 0) {
+          process.kill(owner, 0);
+          continue;
+        }
+        // A crash right after creating the lock file can leave an empty/corrupt lock behind.
+        // Only reclaim it after a grace period so we never race a window mid-write.
+        if (statSync(lock).mtimeMs < Date.now() - 1000) rmSync(lock, {force: true});
+        else continue;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'ESRCH') rmSync(lock);
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') rmSync(lock, {force: true});
       }
       writeFileSync(lock, String(process.pid), {flag: 'wx', mode: 0o600});
       process.once('exit', () => {

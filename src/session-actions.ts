@@ -1,4 +1,4 @@
-import {useEffect, useEffectEvent, useState} from 'react';
+import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {tr} from './locale.js';
 import {type Menu, type MenuKind} from './app-helpers.js';
 import {draft, type Draft} from './editor.js';
@@ -22,6 +22,7 @@ export function useSessionActions(context: ActionContext, options: SessionOption
   const sessionId = state.state?.sessionId;
   const {editorSessionId} = context.sessionEditor;
   const extension = state.dialog;
+  const branching = useRef(false);
   // Load checkpoints only after the previous session's dialogs have been cleared.
   const [forkTarget, setForkTarget] = useState<string>();
   const openFork = useEffectEvent(() => openMenu('fork'));
@@ -47,8 +48,15 @@ export function useSessionActions(context: ActionContext, options: SessionOption
       description: session.title,
       back,
       options: [
-        {label: tr('取消', 'Cancel'), action: () => {}},
-        {label: tr('确认归档', 'Archive session'), action: () => void changeArchive(session.id, true)},
+        {label: tr('取消', 'Cancel'), keepOpen: true, action: back},
+        {
+          label: tr('确认归档', 'Archive session'),
+          keepOpen: true,
+          action: () => {
+            back();
+            void changeArchive(session.id, true);
+          },
+        },
       ],
     });
     setSelection(0);
@@ -67,14 +75,20 @@ export function useSessionActions(context: ActionContext, options: SessionOption
     const current = session.id === sessionId;
     const stored = storedSession(session);
     const branch = async (copy: boolean) => {
-      if (!guardReady(tr('切换会话', 'Switch session'))) return;
+      if (branching.current || !guardReady(tr('切换会话', 'Switch session'))) return;
+      branching.current = true;
+      serial.current++;
       setMenu(undefined);
       setFocus('draft');
-      if (!current && !(await chat.switchSession(session.path))) return;
-      if (chat.snapshot().state?.sessionId !== session.id) return;
-      if (copy) await chat.cloneSession();
-      else if (current) openMenu('fork');
-      else setForkTarget(session.id);
+      try {
+        if (!current && !(await chat.switchSession(session.path))) return;
+        if (chat.snapshot().state?.sessionId !== session.id) return;
+        if (copy) await chat.cloneSession();
+        else if (current) openMenu('fork');
+        else setForkTarget(session.id);
+      } finally {
+        branching.current = false;
+      }
     };
     const options: Choice[] = [];
     if (current || stored)
@@ -91,7 +105,11 @@ export function useSessionActions(context: ActionContext, options: SessionOption
       options.push({
         label: session.pinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin'),
         detail: 'Ctrl+P',
-        action: () => void chat.setPinned(session, !session.pinned),
+        keepOpen: true,
+        action: () => {
+          back();
+          void chat.setPinned(session, !session.pinned);
+        },
       });
     if (current || stored)
       options.push(

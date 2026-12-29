@@ -1065,6 +1065,7 @@ export class Chat {
     this.activeWorkerAbort = undefined;
     this.activeBashToolId = undefined;
     this.activeBashOutput = '';
+    this.guarded = false;
     this.runStarted = false;
     this.promptPreflight = false;
     this.preflightStopRequested = false;
@@ -1325,9 +1326,10 @@ export class Chat {
       | Omit<Extract<RpcExtensionUIResponse, {value: string}>, 'type' | 'id'>
       | {confirmed: boolean}
       | {cancelled: true},
+    id?: string,
   ): void {
     const dialog = this.dialogs[0];
-    if (!dialog) return;
+    if (!dialog || (id !== undefined && dialog.id !== id)) return;
     if (this.localApproval?.dialog === dialog) {
       this.localApproval.finish('confirmed' in result && result.confirmed);
       return;
@@ -1892,6 +1894,7 @@ export class Chat {
     this.directTracker.clear();
     this.asyncWidgets.clear();
     this.customWidgets.clear();
+    this.guarded = false;
     this.promptPreflight = false;
     this.preflightStopRequested = false;
     for (const timer of this.dialogTimers.values()) clearTimeout(timer);

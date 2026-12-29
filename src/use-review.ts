@@ -333,7 +333,7 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
             undefined,
             editing
               ? (text) => {
-                  filter = insert(filter, oneLine(text));
+                  filter = insert(filter, oneLine(text).slice(0, 512));
                   draw();
                 }
               : undefined,
@@ -747,7 +747,7 @@ export function useReview({chat, state, dialog, sessionEditor, setFocus, showFee
         listId,
         searching
           ? (text) => {
-              query = insert(query, oneLine(text));
+              query = insert(query, oneLine(text).slice(0, 512));
               draw(0, undefined, 0);
             }
           : undefined,

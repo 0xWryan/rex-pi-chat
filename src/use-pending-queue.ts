@@ -1,4 +1,4 @@
-import {useEffect, useEffectEvent, useMemo, useState} from 'react';
+import {useEffect, useEffectEvent, useMemo, useRef, useState} from 'react';
 import type {Chat} from './chat.js';
 import {type Attachment, maxBytes} from './attachments.js';
 import {draft} from './editor.js';
@@ -28,6 +28,7 @@ export function usePendingQueue(
   const sessionId = state.state?.sessionId;
   type Pending = {session: string; text: string; files: Attachment[]};
   const [pending, setPending] = useState<Pending[]>([]);
+  const sending = useRef(new WeakSet<Pending>());
   const [pausedSessions, setPausedSessions] = useState(() => new Set<string>());
   const paused = Boolean(sessionId && pausedSessions.has(sessionId));
   function setPaused(on: boolean, id = sessionId) {
@@ -95,9 +96,10 @@ export function usePendingQueue(
         {
           label: tr('取回编辑', 'Edit'),
           action: () => {
-            if (chat.snapshot().state?.sessionId !== p.session) return;
+            if (sending.current.has(p) || chat.snapshot().state?.sessionId !== p.session) return;
             if (attachmentsRef.current.get(fileKey)?.length || currentValue.current.text)
               return showFeedback(tr('请先清空输入框', 'Clear the draft first'), 'warning');
+            sending.current.add(p);
             remove();
             setValue(draft(p.text));
             setAttachments((old) => new Map(old).set(fileKey, p.files));
@@ -108,13 +110,18 @@ export function usePendingQueue(
         {
           label: tr('立即发送', 'Send now'),
           action: () => {
-            if (!canSendPending(p)) return;
+            if (sending.current.has(p) || !canSendPending(p)) return;
+            sending.current.add(p);
             setPaused(true);
-            void (
-              chat.snapshot().phase === 'working' ? chat.steer(p.text, p.files) : chat.prompt(p.text, p.files)
-            ).then((ok) => {
-              if (ok) remove();
-            });
+            remove();
+            const live = chat.snapshot();
+            const seq = live.draft?.sequence;
+            void (live.phase === 'working' ? chat.steer(p.text, p.files) : chat.prompt(p.text, p.files)).then(
+              (ok) => {
+                sending.current.delete(p);
+                if (!ok && chat.snapshot().draft?.sequence === seq) setPending((old) => [p, ...old]);
+              },
+            );
           },
         },
         {label: tr('删除', 'Delete'), action: remove},

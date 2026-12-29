@@ -448,12 +448,15 @@ export function mergeAttachments(
 
 export function extensionChoices(chat: Chat, dialog: Dialog): Choice[] {
   if (dialog.method === 'select') {
-    return dialog.options.map((value) => ({label: oneLine(value), action: () => chat.reply({value})}));
+    return dialog.options.map((value) => ({
+      label: oneLine(value),
+      action: () => chat.reply({value}, dialog.id),
+    }));
   }
   if (dialog.method === 'confirm') {
     return [
-      {label: tr('否', 'No'), action: () => chat.reply({confirmed: false})},
-      {label: tr('是', 'Yes'), action: () => chat.reply({confirmed: true})},
+      {label: tr('否', 'No'), action: () => chat.reply({confirmed: false}, dialog.id)},
+      {label: tr('是', 'Yes'), action: () => chat.reply({confirmed: true}, dialog.id)},
     ];
   }
   return [];

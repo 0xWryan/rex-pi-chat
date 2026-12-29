@@ -152,7 +152,22 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     setCodeOffset(0);
   }
 
+  function dismissMenu() {
+    if (!extension && menu?.kind === 'outline' && outlineRestoreRef.current) {
+      setOffset(outlineRestoreRef.current.saved);
+      outlineRestoreRef.current = undefined;
+    }
+    const returnToSubagents = !extension && menu?.kind === 'subagent' && subagentPanelOpen;
+    if (extension) chat.reply({cancelled: true}, extension.id);
+    else {
+      serial.current++;
+      setMenu(undefined);
+    }
+    setFocus(returnToSubagents ? 'subagents' : 'draft');
+  }
+
   function closeMenu() {
+    if (!extension && menu && menu.id !== serial.current) return;
     if (!extension && menu?.kind === 'outline' && outlineRestoreRef.current) {
       setOffset(outlineRestoreRef.current.saved);
       outlineRestoreRef.current = undefined;
@@ -161,16 +176,11 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       menu.back();
       return;
     }
-    const returnToSubagents = !extension && menu?.kind === 'subagent' && subagentPanelOpen;
-    if (extension) chat.reply({cancelled: true});
-    else {
-      serial.current++;
-      setMenu(undefined);
-    }
-    setFocus(returnToSubagents ? 'subagents' : 'draft');
+    dismissMenu();
   }
 
   function choose(index: number) {
+    if (!extension && menu && menu.id !== serial.current) return;
     if (panel?.readonly) {
       closeMenu();
       return;
@@ -280,7 +290,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       return review(index);
     }
     if (!option?.action) return;
-    if (!extension && !option.keepOpen) closeMenu();
+    if (!extension && !option.keepOpen) dismissMenu();
     option.action();
     if (!extension && option.keepOpen && menu && (menu.kind === 'peers' || menu.kind === 'actions')) {
       setMenu((next) =>
@@ -312,6 +322,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       insertAt,
     } = actions;
     if (!panel) return;
+    if (!extension && menu && menu.id !== serial.current) return;
     if (!extension && menu?.reviewKey?.(input, key, panel.options?.[safeSelection], modal?.bodyWidth ?? 1))
       return;
     if (menu && !extension && panel.codeOffset !== undefined && modal) {
@@ -395,6 +406,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
         if (hunk) lineNo = Number(hunk[1]);
         else if (lineNo && /^[ +]/.test(line)) lineNo++;
       }
+      serial.current++;
       setMenu(undefined);
       setFocus('draft');
       insertQuote(
@@ -471,6 +483,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
         else if (oneLine(field.text)) {
           const msg = field.text.trim();
           const target = peerTargetRef.current;
+          serial.current++;
           setMenu(undefined);
           setFocus('draft');
           if (!target) return;
@@ -504,7 +517,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
         if (!key.return) setField((old) => edit(old, input, key, modal.bodyWidth));
         else if (oneLine(field.text)) {
           const name = oneLine(field.text);
-          closeMenu();
+          dismissMenu();
           showFeedback(tr('正在创建 Worktree · ', 'Creating worktree · ') + name + '…');
           void addWorktree(chat.options.cwd, name)
             .then((target) => {
@@ -528,7 +541,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
               showFeedback(tr('创建 Worktree 失败 · ', 'Worktree failed · ') + errorText(error), 'warning'),
             );
         }
-      } else if (key.return && !key.shift && !key.meta) chat.reply({value: field.text});
+      } else if (key.return && !key.shift && !key.meta) chat.reply({value: field.text}, extension?.id);
       else if (extension?.method !== 'input' || !key.return)
         setField((old) => edit(old, input, key, modal.bodyWidth));
     } else if (key.return) {

@@ -785,6 +785,7 @@ export function App({
       noListener,
       showOptions,
       showFeedback,
+      serial,
       openSplit: workspace ? openRexSplit : undefined,
       message: (peer) => {
         peerTargetRef.current = peer;

@@ -55,7 +55,13 @@ function adjustFolds(folds: Fold[], editStart: number, editEnd: number, insertLe
 }
 
 function foldLabel(text: string, fold: Fold): string {
-  const count = text.slice(fold.start, fold.end).split('\n').length;
+  let count = 1;
+  for (
+    let pos = text.indexOf('\n', fold.start);
+    pos >= 0 && pos < fold.end;
+    pos = text.indexOf('\n', pos + 1)
+  )
+    count++;
   return tr('[已粘贴 · ' + count + ' 行]', '[Pasted · ' + count + (count === 1 ? ' line]' : ' lines]'));
 }
 
@@ -313,12 +319,29 @@ function columnTarget(line: VisualLine, column: number): {cursor: number; affini
   return lineEndTarget(line);
 }
 
+const MAX_WORD_SCAN = 2048;
+
 // Prefer code identifiers and path-like tokens, then use locale word boundaries.
 export function wordBounds(text: string, index: number, line = false): Fold {
-  const start = text.lastIndexOf('\n', index - 1) + 1;
+  const lineStart = text.lastIndexOf('\n', index - 1) + 1;
   const stop = text.indexOf('\n', index);
-  const end = stop < 0 ? text.length : stop;
-  if (line || index >= end) return {start: line ? start : index, end};
+  const lineEnd = stop < 0 ? text.length : stop;
+  if (line || index >= lineEnd) return {start: line ? lineStart : index, end: lineEnd};
+  // Bound scanning on huge single-line pastes while preserving token boundaries near the cursor.
+  let start = lineStart;
+  let end = lineEnd;
+  if (lineEnd - lineStart > MAX_WORD_SCAN * 2) {
+    start = Math.max(lineStart, index - MAX_WORD_SCAN);
+    end = Math.min(lineEnd, index + MAX_WORD_SCAN);
+    if (start > lineStart) {
+      const ws = text.indexOf(' ', start);
+      if (ws >= 0 && ws < index) start = ws + 1;
+    }
+    if (end < lineEnd) {
+      const ws = text.lastIndexOf(' ', end);
+      if (ws > index) end = ws;
+    }
+  }
   const body = text.slice(start, end);
   for (const m of body.matchAll(
     /https?:\/\/[^\s<>"'，。；！？]+|(?:[~.]{0,2}\/|@)?[\w$-]+(?:[./-][\w$-]+)*(?::\d+(?:[-:]\d+)?)?/gu,
@@ -339,7 +362,7 @@ function wordBefore(text: string, cursor: number): number {
   while (end > 0 && /\s/u.test(text[end - 1]!)) end--;
   if (end <= 0) return 0;
   const nl = text.lastIndexOf('\n', end - 1);
-  const winStart = nl >= 0 ? nl + 1 : 0;
+  const winStart = Math.max(nl >= 0 ? nl + 1 : 0, end - MAX_WORD_SCAN);
   const slice = text.slice(winStart, end);
   const segs = [...wordSegmenter.segment(slice)];
   let i = segs.length - 1;
@@ -359,7 +382,7 @@ function wordAfter(text: string, cursor: number): number {
   while (start < len && /\s/u.test(text[start]!)) start++;
   if (start >= len) return len;
   const nl = text.indexOf('\n', start);
-  const winEnd = nl >= 0 ? nl : len;
+  const winEnd = Math.min(nl >= 0 ? nl : len, start + MAX_WORD_SCAN);
   const slice = text.slice(start, winEnd);
   const segs = [...wordSegmenter.segment(slice)];
   let i = 0;
@@ -683,7 +706,20 @@ export type DraftHistory = {
 };
 
 const MAX_DRAFT_HISTORY = 60;
+const MAX_DRAFT_HISTORY_CHARS = 4_000_000;
 const COALESCE_WINDOW_MS = 800;
+
+function trimDraftStack(stack: Draft[]): Draft[] {
+  let trimmed = stack.length > MAX_DRAFT_HISTORY ? stack.slice(stack.length - MAX_DRAFT_HISTORY) : stack;
+  let total = 0;
+  for (const item of trimmed) total += item.text.length;
+  let drop = 0;
+  while (trimmed.length - drop > 1 && total > MAX_DRAFT_HISTORY_CHARS) {
+    total -= trimmed[drop]!.text.length;
+    drop++;
+  }
+  return drop ? trimmed.slice(drop) : trimmed;
+}
 
 export function createDraftHistory(): DraftHistory {
   return {undo: [], redo: [], lastEditAt: 0};
@@ -706,10 +742,7 @@ export function recordDraftChange(
   if (coalescable) {
     return {undo: history.undo, redo: [], lastEditAt: now, lastKind: kind};
   }
-  const nextUndo =
-    history.undo.length >= MAX_DRAFT_HISTORY
-      ? [...history.undo.slice(history.undo.length - MAX_DRAFT_HISTORY + 1), before]
-      : [...history.undo, before];
+  const nextUndo = trimDraftStack([...history.undo, before]);
   return {undo: nextUndo, redo: [], lastEditAt: now, lastKind: kind};
 }
 
@@ -723,7 +756,7 @@ export function undoDraft(
     draft: prev,
     history: {
       undo: history.undo.slice(0, -1),
-      redo: [...history.redo.slice(-(MAX_DRAFT_HISTORY - 1)), current],
+      redo: trimDraftStack([...history.redo, current]),
       lastEditAt: 0,
       lastKind: undefined,
     },
@@ -739,7 +772,7 @@ export function redoDraft(
   return {
     draft: next,
     history: {
-      undo: [...history.undo.slice(-(MAX_DRAFT_HISTORY - 1)), current],
+      undo: trimDraftStack([...history.undo, current]),
       redo: history.redo.slice(0, -1),
       lastEditAt: 0,
       lastKind: undefined,
