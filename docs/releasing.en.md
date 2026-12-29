@@ -2,6 +2,8 @@
 
 [Home](../README.en.md) · [简体中文](releasing.md) · [Changelog](../CHANGELOG.md)
 
+Before a release rehearsal, record the results for P0-01 through P0-10 in the [core chat acceptance checklist (Chinese)](p0.md).
+
 The repository keeps `private: true`. The [release workflow](https://github.com/0xWryan/rex-pi-chat/blob/main/.github/workflows/release.yml) removes it and sets `piChatChannel=stable` in the build directory. Pushes, pull requests and tags do not publish packages. Check npm availability separately.
 
 ## Rehearse

@@ -6,6 +6,8 @@
 
 ## 预演
 
+先按[聊天核心功能发布验收](p0.md)逐项记录 P0-01 至 P0-10 的验证结果。
+
 在 GitHub Actions 选择 **Prepare Pi Chat release**，选定待检查的引用，保持 `publish` 关闭。工作流复用 CI，检查锁文件顶层版本及根包版本与 package.json 一致，在 Node.js 24 上构建带 npm-shrinkwrap.json 的压缩包，执行发布预演并在临时全局目录验证安装。下载 release-package 里的压缩包和 SHA256SUMS，在下载目录执行以下命令。
 
 ```sh
