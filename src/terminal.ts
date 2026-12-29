@@ -11,6 +11,7 @@ import type {Scheme} from './theme.js';
 
 export type TerminalEvent =
   | {kind: 'scheme'; scheme: Scheme}
+  | {kind: 'focus'; focused: boolean}
   | {kind: 'click'; x: number; y: number}
   | {kind: 'context'; x: number; y: number}
   | {kind: 'drag' | 'release'; x: number; y: number}
@@ -25,6 +26,7 @@ const MAX_PASTE_CHARS = 4 * 1024 * 1024;
 export const frameRate = 60;
 const frameMs = Math.ceil(1000 / frameRate);
 const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
+const focusReport = /^\x1b\[([IO])/;
 const schemeReport = /^\x1b\[\?997;([12])n/;
 const partialScheme = /^\x1b\[\?(?:9(?:9(?:7(?:;[12]?)?)?)?)?$/;
 const help = /^(?:\x1bOP|\x1b\[P|\x1b\[11~|\x1b\[57364(?:;1(?::[12])?)?u)/;
@@ -202,6 +204,14 @@ export class TerminalInput extends PassThrough {
         this.waiting = this.waiting.slice(escapeIndex);
       }
       if (this.waiting.startsWith(pasteStart)) continue;
+      const focus = focusReport.exec(this.waiting);
+      if (focus) {
+        flushKeyboard();
+        this.flushWheel();
+        this.waiting = this.waiting.slice(focus[0].length);
+        this.listener?.({kind: 'focus', focused: focus[1] === 'I'});
+        continue;
+      }
       const report = schemeReport.exec(this.waiting);
       if (report) {
         flushKeyboard();
@@ -287,6 +297,9 @@ export class TerminalInput extends PassThrough {
 
 export const mouseOn = '\x1b[?1002h\x1b[?1006h';
 export const mouseOff = '\x1b[?1006l\x1b[?1002l';
+
+export const focusOn = '\x1b[?1004h';
+export const focusOff = '\x1b[?1004l';
 
 // Subscribe before querying so a change during startup cannot go unnoticed.
 export const schemeOn = '\x1b[?2031h\x1b[?996n';
@@ -472,8 +485,8 @@ export function editInExternalEditor(
     const file = join(dir, 'prompt.md');
     writeFileSync(file, initialText, {mode: 0o600});
     terminal.setRawMode(false);
-    // Leave Ink's alternate screen and disable mouse reporting before handing the TTY to $EDITOR.
-    process.stdout.write(mouseOff + '\x1b[?1049l');
+    // Leave Ink's alternate screen and disable mouse/focus reporting before handing the TTY to $EDITOR.
+    process.stdout.write(mouseOff + focusOff + '\x1b[?1049l');
     const res = spawnSync(bin, [...args, file], {stdio: 'inherit'});
     if (res.error) return {error: res.error.message};
     if (res.status !== 0 && res.status !== null)
@@ -483,7 +496,8 @@ export function editInExternalEditor(
     return {error: error instanceof Error ? error.message : String(error)};
   } finally {
     // Re-enter Ink's alternate screen, clear any residue, and restore mouse mode only when not in nativeSelect.
-    const restoreSeq = '\x1b[?1049h\x1b[H\x1b[2J\x1b[6 q' + (options?.restoreMouse === false ? '' : mouseOn);
+    const restoreSeq =
+      '\x1b[?1049h\x1b[H\x1b[2J\x1b[6 q' + focusOn + (options?.restoreMouse === false ? '' : mouseOn);
     try {
       process.stdout.write(restoreSeq);
     } catch {

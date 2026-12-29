@@ -226,6 +226,26 @@ test('consume Rex theme reports across chunks without treating paste or keystrok
   assert.equal(keys.join(''), '前后\x1b[200~\x1b[?997;2n\x1b[201~');
 });
 
+test('decode terminal focus reports across chunks and ignore them inside bracketed paste', () => {
+  const raw = new EventEmitter();
+  raw.setRawMode = raw.ref = raw.unref = raw.pause = () => raw;
+  const input = new TerminalInput(raw);
+  const events = [],
+    keys = [];
+  input.listen((event) => events.push(event));
+  input.on('data', (chunk) => keys.push(chunk.toString()));
+  input.setRawMode(true);
+  for (const part of ['a\x1b', '[Ob\x1b[', 'Ic', '\x1b[200~\x1b[O\x1b[I\x1b[201~']) {
+    raw.emit('data', Buffer.from(part));
+  }
+  input.setRawMode(false);
+  assert.deepEqual(events, [
+    {kind: 'focus', focused: false},
+    {kind: 'focus', focused: true},
+  ]);
+  assert.equal(keys.join(''), 'abc\x1b[200~\x1b[O\x1b[I\x1b[201~');
+});
+
 test('switch cached Markdown and inline code colors without changing text or layout', (t) => {
   t.after(() => applyScheme('dark'));
   const items = [

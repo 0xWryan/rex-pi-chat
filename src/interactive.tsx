@@ -5,7 +5,7 @@ import {App} from './app.js';
 import type {Chat} from './chat.js';
 import {IconContext, IconLayer} from './icons.js';
 import {type PeerPolicy, startPeerListener} from './peer-listener.js';
-import {frameRate, mouseOff, mouseOn, schemeOff, TerminalInput} from './terminal.js';
+import {focusOff, frameRate, mouseOff, mouseOn, schemeOff, TerminalInput} from './terminal.js';
 import {errorText} from './text.js';
 import {inlineImages} from './image-layer.js';
 import {rexContext} from './workspace.js';
@@ -80,7 +80,7 @@ export async function runTerminal(
     closeIcons();
     if (mouseActive) {
       mouseActive = false;
-      safeStdoutWrite(mouseOff + schemeOff + '\x1b[0 q');
+      safeStdoutWrite(mouseOff + focusOff + schemeOff + '\x1b[0 q');
     }
     if (rawActive) {
       rawActive = false;

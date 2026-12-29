@@ -49,7 +49,7 @@ import {
 } from './selection.js';
 import {type useDialogState} from './use-dialog.js';
 import {type UiSettings} from './settings.js';
-import {schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
+import {focusOff, focusOn, schemeOff, schemeOn, type TerminalEvent, type TerminalInput} from './terminal.js';
 import {errorText, oneLine} from './text.js';
 import {applyScheme} from './theme.js';
 import {type useSessionEditor, type ShowFeedback} from './use-session-editor.js';
@@ -220,15 +220,34 @@ export function useTerminalInput(options: TerminalOptions) {
       stickyPromptFor(content, state.items, top, layout.chatRows)
     );
   }
+  function sameClickRow(
+    previous: ChatRow | undefined,
+    previousId: string | undefined,
+    current: ChatRow | undefined,
+    currentId: string | undefined,
+  ) {
+    if (!previous || !current) return false;
+    return (
+      previousId === currentId &&
+      previous.text === current.text &&
+      previous.tool === current.tool &&
+      previous.anchor === current.anchor &&
+      previous.code === current.code &&
+      previous.copy === current.copy &&
+      previous.errorAction === current.errorAction &&
+      previous.picture === current.picture &&
+      previous.turnFiles === current.turnFiles &&
+      previous.supervisor?.requestId === current.supervisor?.requestId &&
+      Boolean(previous.bubble) === Boolean(current.bubble) &&
+      previous.bubble?.edge === current.bubble?.edge &&
+      previous.bubble?.turn === current.bubble?.turn
+    );
+  }
   const dispatchClick = useEffectEvent((point: Point, previous: ChatRow, id?: string) => {
     const row = content[point.y];
     if (
       !row ||
-      row.text !== previous.text ||
-      row.tool !== previous.tool ||
-      row.anchor !== previous.anchor ||
-      state.items[row.anchor ?? -1]?.id !== id ||
-      Boolean(row.bubble) !== Boolean(previous.bubble) ||
+      !sameClickRow(previous, id, row, state.items[row.anchor ?? -1]?.id) ||
       stickyAt(layout.chatY + point.y - top)
     )
       return;
@@ -245,9 +264,17 @@ export function useTerminalInput(options: TerminalOptions) {
     lastClick.current = {area, x, y, at, count};
     return count;
   }
-  const drag = useRef<{pointer: Point; origin: Point; screenOrigin: Point; moved: boolean} | undefined>(
-    undefined,
-  );
+  const drag = useRef<
+    | {
+        pointer: Point;
+        origin: Point;
+        screenOrigin: Point;
+        moved: boolean;
+        rows: ChatRow[];
+        originId?: string;
+      }
+    | undefined
+  >(undefined);
   const draftDrag = useRef<
     | {
         view: ReturnType<typeof editorView>;
@@ -308,6 +335,8 @@ export function useTerminalInput(options: TerminalOptions) {
 
   usePaste((text) => {
     resetClicks();
+    endDraftDrag();
+    clearSelection();
     if (small || preview) return;
     if (!extension && menu?.btwPaste) return menu.btwPaste(text);
     if (panel?.field) {
@@ -529,6 +558,13 @@ export function useTerminalInput(options: TerminalOptions) {
       setPalette(applyScheme(event.scheme));
       return;
     }
+    if (event.kind === 'focus') {
+      resetClicks();
+      endDraftDrag();
+      clearSelection();
+      clearModalSelection();
+      return;
+    }
     if (preview) {
       if (event.kind === 'click') setPreview(undefined);
       return;
@@ -651,31 +687,50 @@ export function useTerminalInput(options: TerminalOptions) {
             pointer.press(event, 'main');
             return;
           }
-          viewport.setDragRows(content);
           drag.current = {
             pointer: {x: event.x, y: event.y},
             origin: point,
             screenOrigin: {x: event.x, y: event.y},
             moved: false,
+            rows: content,
+            originId: state.items[content[point.y]?.anchor ?? -1]?.id,
           };
           return;
         }
       } else if (drag.current) {
-        const {origin, screenOrigin} = drag.current;
-        drag.current.pointer = {x: event.x, y: event.y};
-        drag.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
-        const span = range(origin, point);
-        if (drag.current.moved) setHighlight(span);
+        const active = drag.current;
+        const wasMoved = active.moved;
+        active.pointer = {x: event.x, y: event.y};
+        active.moved ||= event.x !== active.screenOrigin.x || event.y !== active.screenOrigin.y;
+        if (active.moved && !wasMoved) {
+          if (active.rows !== content) {
+            active.rows = content;
+            active.origin = clampDragPoint(active.screenOrigin.x, active.screenOrigin.y, layout, top);
+          }
+          if (event.kind !== 'release') viewport.setDragRows(active.rows);
+        }
+        const span = range(active.origin, point);
+        if (active.moved && event.kind !== 'release') setHighlight(span);
         if (event.kind === 'release') {
-          const moved = drag.current.moved;
+          const moved = active.moved;
+          const rows = active.rows;
           clearSelection();
           if (!moved) {
             // Only collapsed replies register a stats button. Dispatch can open a different reply.
             if (expandedReply) setExpandedReply(undefined);
+            const originalRow = rows[active.origin.y];
             const row = content[point.y];
+            const rowId = state.items[row?.anchor ?? -1]?.id;
             if (
-              stickyAt(event.y) ||
               !row ||
+              stickyAt(event.y) ||
+              active.origin.y !== point.y ||
+              !sameClickRow(originalRow, active.originId, row, rowId)
+            ) {
+              resetClicks();
+              return;
+            }
+            if (
               row.code ||
               row.copy ||
               row.errorAction ||
@@ -702,11 +757,10 @@ export function useTerminalInput(options: TerminalOptions) {
               row.bubble ||
               (row.codeLine === undefined && targetAt(row.text, point.x - (row.marker ? 3 : 0)))
             ) {
-              const id = state.items[row.anchor ?? -1]?.id;
-              lastClick.current!.timer = setTimeout(() => dispatchClick(point, row, id), 320);
+              lastClick.current!.timer = setTimeout(() => dispatchClick(point, row, rowId), 320);
             } else pointer.press(event, 'main');
           } else {
-            const text = selectedText(content, layout.lane - 4, span);
+            const text = selectedText(rows, layout.lane - 4, span);
             if (text) {
               copyText(text, () =>
                 setFeedback({text: tr('已复制选中内容', 'Selection copied'), kind: 'success', quote: text}),
@@ -736,22 +790,26 @@ export function useTerminalInput(options: TerminalOptions) {
         }
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
         setSelection((old) => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
-      } else if (slashOpen) {
-        setSlashSelection((old) =>
-          clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1),
-        );
-      } else if (mentionOpen) {
-        setMentionSelection((old) =>
-          clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1),
-        );
       } else {
-        const region = wheelRegion(event.x, event.y);
-        if (region === 'draft')
-          viewport.setDraftTop((old) =>
-            clamp((old ?? editor.top) + event.delta, 0, editor.lineCount - layout.inputRows),
+        clearSelection();
+        endDraftDrag();
+        if (slashOpen) {
+          setSlashSelection((old) =>
+            clamp(clamp(old, 0, slashMatches.length - 1) + event.delta, 0, slashMatches.length - 1),
           );
-        else if (region === 'left' || region === 'right') agentPanel.scrollColumn(region, event.delta);
-        else scroll(event.delta);
+        } else if (mentionOpen) {
+          setMentionSelection((old) =>
+            clamp(clamp(old, 0, mentionItems.length - 1) + event.delta, 0, mentionItems.length - 1),
+          );
+        } else {
+          const region = wheelRegion(event.x, event.y);
+          if (region === 'draft')
+            viewport.setDraftTop((old) =>
+              clamp((old ?? editor.top) + event.delta, 0, editor.lineCount - layout.inputRows),
+            );
+          else if (region === 'left' || region === 'right') agentPanel.scrollColumn(region, event.delta);
+          else scroll(event.delta);
+        }
       }
     } else if (event.kind === 'click') {
       if (panel) {
@@ -773,9 +831,9 @@ export function useTerminalInput(options: TerminalOptions) {
 
   useEffect(() => {
     const unsubscribe = terminal.listen(terminalEvent, wheelRegion);
-    if (process.stdout.isTTY) process.stdout.write(schemeOn);
+    if (process.stdout.isTTY) process.stdout.write(schemeOn + focusOn);
     return () => {
-      if (process.stdout.isTTY) process.stdout.write(schemeOff);
+      if (process.stdout.isTTY) process.stdout.write(focusOff + schemeOff);
       unsubscribe();
     };
   }, [terminal]);

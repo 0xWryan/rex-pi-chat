@@ -1222,9 +1222,10 @@ export function App({
       armed: Boolean(startupSend),
       offline: state.phase === 'offline',
     });
+    if (route === 'ignore') return;
+    const hadHighlight = Boolean(highlight);
+    clearSelection();
     switch (route) {
-      case 'ignore':
-        return;
       case 'undo':
         return keyInput('z', {...key, super: false, ctrl: true});
       case 'cut':
@@ -1254,10 +1255,7 @@ export function App({
         setNativeSelect(!nativeSelect);
         return;
     }
-    if (highlight) {
-      clearSelection();
-      if (key.escape || (key.ctrl && input === 'c')) return;
-    }
+    if (hadHighlight && (key.escape || (key.ctrl && input === 'c'))) return;
     if (
       route === 'dialog' &&
       modal &&

@@ -127,7 +127,7 @@ export function useChatLayout(options: LayoutOptions) {
     [searching, expanded],
   );
   const [layoutChat] = useState(createChatLayout);
-  // Keep row coordinates stable while the pointer is down, even if streamed
+  // Keep row coordinates stable while actively dragging, even if streamed
   // Markdown reflows. Resume the latest transcript in one render on release.
   const [dragRows, setDragRows] = useState<ReturnType<typeof layoutChat>>();
   const content = useMemo(

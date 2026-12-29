@@ -164,6 +164,10 @@ for line in sys.stdin:
             time.sleep(.01)
         print(json.dumps(dict(type='message_end',message=dict(role='assistant',stopReason='error',errorMessage='TEST-FAILURE',content=[]))),flush=True)
         print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
+    if cmd=='prompt' and req.get('message','').startswith('lost-release-'):
+        reply = 'REPLY-' + req['message'].upper()
+        print(json.dumps(dict(type='message_end',message=dict(role='assistant',stopReason='stop',content=[dict(type='text',text=reply)]))),flush=True)
+        print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
     if cmd=='prompt' and pathlib.Path('btw-auth').exists():
         while not pathlib.Path('choose-now').exists():
             if os.getppid()==1: sys.exit(0)
@@ -421,6 +425,31 @@ for line in sys.stdin:
                 expect('Ctrl+Q')
                 send(b'\x11')
                 expect('[pi-chat startup] rpc_start=')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
+            if sys.argv[1]=='startup-lost-release':
+                gate.touch()
+                expect('Mock Model')
+                send(b'lost-release-one')
+                expect('lost-release-one')
+                send(b'\r')
+                expect('REPLY-LOST-RELEASE-ONE')
+                # Bare click inside chat without a matching release (e.g., mouse-up outside terminal).
+                send(b'\x1b[<0;20;6M')
+                time.sleep(.1)
+                send(b'lost-release-two')
+                expect('lost-release-two')
+                send(b'\r')
+                expect('REPLY-LOST-RELEASE-TWO')
+                # Active drag inside chat without a matching release, followed by typing the next turn.
+                send(b'\x1b[<0;20;6M\x1b[<32;34;6M')
+                time.sleep(.1)
+                send(b'lost-release-three')
+                expect('lost-release-three')
+                send(b'\r')
+                expect('REPLY-LOST-RELEASE-THREE')
+                send(b'\x11')
+                expect('\x1b[?1049l')
                 assert proc.wait(timeout=6)==0
                 sys.exit(0)
             send(b'early-message')
@@ -985,6 +1014,7 @@ for (const mode of [
   'startup-plan',
   'startup-queue',
   'startup-queue-error',
+  'startup-lost-release',
 ]) {
   test('real PTY launch and teardown · ' + mode, {timeout: 45000}, () => {
     const result = spawnSync('python3', ['-c', exercise, mode], {encoding: 'utf8', timeout: 40000});

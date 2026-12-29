@@ -661,6 +661,270 @@ test('streaming preserves drag rows and a preview page change cancels stale copi
   assert.equal(copies.length, 1);
 });
 
+test('lost mouse release never freezes incoming AI replies and wheel/focus/paste/re-anchor recovery stays accurate', async (t) => {
+  const tick = () => delay(25);
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  let send, viewport, controls;
+  const terminal = {
+    listen(listener) {
+      send = listener;
+      return () => {};
+    },
+  };
+  const copies = [];
+  const scrolls = [];
+  let draftValue = draft('');
+  const currentValue = {current: draftValue};
+  const sessionEditor = {
+    get value() {
+      return draftValue;
+    },
+    currentValue,
+    setValue(next) {
+      draftValue = typeof next === 'function' ? next(draftValue) : next;
+      currentValue.current = draftValue;
+    },
+    historyIndex: {current: -1},
+    draftHistoryRef: {current: createDraftHistory()},
+    liveFileKey: () => 'test-session',
+    files: [],
+  };
+  function Harness({text}) {
+    const items = [{kind: 'assistant', id: 'live', text}];
+    const shared = {sessionEditor, agentPanel: {}, state: {items, widgets: [], phase: 'working'}};
+    viewport = useChatLayout({
+      ...shared,
+      items,
+      activity: {},
+      columns: 100,
+      height: 30,
+      expanded: new Set(),
+      palette: color,
+      matchIndex: 0,
+    });
+    controls = useTerminalInput({
+      ...shared,
+      chat: {options: {cwd: process.cwd()}},
+      terminal,
+      viewport,
+      completions: {},
+      dialog: {selection: 0},
+      pointer: {press() {}},
+      focus: 'draft',
+      setFocus() {},
+      resolvingPastes: {current: 0},
+      scroll: (delta) => scrolls.push(delta),
+      copyText: (copied) => copies.push(copied),
+    });
+    return null;
+  }
+  const view = render(createElement(Harness, {text: 'first reply line'}), {
+    stdin,
+    stdout,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(() => {
+    view.unmount();
+    view.cleanup();
+  });
+  await tick();
+  const rowIndex = viewport.content.findIndex((r) => r.text?.includes('first reply line'));
+  const x = viewport.layout.laneLeft + 2;
+  const y = viewport.layout.chatY + rowIndex;
+
+  // 1. Bare click with a lost release must NOT freeze the chat viewport.
+  send({kind: 'click', x, y});
+  await tick();
+  const scrolledText = Array.from({length: 60}, (_, i) => `unique line ${String(i).padStart(2, '0')}`).join(
+    '\n\n',
+  );
+  view.rerender(createElement(Harness, {text: scrolledText}));
+  await tick();
+  assert.ok(viewport.top > 0, 'viewport must scroll so re-anchoring is actually exercised');
+  assert.ok(viewport.content.some((r) => r.text?.includes('unique line 59')));
+
+  // 2. Starting a drag after streaming actually scrolled the viewport re-anchors to the live visible row.
+  const expectedVisibleRow = viewport.content[viewport.top + rowIndex];
+  const expectedLine = cleanText(expectedVisibleRow?.text ?? '').trim();
+  assert.match(expectedLine, /^unique line \d{2}$/);
+  send({kind: 'drag', x: x + 20, y});
+  await tick();
+  const frozenDuringDrag = viewport.content;
+  view.rerender(createElement(Harness, {text: scrolledText + '\n\nstreamed during drag'}));
+  await tick();
+  assert.equal(viewport.content, frozenDuringDrag);
+  send({kind: 'release', x: x + 20, y});
+  await tick();
+  assert.equal(copies[0], expectedLine);
+  assert.ok(viewport.content.some((r) => r.text?.includes('streamed during drag')));
+
+  // 3. Same-frame click + drag + release copies accurately and never leaves the viewport frozen.
+  copies.length = 0;
+  const syncExpected = cleanText(viewport.content[viewport.top + rowIndex]?.text ?? '').trim();
+  send({kind: 'click', x, y});
+  send({kind: 'drag', x: x + 20, y});
+  send({kind: 'release', x: x + 20, y});
+  await tick();
+  assert.equal(copies[0], syncExpected);
+  view.rerender(createElement(Harness, {text: scrolledText + '\n\nafter same frame copy'}));
+  await tick();
+  assert.ok(viewport.content.some((r) => r.text?.includes('after same frame copy')));
+
+  // 4. Lost release after an active drag unfreezes immediately on mouse wheel.
+  send({kind: 'click', x, y});
+  send({kind: 'drag', x: x + 10, y});
+  await tick();
+  assert.ok(controls.highlight);
+  view.rerender(createElement(Harness, {text: scrolledText + '\n\nfourth reply after lost drag release'}));
+  await tick();
+  assert.ok(!viewport.content.some((r) => r.text?.includes('fourth reply after lost drag release')));
+  send({kind: 'wheel', x, y, delta: 1});
+  await tick();
+  assert.equal(controls.highlight, undefined);
+  assert.ok(viewport.content.some((r) => r.text?.includes('fourth reply after lost drag release')));
+
+  // 5. Lost release while edge auto-scrolling unfreezes and stops dragTick on terminal focus-out.
+  scrolls.length = 0;
+  const midY = viewport.layout.chatY + 3;
+  send({kind: 'click', x, y: midY});
+  send({kind: 'drag', x, y: viewport.layout.chatY});
+  await tick();
+  assert.ok(controls.highlight);
+  view.rerender(createElement(Harness, {text: scrolledText + '\n\nfifth reply after focus out'}));
+  await tick();
+  assert.ok(!viewport.content.some((r) => r.text?.includes('fifth reply after focus out')));
+  send({kind: 'focus', focused: false});
+  await tick();
+  assert.equal(controls.highlight, undefined);
+  assert.ok(viewport.content.some((r) => r.text?.includes('fifth reply after focus out')));
+  const scrollsAfterBlur = scrolls.length;
+  await delay(140);
+  assert.equal(scrolls.length, scrollsAfterBlur, 'focus-out must stop edge auto-scroll timer');
+
+  // 6. Lost release after drag unfreezes on real bracketed paste and ignores any stray release later.
+  copies.length = 0;
+  send({kind: 'click', x, y});
+  send({kind: 'drag', x: x + 12, y});
+  await tick();
+  assert.ok(controls.highlight);
+  view.rerender(createElement(Harness, {text: scrolledText + '\n\nsixth reply after paste'}));
+  await tick();
+  assert.ok(!viewport.content.some((r) => r.text?.includes('sixth reply after paste')));
+  stdin.write('\x1b[200~hello\x1b[201~');
+  await tick();
+  assert.equal(controls.highlight, undefined);
+  assert.equal(draftValue.text, 'hello');
+  assert.ok(viewport.content.some((r) => r.text?.includes('sixth reply after paste')));
+  send({kind: 'release', x: x + 12, y});
+  await tick();
+  assert.equal(copies.length, 0);
+});
+
+test('streaming changes under the pointer cancel click actions instead of misfiring links or buttons', async (t) => {
+  const tick = () => delay(25);
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  let send, viewport;
+  const terminal = {
+    listen(listener) {
+      send = listener;
+      return () => {};
+    },
+  };
+  const actions = [];
+  const presses = [];
+  const value = draft('');
+  const sessionEditor = {
+    value,
+    currentValue: {current: value},
+    setValue() {},
+    files: [],
+  };
+  function Harness({text}) {
+    const items = [{kind: 'assistant', id: 'live', text}];
+    const shared = {sessionEditor, agentPanel: {}, state: {items, widgets: [], phase: 'working'}};
+    viewport = useChatLayout({
+      ...shared,
+      items,
+      activity: {},
+      columns: 100,
+      height: 30,
+      expanded: new Set(),
+      palette: color,
+      matchIndex: 0,
+    });
+    useTerminalInput({
+      ...shared,
+      terminal,
+      viewport,
+      completions: {},
+      dialog: {selection: 0},
+      pointer: {press: (ev, scope) => presses.push([scope, ev.x, ev.y])},
+      setFocus() {},
+      onRowAction: (row, action) => actions.push([action, cleanText(row.text).trim()]),
+      copyText() {},
+    });
+    return null;
+  }
+  const view = render(createElement(Harness, {text: 'first reply line'}), {
+    stdin,
+    stdout,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(() => {
+    view.unmount();
+    view.cleanup();
+  });
+  await tick();
+  const rowIndex = viewport.content.findIndex((r) => r.text?.includes('first reply line'));
+  const x = viewport.layout.laneLeft + 6;
+  const y = viewport.layout.chatY + rowIndex;
+
+  // Case A: viewport scrolls during press-hold and a link slides under the cursor.
+  send({kind: 'click', x, y});
+  await tick();
+  const scrolledLinks = Array.from({length: 50}, (_, i) => `https://example.com/target-${i}`).join('\n\n');
+  view.rerender(createElement(Harness, {text: scrolledLinks}));
+  await tick();
+  assert.ok(viewport.top > 0);
+  send({kind: 'release', x, y});
+  await delay(360);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(presses, []);
+
+  // Case B: viewport does NOT scroll, but streaming appends a link onto the same row under the cursor.
+  view.rerender(createElement(Harness, {text: 'prefix text'}));
+  await tick();
+  assert.equal(viewport.top, 0);
+  const inlineY = viewport.layout.chatY + viewport.content.findIndex((r) => r.text?.includes('prefix text'));
+  const inlineX = viewport.layout.laneLeft + 18;
+  send({kind: 'click', x: inlineX, y: inlineY});
+  await tick();
+  view.rerender(createElement(Harness, {text: 'prefix text https://example.com/inline'}));
+  await tick();
+  send({kind: 'release', x: inlineX, y: inlineY});
+  await delay(360);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(presses, []);
+
+  // Case C: clicking a stable link with no content change still dispatches normally.
+  send({kind: 'click', x: inlineX, y: inlineY});
+  send({kind: 'release', x: inlineX, y: inlineY});
+  await delay(360);
+  assert.deepEqual(actions, [['press', 'prefix text https://example.com/inline']]);
+});
+
 test('live /outline preview offset resolution and modal drag-select copy in preview & fullscreen viewer', () => {
   const items = [
     {kind: 'user', id: 'u1', text: 'Turn 1'},
