@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
 
-import {render} from 'ink';
+import {Box, render, renderToString} from 'ink';
 import {createElement} from 'react';
 
 import {extensionChoices} from '../dist/app-helpers.js';
@@ -19,10 +19,14 @@ import {
   recordDraftChange,
   wordBounds,
 } from '../dist/editor.js';
+import {DialogPanel, measurePanel} from '../dist/panels.js';
+import {Pointer, PointerContext} from '../dist/pointer.js';
 import {claimScratch} from '../dist/sessions.js';
+import {cleanText, widthOf} from '../dist/text.js';
 import {useDialogController, useDialogState} from '../dist/use-dialog.js';
 import {usePendingQueue} from '../dist/use-pending-queue.js';
 import {useSideQuestion} from '../dist/use-side-question.js';
+import {layoutFor} from '../dist/views.js';
 
 function createHarness(renderHook) {
   const stdout = new PassThrough();
@@ -156,7 +160,6 @@ test('chaos: double-clicking Send now in /queue sends once and mid-steer disconn
     },
     prompt: async () => true,
   };
-  let menuOptions;
   let currentDraft = draft('queued task');
   const editor = {
     get value() {
@@ -178,28 +181,16 @@ test('chaos: double-clicking Send now in /queue sends once and mid-steer disconn
       currentDraft = draft();
     },
   };
-  const harness = createHarness(() =>
-    usePendingQueue(
-      chat,
-      state,
-      editor,
-      true,
-      () => {},
-      (_kind, options) => {
-        menuOptions = options;
-      },
-    ),
-  );
+  const harness = createHarness(() => usePendingQueue(chat, state, editor, true, () => {}));
   try {
     harness.get().enqueue();
     harness.rerender();
     assert.equal(harness.get().localQueue.length, 1);
 
-    // Open item actions and spam "Send now" twice while RPC is in-flight.
-    harness.get().queueActions(harness.get().localQueue[0]);
-    const sendNow = menuOptions.find((o) => /立即发送|Send now/.test(o.label));
-    sendNow.action();
-    sendNow.action();
+    // Spam sendPendingNow twice by stable ID while RPC is in-flight.
+    const itemId = harness.get().localQueue[0].id;
+    assert.equal(harness.get().sendPendingNow(itemId), true);
+    assert.equal(harness.get().sendPendingNow(itemId), false);
     assert.equal(steerCalls, 1, 'clicking Send now twice must not fire two steer RPCs');
 
     // Simulate disconnect mid-steer: chat.steer restores text to draft (bumping draft.sequence) and resolves false.
@@ -212,6 +203,282 @@ test('chaos: double-clicking Send now in /queue sends once and mid-steer disconn
       0,
       'item restored to draft on failed steer must not remain duplicated in queue',
     );
+  } finally {
+    harness.unmount();
+  }
+});
+
+test('chaos: queue tracks identical-text items with distinct attachments, preserves four pause states, and blocks press/release drift', async () => {
+  const sent = [];
+  const state = {
+    phase: 'working',
+    canGuide: true,
+    queuedCount: 0,
+    state: {sessionId: 's1', model: {id: 'm1', input: ['text', 'image']}},
+    draft: {sequence: 1},
+  };
+  const chat = {
+    planning: false,
+    snapshot: () => state,
+    steer: async (text, files) => {
+      sent.push({mode: 'steer', text, files});
+      return true;
+    },
+    prompt: async (text, files) => {
+      sent.push({mode: 'prompt', text, files});
+      return true;
+    },
+  };
+  let currentDraft = draft('same text');
+  let currentFiles = [{name: 'a.txt', size: 4, text: 'aaaa'}];
+  const fileMap = new Map();
+  let blocked = true;
+  const editor = {
+    get value() {
+      return currentDraft;
+    },
+    get files() {
+      return currentFiles;
+    },
+    fileKey: 's1',
+    currentValue: {
+      get current() {
+        return currentDraft;
+      },
+    },
+    attachmentsRef: {current: fileMap},
+    setValue: (v) => {
+      currentDraft = typeof v === 'function' ? v(currentDraft) : v;
+    },
+    setAttachments: (fn) => {
+      const next = fn(fileMap);
+      fileMap.clear();
+      for (const [k, v] of next) fileMap.set(k, v);
+      currentFiles = fileMap.get('s1') ?? [];
+    },
+    clearDraftOrRestoreStash: () => {
+      currentDraft = draft();
+    },
+  };
+  const harness = createHarness(() => usePendingQueue(chat, state, editor, blocked, () => {}));
+  try {
+    // Enqueue 3 identical-text items with different attachments.
+    for (const name of ['first.txt', 'second.txt', 'third.txt']) {
+      currentDraft = draft('same text');
+      currentFiles = [{name, size: 4, text: name}];
+      harness.rerender();
+      harness.get().enqueue();
+      harness.rerender();
+    }
+    assert.deepEqual(
+      harness.get().localQueue.map((p) => p.files[0].name),
+      ['first.txt', 'second.txt', 'third.txt'],
+    );
+    const thirdId = harness.get().localQueue[2].id;
+
+    // Move item #3 up twice continuously without losing its distinct attachment.
+    assert.equal(harness.get().movePending(thirdId, -1), true);
+    harness.rerender();
+    assert.equal(harness.get().movePending(thirdId, -1), true);
+    harness.rerender();
+    assert.deepEqual(
+      harness.get().localQueue.map((p) => p.files[0].name),
+      ['third.txt', 'first.txt', 'second.txt'],
+    );
+
+    // Existing draft blocks editPending without removing queue item or overwriting draft.
+    currentDraft = draft('unsent edit');
+    harness.rerender();
+    assert.equal(harness.get().editPending(thirdId), false);
+    assert.equal(currentDraft.text, 'unsent edit');
+    assert.equal(harness.get().localQueue.length, 3);
+    currentDraft = draft();
+    harness.rerender();
+
+    // Pause state isolation: manually paused queue stays paused after closing modal (blocked=false).
+    harness.get().setPaused(true);
+    state.phase = 'ready';
+    blocked = false;
+    harness.rerender();
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(sent.length, 0, 'manually paused queue must remain paused after closing queue panel');
+
+    // Explicit resume inside queue stays blocked while open, then dispatches after closing.
+    blocked = true;
+    harness.rerender();
+    harness.get().setPaused(false);
+    harness.rerender();
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(sent.length, 0, 'resumed queue must stay blocked while panel is still open');
+    blocked = false;
+    harness.rerender();
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].files[0].name, 'third.txt');
+
+    // Press/release hitId drift guard across 50 and 100 columns.
+    const makePanel = (items) => ({
+      title: '等待发送',
+      description: '整理中（已临时阻断派发）· 关闭后按条件继续',
+      options: items.map((p, i) => ({
+        queueItemId: p.id,
+        group: `本地跟进 · ${items.length} 条`,
+        label: `${i + 1}  ${p.text}`,
+        detail: `${p.files.length} 个附件`,
+        inlineActions: [
+          {id: 'edit', label: '编辑', shortLabel: '编辑', hitId: `queue:s1:${p.id}:edit`, action: () => {}},
+          {
+            id: 'up',
+            label: '上移',
+            shortLabel: '上移',
+            disabled: i === 0,
+            hitId: `queue:s1:${p.id}:up`,
+            action: () => {},
+          },
+          {
+            id: 'down',
+            label: '下移',
+            shortLabel: '下移',
+            disabled: i === items.length - 1,
+            hitId: `queue:s1:${p.id}:down`,
+            action: () => {},
+          },
+          {
+            id: 'send',
+            label: '立即发送',
+            shortLabel: '立即发',
+            tone: 'brand',
+            hitId: `queue:s1:${p.id}:send`,
+            action: () => sent.push({mode: 'click', id: p.id}),
+          },
+          {id: 'delete', label: '删除', shortLabel: '删', hitId: `queue:s1:${p.id}:delete`, action: () => {}},
+        ],
+      })),
+    });
+
+    const remaining = harness.get().localQueue;
+    assert.equal(remaining.length, 2);
+    for (const columns of [50, 100]) {
+      const panel = makePanel(remaining);
+      const layout = layoutFor(columns, 24, 1);
+      const metrics = measurePanel(layout, panel, 0);
+      const out = cleanText(
+        renderToString(
+          createElement(
+            Box,
+            {width: columns, height: 24},
+            createElement(DialogPanel, {
+              panel,
+              selected: 0,
+              focusedAction: 0,
+              metrics,
+              onClose: () => {},
+              onChoose: () => {},
+              onNavigate: () => {},
+              onSearch: () => {},
+              onField: () => {},
+            }),
+          ),
+          {columns},
+        ),
+      );
+      assert.ok(out.includes('立即发'), `inline send action missing at ${columns} cols:\n${out}`);
+      assert.doesNotMatch(out, /\[立即发|\[编辑|\[上移/);
+      for (const line of out.split('\n'))
+        assert.ok(widthOf(line) <= columns, `queue overflow at ${columns}: ${line}`);
+    }
+
+    // Real Pointer press/release drift: press on item A's "Send now", drop item A before release -> item B shifts into same (x,y) -> release MUST NOT send item B.
+    const pointer = new Pointer();
+    const stdout = new PassThrough();
+    stdout.columns = 80;
+    const layout = layoutFor(80, 24, 1);
+    const panelA = makePanel(remaining);
+    const metricsA = measurePanel(layout, panelA, 0);
+    const view = render(
+      createElement(
+        PointerContext.Provider,
+        {value: pointer},
+        createElement(
+          Box,
+          {width: 80, height: 24},
+          createElement(DialogPanel, {
+            panel: panelA,
+            selected: 0,
+            focusedAction: 0,
+            metrics: metricsA,
+            onClose: () => {},
+            onChoose: () => {},
+            onNavigate: () => {},
+            onSearch: () => {},
+            onField: () => {},
+          }),
+        ),
+      ),
+      {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
+    );
+    try {
+      let sendPoint;
+      const expectedHitId = `queue:s1:${remaining[0].id}:send`;
+      for (let y = 0; y < 24 && !sendPoint; y++) {
+        for (let x = 0; x < 80 && !sendPoint; x++) {
+          const hit = pointer.hit({x, y}, 'dialog');
+          if (hit?.target.hitId === expectedHitId) sendPoint = {x, y};
+        }
+      }
+      assert.ok(sendPoint, 'Send button must be hit-testable via Pointer');
+      const pressedHitId = pointer.hit(sendPoint, 'dialog').target.hitId;
+
+      const panelB = makePanel([remaining[1]]);
+      const metricsB = measurePanel(layout, panelB, 0);
+      view.rerender(
+        createElement(
+          PointerContext.Provider,
+          {value: pointer},
+          createElement(
+            Box,
+            {width: 80, height: 24},
+            createElement(DialogPanel, {
+              panel: panelB,
+              selected: 0,
+              focusedAction: 0,
+              metrics: metricsB,
+              onClose: () => {},
+              onChoose: () => {},
+              onNavigate: () => {},
+              onSearch: () => {},
+              onField: () => {},
+            }),
+          ),
+        ),
+      );
+      const released = pointer.hit(sendPoint, 'dialog');
+      assert.notEqual(released?.target.hitId, pressedHitId, 'shifted item must have a different hitId');
+      if (released?.target.hitId === pressedHitId) released.target.press(released.local);
+      assert.equal(sent.length, 1, 'shifted next item must never be sent on mismatched release');
+    } finally {
+      view.unmount();
+      view.cleanup();
+    }
+
+    // Unexpected RPC rejection releases sending lock and restores item without losing it.
+    blocked = true;
+    harness.rerender();
+    const targetId = harness.get().localQueue[0].id;
+    const prevPrompt = chat.prompt;
+    chat.prompt = async () => {
+      throw new Error('unexpected rpc error');
+    };
+    assert.equal(harness.get().sendPendingNow(targetId), true);
+    await new Promise((r) => setTimeout(r, 10));
+    harness.rerender();
+    chat.prompt = prevPrompt;
+    assert.equal(
+      harness.get().localQueue.some((p) => p.id === targetId),
+      true,
+      'rejected sendPendingNow must restore item and release sending lock',
+    );
+    assert.equal(harness.get().deletePending(targetId), true);
   } finally {
     harness.unmount();
   }

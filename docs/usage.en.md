@@ -12,7 +12,7 @@
 
 Press **F2 → Interface language** and choose System default, 简体中文 or English. Restart to apply. Pi Chat checks `--lang`, then `PI_CHAT_LANG`, then your saved preference. The first two accept `en` and `zh-CN`. System default clears `pi-chat/language` in your Pi configuration directory. The first nonempty value of `LC_ALL`, `LC_MESSAGES` and `LANG` selects Simplified Chinese for Chinese locales and English otherwise.
 
-Open **Ctrl+K** or **☰ → Commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the session button `◷` or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. F1 lists current bindings. Ctrl+K/R/G/B/L can also be remapped. Press Ctrl+P inside Commands to toggle a favorite.
+Open **Ctrl+K** or **☰ → All commands** to browse groups. Search built-ins by Chinese or English description, command or shortcut. Searching for `/clear` or `/exit` takes you to `/new` or `/quit`. You can still type either alias. If tmux, Zellij or your terminal captures keys, use the footer session button (`◷`) or commands such as `/resume`, `/new`, `/model` and `/settings`. Open **F2 → Function keys** to assign or disable F3–F10 and Ctrl+K/R/G/B/L. Assignments persist in `pi-chat/settings.json` in the Pi configuration directory. **F1** shows essential shortcuts first, and **Tab** switches to all active bindings. Press Ctrl+P inside Commands to toggle a favorite.
 
 ## Default function keys
 
@@ -36,7 +36,7 @@ Use `/changelog` to read release notes at any time.
 | Action | Keys or command |
 | --- | --- |
 | Send or insert a line | Enter sends. Shift+Enter or Alt+Enter adds a line while idle |
-| Change a running task | Enter steers it. Alt+Enter queues a follow-up. Use `/queue` or Up on an empty draft to edit, reorder, pause, delete or send local messages with attachments. Pi-side queue recovery is bulk text only |
+| Change a running task | Enter steers it. Alt+Enter queues a follow-up. Use `/queue` or Up on an empty draft to edit, continuously reorder, pause, delete or explicitly send local messages with attachments inline (Enter runs Edit by default, never Send now). Pi-side queue items can be quoted individually or cleared/restored in bulk (text only) |
 | Stop or quit | Esc or Ctrl+C stops generation. Ctrl+C while idle or Ctrl+Q quits. F1 opens help |
 | Run a shell command | `!command` adds output to context. `!!command` runs locally only |
 | Complete a command | Type `/` at the start, after whitespace or directly after Chinese text. Tab completes, Enter selects and Esc dismisses |
@@ -48,7 +48,7 @@ Selecting a built-in such as `/model` inside a prompt preserves your text. A Pi 
 
 ## Sessions and navigation
 
-- Click **Session details** above the idle composer, open **☰ → Session details**, or enter `/inspect`. Search inside a category, press Enter for details and Esc to go back. Pi supplies skills and extension commands. MCP counts distinct names in user and project `mcp.json` files, including disabled entries. Project settings depend on trust. Use `/mcp` for connection status when available. Agent and rule previews read regular files up to 128 KiB on selection.
+- Open **☰ → Environment & extensions** or enter `/inspect`. Search inside a category, press Enter for details and Esc to go back. Pi supplies skills and extension commands. MCP counts distinct names in user and project `mcp.json` files, including disabled entries. Project settings depend on trust. Use `/mcp` for connection status when available. Agent and rule previews read regular files up to 128 KiB on selection.
 
 - **Ctrl+B**, **Ctrl+R**, **F3** and **◷** open the session hub. Search titles, questions and replies. Use **+ New** (**[+]** on narrow screens) or **Ctrl+N** to start a session. **[×]** or **Esc** closes the hub.
 - **●** marks the active session, **▸** the selection and **★** a pin. The hub uses one column at every width. Matches in chat messages appear below the title as a one-line excerpt with the search term highlighted.
@@ -87,6 +87,6 @@ In Rex, use Cmd+K for workspaces or `/split` for a terminal alongside the chat. 
 
 ## Planning and tasks
 
-- `/plan TASK` restricts Pi tool calls to read, grep, find and ls until approval or leaving planning. If the guard is unavailable, sending is cancelled. This does not sandbox extensions or suspend existing jobs.
-- `/bg npm test` starts a local shell job. Use `/tasks` to search, quote output, stop or restart. Up to eight jobs run concurrently. Only the last 65,536 characters of each log are retained. Quitting stops managed jobs and discards local follow-ups.
+- `/plan TASK` restricts Pi tool calls to read, grep, find and ls until approval or leaving planning. Review scrolls the full plan directly: press `a` (or click **Approve and start**) to execute, `Esc` to close review while staying in Plan mode, or `q` / `/plan` to exit planning. If the guard is unavailable, sending is cancelled. This does not sandbox extensions or suspend existing jobs.
+- `/bg npm test` starts a local shell job. Use `/tasks` and press `Enter` to jump straight into the live log viewer (auto-follows new output, pauses follow on scroll/find, `G` resumes, `Enter` quotes the selected line, `q` quotes the tail, `u` copies a detected localhost URL, `x`/`r` stops or restarts). Up to eight jobs run concurrently. Only the last 65,536 characters of each log are retained. Quitting stops managed jobs and discards local follow-ups.
 - Ctrl+R searches message text using a per-process cache refreshed when files change. Disable caching with `PI_CHAT_HISTORY_INDEX=0`. Both `/fork` and `/rewind` fork the conversation and leave disk files unchanged.

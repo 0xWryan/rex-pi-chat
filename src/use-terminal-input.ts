@@ -164,8 +164,12 @@ export function useTerminalInput(options: TerminalOptions) {
   const [highlight, setHighlight] = useState<Range>();
   const [modalHighlight, setModalHighlight] = useState<Range>();
   const modalDragRef = useRef<
-    {origin: Point; screenOrigin: Point; moved: boolean; lines: string[]} | undefined
+    {origin: Point; screenOrigin: Point; moved: boolean; lines: string[]; pressHitId?: string} | undefined
   >(undefined);
+  const dialogPressRef = useRef<{hitId: string} | undefined>(undefined);
+  const clearDialogPress = useCallback(() => {
+    dialogPressRef.current = undefined;
+  }, []);
   const clearModalSelection = useCallback(() => {
     modalDragRef.current = undefined;
     setModalHighlight(undefined);
@@ -190,6 +194,7 @@ export function useTerminalInput(options: TerminalOptions) {
   const resetClicks = useCallback(() => {
     clearTimeout(lastClick.current?.timer);
     lastClick.current = undefined;
+    dialogPressRef.current = undefined;
   }, []);
   useEffect(() => resetClicks, [resetClicks]);
   useResetOnChange(
@@ -294,6 +299,7 @@ export function useTerminalInput(options: TerminalOptions) {
       endDraftDrag();
       clearSelection();
       clearModalSelection();
+      clearDialogPress();
     },
   );
   function copyDraftSelection({start, end} = selectionRange(value)) {
@@ -563,6 +569,7 @@ export function useTerminalInput(options: TerminalOptions) {
       endDraftDrag();
       clearSelection();
       clearModalSelection();
+      clearDialogPress();
       return;
     }
     if (preview) {
@@ -640,6 +647,13 @@ export function useTerminalInput(options: TerminalOptions) {
         return;
       }
       if (modal && panel) {
+        if (event.kind === 'release' && dialogPressRef.current) {
+          const pending = dialogPressRef.current;
+          dialogPressRef.current = undefined;
+          const released = pointer.hit?.(event, 'dialog');
+          if (released?.target.hitId === pending.hitId) released.target.press(released.local);
+          return;
+        }
         const surface = modalDragSurface(modal, panel);
         if (event.kind === 'click') {
           clearModalSelection();
@@ -652,13 +666,29 @@ export function useTerminalInput(options: TerminalOptions) {
               screenOrigin: {x: event.x, y: event.y},
               moved: false,
               lines: surface.lines,
+              pressHitId: pointer.hit?.(event, 'dialog')?.target.hitId,
             };
             return;
           }
         } else if (modalDragRef.current) {
           if (!surface) return clearModalSelection();
-          const {origin, screenOrigin} = modalDragRef.current;
+          const {origin, screenOrigin, pressHitId} = modalDragRef.current;
+          const wasMoved = modalDragRef.current.moved;
           modalDragRef.current.moved ||= event.x !== screenOrigin.x || event.y !== screenOrigin.y;
+          if (
+            modalDragRef.current.moved &&
+            !wasMoved &&
+            !extension &&
+            menu?.kind === 'taskLog' &&
+            menu.jobFollow !== false
+          ) {
+            const anchorId = panel.options?.[dialog.selection]?.logLineId;
+            dialog.setMenu((cur) =>
+              cur?.id === menu.id
+                ? {...cur, jobFollow: false, jobAnchorId: anchorId, jobAnchorEvicted: false}
+                : cur,
+            );
+          }
           const head =
             modalTextEndpoint(surface.lines, surface.rect, surface.scroll, event.x, event.y, true) ?? origin;
           const span = range(origin, head);
@@ -666,8 +696,14 @@ export function useTerminalInput(options: TerminalOptions) {
           if (event.kind === 'release') {
             const moved = modalDragRef.current.moved;
             clearModalSelection();
-            if (!moved) pointer.press(event, 'dialog');
-            else {
+            if (!moved) {
+              if (pressHitId) {
+                const released = pointer.hit?.(event, 'dialog');
+                if (released?.target.hitId === pressHitId) released.target.press(released.local);
+              } else {
+                pointer.press(event, 'dialog');
+              }
+            } else {
               const text = modalSelectedText(surface.lines, span);
               if (text)
                 copyText(text, () =>
@@ -783,13 +819,24 @@ export function useTerminalInput(options: TerminalOptions) {
       }
     } else if (event.kind === 'wheel') {
       if (panel) {
+        clearDialogPress();
         if (wheelRegion(event.x, event.y) === 'preview') {
           clearModalSelection();
           scrollPreview(event.delta);
           return;
         }
         const maxSel = modal?.maxSelect ?? Math.max(0, (panel.options?.length ?? 0) - 1);
-        setSelection((old) => clamp(clamp(old, 0, maxSel) + event.delta, 0, maxSel));
+        const next = clamp(clamp(dialog.selection, 0, maxSel) + event.delta, 0, maxSel);
+        if (next !== dialog.selection) dialog.setActionFocus(0);
+        setSelection(next);
+        if (!extension && menu?.kind === 'taskLog') {
+          const anchorId = panel.options?.[next]?.logLineId;
+          dialog.setMenu((cur) =>
+            cur?.id === menu.id
+              ? {...cur, jobFollow: false, jobAnchorId: anchorId, jobAnchorEvicted: false}
+              : cur,
+          );
+        }
       } else {
         clearSelection();
         endDraftDrag();
@@ -813,8 +860,20 @@ export function useTerminalInput(options: TerminalOptions) {
       }
     } else if (event.kind === 'click') {
       if (panel) {
-        const hit = pointer.press(event, 'dialog');
-        if (!hit && !extension) closeMenu();
+        dialogPressRef.current = undefined;
+        if (typeof pointer.hit === 'function') {
+          const found = pointer.hit(event, 'dialog');
+          if (!found) {
+            if (!extension) closeMenu();
+          } else if (found.target.hitId) {
+            dialogPressRef.current = {hitId: found.target.hitId};
+          } else {
+            found.target.press(found.local);
+          }
+        } else {
+          const hit = pointer.press(event, 'dialog');
+          if (!hit && !extension) closeMenu();
+        }
       } else if (slashOpen) {
         const hit = pointer.press(event, 'main', LAYER.popup);
         if (!hit) setDismissedSlashStart(slash?.start);

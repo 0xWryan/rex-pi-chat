@@ -741,7 +741,7 @@ test('prompt navigation stays in the margin and maps long sessions to the correc
   }
 });
 
-test('session details shares one idle row with agent and queue actions and yields to activity', () => {
+test('idle status bar stays quiet while keeping agent, queue and side-question actions clickable', () => {
   const hits = [];
   const props = {
     width: 60,
@@ -751,12 +751,12 @@ test('session details shares one idle row with agent and queue actions and yield
     subagentBadge: '子代理 2/2',
     sideBadge: '追问中',
     onSide: () => hits.push('side'),
-    onInspect: () => hits.push('details'),
     onSubagents: () => hits.push('agents'),
     onQueue: () => hits.push('queue'),
   };
   const idle = screen(StatusBar, props, props.width);
-  assert.match(idle, /^\s*会话详情.*子代理 2\/2.*队列 1/);
+  assert.doesNotMatch(idle, /会话详情|Session details/);
+  assert.match(idle, /子代理 2\/2.*队列 1.*追问中/);
   assert.doesNotMatch(idle, /\n/);
   const pointer = new Pointer();
   const stdout = new PassThrough();
@@ -766,23 +766,13 @@ test('session details shares one idle row with agent and queue actions and yield
     {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
   );
   try {
-    for (const label of ['会话', '详情', '子代理', '队列', '追问中']) {
+    for (const label of ['子代理', '队列', '追问中']) {
       pointer.press({x: widthOf(idle.split(label)[0]), y: 0}, 'main');
     }
-    assert.deepEqual(hits, ['details', 'details', 'agents', 'queue', 'side']);
+    assert.deepEqual(hits, ['agents', 'queue', 'side']);
   } finally {
     view.unmount();
     view.cleanup();
-  }
-  for (const override of [
-    {find: true, matchCount: 0},
-    {toast: {text: '已复制', kind: 'success'}},
-    {statusText: '正在连接'},
-    {showStop: true},
-    {hidden: true},
-    {idleHints: ['tools']},
-  ]) {
-    assert.doesNotMatch(screen(StatusBar, {...props, ...override}, props.width), /会话详情/);
   }
 });
 
@@ -868,4 +858,39 @@ test('automatic peer status stays visible across footer widths and presets', () 
       assert.ok(!row.includes('\n') && widthOf(row) <= width, row);
       assert.doesNotMatch(screen(FooterBar, props, width), /:auto/);
     }
+  const wide = screen(
+    FooterBar,
+    {
+      width: 96,
+      mode: 'default',
+      cwd: '/workspace/demo',
+      theme: color,
+      branch: {name: 'main'},
+      ctxGauge: {tokens: '12k / 200k', icon: '◔', label: '6%'},
+      onActions() {},
+      onBranch() {},
+      onSessions() {},
+      onContext() {},
+    },
+    96,
+  );
+  assert.ok(wide.includes('◷') && !/会话|Sessions/.test(wide), wide);
+  const narrow = screen(
+    FooterBar,
+    {
+      width: 45,
+      mode: 'default',
+      cwd: '/workspace/demo',
+      theme: color,
+      branch: {name: 'main'},
+      ctxGauge: {tokens: '12k / 200k', icon: '◔', label: '6%'},
+      onActions() {},
+      onBranch() {},
+      onSessions() {},
+      onContext() {},
+    },
+    45,
+  );
+  assert.ok(narrow.includes('◷') && !/◷ (?:会话|Sessions)/.test(narrow), narrow);
+  assert.ok(narrow.includes('main'), narrow);
 });

@@ -5,7 +5,7 @@ import {memo, useCallback, useEffect, useState, type ReactNode} from 'react';
 import {gitLineStats} from './git.js';
 import type {Snapshot} from './chat.js';
 import {PictureTile} from './pictures.js';
-import type {IconName} from './icons.js';
+import {Icon, type IconName} from './icons.js';
 import {Welcome, WorkspaceLabel, type Choice} from './panels.js';
 import {HitBox, type Point} from './pointer.js';
 import {hasTarget} from './references.js';
@@ -253,6 +253,7 @@ export const ChatViewport = memo(
     showWelcome,
     setupHint,
     listenStatus,
+    peerInvalid,
     hasModal,
     overlayRect,
     onAction,
@@ -280,6 +281,7 @@ export const ChatViewport = memo(
     showWelcome: boolean;
     setupHint: boolean;
     listenStatus?: ListenStatus;
+    peerInvalid?: boolean;
     hasModal: boolean;
     overlayRect?: OverlayRect;
     onAction: (row: ChatRow, action: RowAction, x?: number) => void;
@@ -297,6 +299,7 @@ export const ChatViewport = memo(
           height={visibleRows}
           setupHint={setupHint}
           listenStatus={listenStatus}
+          peerInvalid={peerInvalid}
           theme={theme}
           onResume={onResume}
           commandHint={commandHint}
@@ -438,6 +441,7 @@ export const ChatViewport = memo(
         prev.project === next.project &&
         prev.setupHint === next.setupHint &&
         prev.listenStatus === next.listenStatus &&
+        prev.peerInvalid === next.peerInvalid &&
         prev.onResume === next.onResume
       );
     }
@@ -480,10 +484,10 @@ export function diffChoices(lines: string[]): Choice[] {
 
 // Ink counts ☰ as two cells. Start it on the right border and let the
 // second cell occupy the gutter without moving the usage label.
-const sessionButton = '◷   ';
+const sessionButtonWidth = 4;
 const menuIcon = '☰';
 const menuButton = '    ' + menuIcon;
-const buttonWidth = widthOf(sessionButton) + widthOf(menuButton);
+const buttonWidth = sessionButtonWidth + widthOf(menuButton);
 const menuOverhang = widthOf(menuIcon) - 1;
 export const footerWidth = (lane: number) => lane + menuOverhang;
 
@@ -551,7 +555,6 @@ export const StatusBar = memo(function StatusBar({
   showLatest,
   scrollPercent,
   showStop,
-  onInspect,
   onCloseFind,
   onStepFind,
   onInsertQuote,
@@ -587,7 +590,6 @@ export const StatusBar = memo(function StatusBar({
   scrollPercent?: number;
   showStop: boolean;
   theme: typeof color;
-  onInspect?: () => void;
   onCloseFind: () => void;
   onStepFind: (delta: number) => void;
   onInsertQuote: (text: string) => void;
@@ -657,9 +659,6 @@ export const StatusBar = memo(function StatusBar({
     (latestLabel ? widthOf(latestLabel) + 1 : 0) +
     (showStop ? widthOf(stop) + 1 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
-  const details = tr('会话详情', 'Session details');
-  const showDetails =
-    onInspect && !toast && !statusText && !idleHints && !showStop && statusWidth >= widthOf(details);
   const label = statusText || idleHints?.find((hint) => widthOf(hint) <= statusWidth) || '';
   return (
     <Row width={width} padding={2}>
@@ -677,14 +676,6 @@ export const StatusBar = memo(function StatusBar({
               streamChars={streamChars}
               showRate={showRate}
               animating={animating}
-            />
-          ) : showDetails ? (
-            <Action
-              label={details}
-              padding={0}
-              ariaLabel={details}
-              tone={color.sessionInfo}
-              onPress={onInspect}
             />
           ) : (
             <Cut text={label} width={statusWidth} tone={statusTone} />
@@ -799,13 +790,16 @@ export const FooterBar = memo(function FooterBar({
       <Between
         left={
           <Box>
-            <Action
-              label={sessionButton}
-              padding={0}
-              ariaLabel={tr('会话中心', 'Session hub')}
+            <HitBox
+              width={sessionButtonWidth}
+              height={1}
+              flexShrink={0}
+              aria-role="button"
+              aria-label={tr('会话中心', 'Session hub')}
               onPress={onSessions}
-              tone={color.muted}
-            />
+            >
+              <Icon name="sessions" />
+            </HitBox>
             <WorkspaceLabel
               width={workspaceWidth}
               cwd={mode === 'default' ? cwd : basename(cwd) || '/'}

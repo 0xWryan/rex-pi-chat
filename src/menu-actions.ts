@@ -1,9 +1,8 @@
 import {promptRows} from './workbench.js';
-import {controlLetters, defaultControls, defaultKeys, shortcutNames} from './shortcuts.js';
 import {commandChoices} from './command-palette.js';
 import {tr} from './locale.js';
 import {basename} from 'node:path';
-import {flattenSessionTree, helpChoices, MENU_NAMES, type Menu, type MenuKind} from './app-helpers.js';
+import {flattenSessionTree, MENU_NAMES, type Menu, type MenuKind} from './app-helpers.js';
 import {draft, insert, type Draft} from './editor.js';
 import {listWorktrees} from './git.js';
 import {collectEnvironmentChoices, conversationOutline, rewindCheckpoints} from './inspector.js';
@@ -11,7 +10,7 @@ import {CHANGELOG, type Choice, type SlashItem} from './panels.js';
 import {type createPeerReader, type PeerInfo} from './peer-bus.js';
 import {readLocal, type Session} from './sessions.js';
 import {modelKey} from './settings.js';
-import {modelName, oneLine, thinkingName, userText} from './text.js';
+import {modelName, oneLine, thinkingName} from './text.js';
 import {contextDetails} from './views.js';
 import {splitWorkspace} from './workspace.js';
 import {type RefObject} from 'react';
@@ -37,7 +36,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
     state,
     sessionEditor,
     dialog,
-    queue,
     viewport,
     completions,
     workspace,
@@ -56,7 +54,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
     sessionTitle,
     offset,
     copyText,
-    insertQuote,
     restoreList,
     runWithDraft,
     planWarning,
@@ -64,7 +61,6 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
   const {value, historyRef, historyIndex, setValue} = sessionEditor;
   const {setMenu, setSelection, setQuery, setField, serial, outlineRestoreRef, showOptions, menuError} =
     dialog;
-  const {localQueue, paused, setPaused, queueActions, clearLocalQueue} = queue;
   const {allSlashItems} = completions;
   function openMenu(kind: MenuKind, back?: () => void) {
     if (chat.planning && ['collab', 'worktree', 'branches', 'peers', 'peerMessage', 'handoff'].includes(kind))
@@ -81,59 +77,29 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
         tr('本次运行 · Enter 插入光标处，不会发送', 'This run · Enter inserts at cursor without sending'),
       );
     }
-    if (kind === 'changelog') return showOptions(kind, CHANGELOG);
+    if (kind === 'changelog') {
+      dialog.setCodeOffset(0);
+      setSelection(0);
+      setQuery(draft());
+      setMenu({
+        id: ++serial.current,
+        kind,
+        options: CHANGELOG,
+        sourceText: CHANGELOG.map((entry) => entry.label).join('\n'),
+      });
+      return;
+    }
     if (kind === 'help') {
-      const keys = uiSettings.keys ?? defaultKeys;
-      const controls = uiSettings.controls ?? defaultControls;
-      return showOptions(kind, [
-        ...controls.map((key, index) => ({
-          group: tr('当前快捷键 · F2', 'Current keys · F2'),
-          label: shortcutNames[key],
-          detail: 'Ctrl+' + controlLetters[index]!.toUpperCase(),
-        })),
-        ...helpChoices(),
-        ...keys.map((key, index) => ({
-          group: tr('自定义快捷键 · F2', 'Function keys · F2'),
-          label: shortcutNames[key],
-          detail: 'F' + (index + 3),
-        })),
-      ]);
+      setSelection(0);
+      setQuery(draft());
+      setMenu({id: ++serial.current, kind, tab: 0});
+      return;
     }
     if (kind === 'queue') {
-      const queue = state.queue;
-      const labels = [...(queue?.steering ?? []), ...(queue?.followUp ?? [])].map(userText);
-      return showOptions(
-        kind,
-        [
-          ...localQueue.map((p) => ({
-            label: oneLine(p.text) || p.files.map((f) => f.name).join(', '),
-            detail: tr('编辑 / 移动', 'Edit / move'),
-            action: () => queueActions(p),
-          })),
-          {
-            label: paused
-              ? tr('恢复本地队列', 'Resume local queue')
-              : tr('暂停本地队列', 'Pause local queue'),
-            action: () => setPaused(!paused),
-          },
-          {label: tr('清空本会话本地队列', 'Clear local queue'), action: clearLocalQueue},
-          {label: tr('保留队列', 'Keep queue'), action: () => {}},
-          {
-            label: tr('撤回全部文字到草稿', 'Restore text to draft'),
-            action: () => void chat.clearQueue(true),
-          },
-          {label: tr('取消全部待发消息', 'Clear queue'), action: () => void chat.clearQueue(false)},
-          ...labels.map((text, i) => ({
-            label: oneLine(text) || '[图片]',
-            detail: i < (queue?.steering.length ?? 0) ? tr('引导', 'Steer') : tr('跟进', 'Follow-up'),
-            action: () => insertQuote(text),
-          })),
-        ],
-        tr(
-          '下方撤回仅影响 Pi 队列。撤回会恢复文字和文本附件，图片需要重新添加。',
-          'Restore applies to Pi queue only. Restore text and documents, then attach images again.',
-        ),
-      );
+      setSelection(0);
+      setQuery(draft());
+      setMenu({id: ++serial.current, kind});
+      return;
     }
     if (kind === 'collab') {
       showOptions('collab', []);
@@ -280,7 +246,10 @@ export function createMenuActions(context: ActionContext, actions: MenuActions) 
       return showOptions(
         kind,
         options,
-        tr('分叉并恢复提问，保留原会话，不回滚磁盘文件', 'Fork and restore the prompt. Files stay unchanged'),
+        tr(
+          '保留原会话，恢复提问到草稿，不撤销磁盘文件修改',
+          'Keeps the current session and files unchanged; restores the prompt to draft',
+        ),
       );
     }
     if (kind === 'commands') {

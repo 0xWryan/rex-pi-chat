@@ -12,7 +12,9 @@ import {createElement, useSyncExternalStore} from 'react';
 import {Chat} from '../dist/chat.js';
 import {defaultReviewFiles} from '../dist/review-snapshot.js';
 import {useReview} from '../dist/use-review.js';
-import {useDialogState} from '../dist/use-dialog.js';
+import {useDialogController, useDialogState} from '../dist/use-dialog.js';
+import {useDialogLayout} from '../dist/use-dialog-layout.js';
+import {layoutFor} from '../dist/views.js';
 import {createRowActions} from '../dist/row-actions.js';
 import {attachmentPayload} from '../dist/attachments.js';
 import {draft} from '../dist/editor.js';
@@ -164,20 +166,91 @@ async function waitFor(predicate, timeoutMs = 3000) {
   assert.fail('Timed out waiting for condition');
 }
 
-function mountEditor(chat, cwd) {
+test('queue never carries send focus to a replacement item or a reopened panel', () => {
+  const sent = [];
+  let item = 1;
+  const h = mountHook(() => {
+    const dialog = useDialogState();
+    const id = item;
+    const inlineActions = [
+      {id: 'edit', action() {}},
+      {id: 'send', action: () => sent.push(id)},
+    ];
+    const ctrl = useDialogController(dialog, {
+      panel: {options: [{label: 'same', queueItemId: id, inlineActions}]},
+      safeSelection: 0,
+      tab: 0,
+      filter: '',
+    });
+    return {dialog, ctrl};
+  });
+  try {
+    const open = () => {
+      const {dialog} = h.get();
+      dialog.setMenu({id: ++dialog.serial.current, kind: 'queue'});
+      h.rerender();
+    };
+    const press = (key) => {
+      h.get().ctrl.handleDialogKey('', key, {});
+      h.rerender();
+    };
+    open();
+    press({rightArrow: true});
+    press({return: true});
+    item++;
+    h.rerender();
+    press({return: true});
+    assert.deepEqual(sent, [1]);
+    press({rightArrow: true});
+    open();
+    press({return: true});
+    assert.deepEqual(sent, [1]);
+    press({rightArrow: true});
+    press({return: true, eventType: 'repeat'});
+    assert.deepEqual(sent, [1]);
+  } finally {
+    h.unmount();
+  }
+});
+
+test('task log search settles when the live row objects are rebuilt', async () => {
+  let renders = 0;
+  const h = mountHook(() => {
+    const dialog = useDialogState();
+    const choices = [{label: 'target', logLineId: 7}];
+    useDialogLayout({
+      chat: {options: {cwd: process.cwd()}},
+      state: {},
+      items: [],
+      dialog,
+      viewport: {layout: layoutFor(80, 24, 1), editor: {cursor: {x: 0, y: 0}}},
+      completions: {preferredFiles: []},
+      choices: ++renders < 20 ? choices : [],
+      filter: '',
+      tab: 0,
+    });
+    return dialog;
+  });
+  try {
+    h.get().setMenu({kind: 'taskLog', id: 1, jobFollow: false});
+    h.get().setViewer({id: 1, query: draft('target'), index: 0});
+    h.rerender();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(h.get().menu.jobAnchorId, 7);
+    assert.ok(renders < 20, 'search continually triggered fresh renders');
+  } finally {
+    h.unmount();
+  }
+});
+
+function mountHook(renderHook, cwd) {
   const stdout = new PassThrough();
   const stdin = new PassThrough();
   stdout.columns = 80;
   stdout.rows = 24;
   let latest;
   function Probe() {
-    const state = useSyncExternalStore(chat.subscribe, chat.snapshot, chat.snapshot);
-    latest = useSessionEditor(
-      chat,
-      state,
-      () => {},
-      () => {},
-    );
+    latest = renderHook();
     return null;
   }
   const view = render(createElement(Probe), {
@@ -189,12 +262,25 @@ function mountEditor(chat, cwd) {
   });
   return {
     get: () => latest,
+    rerender: () => view.rerender(createElement(Probe)),
     unmount: () => {
       view.unmount();
       view.cleanup();
     },
     cwd,
   };
+}
+
+function mountEditor(chat, cwd) {
+  return mountHook(() => {
+    const state = useSyncExternalStore(chat.subscribe, chat.snapshot, chat.snapshot);
+    return useSessionEditor(
+      chat,
+      state,
+      () => {},
+      () => {},
+    );
+  }, cwd);
 }
 
 test('P0-1: session switch desync (history failure and state failure) blocks sending until reload reconciles target session and draft', async (t) => {

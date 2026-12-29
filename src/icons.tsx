@@ -4,9 +4,19 @@ import {createContext, memo, useCallback, useContext} from 'react';
 import {ImageLayer} from './image-layer.js';
 import {color} from './theme.js';
 
-const shapes = {copy, fork, fullscreen};
+const shapes = {copy, fork, fullscreen, sessions};
 export type IconName = keyof typeof shapes;
-const fallback = {copy: '⧉', fork: '⤨', fullscreen: '⛶'};
+const fallback = {copy: '⧉', fork: '⤨', fullscreen: '⛶', sessions: '◷'};
+
+function sessions(x: number, y: number) {
+  // Center the 14px clock within the two-cell placement.
+  const dx = x - 12;
+  const dy = y - 12;
+  const ring = Math.abs(Math.hypot(dx, dy) - 6.25) < 0.75;
+  const hands =
+    (Math.abs(dx) < 0.75 && dy >= -4.5 && dy <= 0.75) || (Math.abs(dy) < 0.75 && dx >= 0 && dx <= 4);
+  return ring || hands;
+}
 
 function fullscreen(x: number, y: number) {
   const dx = Math.abs(x - 12),
@@ -67,7 +77,12 @@ export const IconOverlay = createContext<Rect | undefined>(undefined);
 
 export class IconLayer {
   private nodes = new Map<DOMElement, {name: IconName; overlay?: Rect}>();
-  private ids = {copy: process.pid * 3 + 1, fork: process.pid * 3 + 2, fullscreen: process.pid * 3 + 3};
+  private ids = {
+    copy: process.pid * 4 + 1,
+    fork: process.pid * 4 + 2,
+    fullscreen: process.pid * 4 + 3,
+    sessions: process.pid * 4 + 4,
+  };
   private tint?: string;
   private frame = '';
   private closed = false;

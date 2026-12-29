@@ -88,8 +88,8 @@ const registry: Entry[] = [
   {
     command: '/rewind',
     group: 'sessions',
-    zh: '分叉会话，不回滚文件 (Esc Esc)',
-    en: 'Fork without reverting files (Esc Esc)',
+    zh: '从历史提问创建分支，不回滚文件 (Esc Esc)',
+    en: 'Branch from a prompt without reverting files (Esc Esc)',
     menu: 'rewind',
     shortcut: 'Esc Esc',
   },
@@ -127,8 +127,8 @@ const registry: Entry[] = [
   {
     command: '/fork',
     group: 'sessions',
-    zh: '从历史消息分叉新会话',
-    en: 'Fork from a previous message',
+    zh: '从历史提问创建分支 (/rewind 别名)',
+    en: 'Branch from a prompt (/rewind)',
     menu: 'fork',
     alias: '/rewind',
   },
@@ -196,8 +196,8 @@ const registry: Entry[] = [
   {
     command: '/inspect',
     group: 'settings',
-    zh: '会话详情，查看 MCP、Skills、扩展、Agents 和项目规则',
-    en: 'Session details, MCP, skills, extensions, agents and rules',
+    zh: '环境与扩展，查看 MCP、Skills、扩展、Agents 和项目规则',
+    en: 'Environment & extensions: MCP, skills, extensions, agents and rules',
     menu: 'inspect',
     busy: true,
   },

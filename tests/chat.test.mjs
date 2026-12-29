@@ -12,6 +12,7 @@ import {createElement} from 'react';
 
 import {attachment, attachmentPayload, readAttachments, recoverPrompt} from '../dist/attachments.js';
 import {Chat} from '../dist/chat.js';
+import {FooterBar} from '../dist/chat-viewport.js';
 import {draft, edit, editorView, insert, pasteDraft, replaceSlash, slashAtCursor} from '../dist/editor.js';
 import {findMatches, lineSelection, range, selectedText} from '../dist/selection.js';
 import {checkoutBranch, gitHead, gitDiffIndex, diffPage, gitStatus, localBranches} from '../dist/git.js';
@@ -48,13 +49,13 @@ import {
   usageSummary,
 } from '../dist/views.js';
 
-test('reserve one stable status line above the input and one footer below it', () => {
+test('reserve one blank row above status and keep the footer flush with the composer', () => {
   for (const height of [10, 18, 30]) {
     const layout = layoutFor(96, height);
     assert.ok(layout.chatY <= 1);
-    assert.equal(layout.chatY + layout.chatRows, layout.statusY);
+    assert.equal(layout.chatY + layout.chatRows + 1, layout.statusY);
     assert.equal(layout.statusY + 1, layout.formY);
-    assert.equal(layout.footerY, layout.formY + layout.formHeight + 1);
+    assert.equal(layout.footerY, layout.formY + layout.formHeight);
     const panel = {
       title: '会话操作',
       variant: 'actions',
@@ -373,8 +374,8 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   const first = output.data;
   assert.ok(first.startsWith('\x1b[?2026h') && first.endsWith('\x1b[?2026l'));
   const icons = [...first.matchAll(/a=t,[^;]+;([A-Za-z0-9+/=]+)/g)].map((m) => m[1]);
-  assert.equal(icons.length, 3);
-  assert.equal(new Set(icons).size, 3);
+  assert.equal(icons.length, 4);
+  assert.equal(new Set(icons).size, 4);
   for (const data of icons) assert.equal(Buffer.from(data, 'base64').length, 24 * 24 * 4);
   assert.match(first, /\x1b\[8;10H.*\x1b\[8;14H/);
   assert.equal(await render(), '');
@@ -417,8 +418,46 @@ test('place Rex icons once per frame, clip them behind menus and release only th
   assert.match(repainted, /\x1b\[8;14H/);
   output.data = '';
   layer.close();
-  assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 3);
+  assert.equal(output.data.match(/a=d,d=I,i=\d+/g).length, 4);
   assert.equal(await render(), '');
+});
+
+test('Rex session clock occupies two cells without a visible label', async () => {
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  let data = '';
+  const layer = new IconLayer({
+    columns: 100,
+    rows: 24,
+    write(chunk) {
+      data += chunk;
+    },
+  });
+  const view = render(
+    createElement(
+      IconContext.Provider,
+      {value: layer},
+      createElement(FooterBar, {width: 96, cwd: '/demo', mode: 'default', onSessions() {}, onActions() {}}),
+    ),
+    {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
+  );
+  try {
+    layer.onRender();
+    await Promise.resolve();
+    const placement = data.match(/\x1b\[1;1H\x1b_Gq=2,a=p,C=1,c=2,r=1,i=(\d+),/);
+    assert.ok(placement);
+    const payload = data.split('a=t,f=32,s=24,v=24,i=' + placement[1] + ';')[1].split('\x1b')[0];
+    const pixels = Buffer.from(payload, 'base64');
+    const ink = Array.from({length: 24 * 24}, (_, i) => i).filter((i) => pixels[i * 4 + 3] > 0);
+    const xs = ink.map((i) => i % 24);
+    const ys = ink.map((i) => Math.floor(i / 24));
+    assert.deepEqual([Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)], [5, 18, 5, 18]);
+    assert.doesNotMatch(stdout.read().toString(), /◷|会话|Sessions/);
+  } finally {
+    view.unmount();
+    view.cleanup();
+    layer.close();
+  }
 });
 
 test('Rex fullscreen icon follows the right edge and returns after an overlay closes', async () => {
@@ -516,8 +555,8 @@ test('keep the full Pi cost visible when a splitter narrows the usage summary', 
 });
 
 test('leave the composer at the bottom and render only available reply statistics', () => {
-  assert.equal(layoutFor(132, 36).formY + layoutFor(132, 36).formHeight, 33);
-  assert.equal(layoutFor(38, 13, 4).formY + layoutFor(38, 13, 4).formHeight, 11);
+  assert.equal(layoutFor(132, 36).formY + layoutFor(132, 36).formHeight, 34);
+  assert.equal(layoutFor(38, 13, 4).formY + layoutFor(38, 13, 4).formHeight, 12);
   const transcript = new Transcript();
   transcript.message({
     role: 'assistant',

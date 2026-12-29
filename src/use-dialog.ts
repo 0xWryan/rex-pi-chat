@@ -8,7 +8,7 @@ import {draft, edit, type Draft} from './editor.js';
 import {addWorktree, diffPage} from './git.js';
 import {environmentDetail} from './inspector.js';
 import {tr} from './locale.js';
-import type {Choice, ChoicePanel, measurePanel} from './panels.js';
+import type {Choice, ChoicePanel, InlineAction, measurePanel} from './panels.js';
 import {callPeer, type PeerInfo} from './peer-bus.js';
 import {openProjectFile} from './references.js';
 import {readLocal, writeLocal, renameStoredSession, type Session} from './sessions.js';
@@ -18,9 +18,17 @@ import type {ShowFeedback} from './use-session-editor.js';
 import {diffLabels, diffTabs, resolveRowIndex, rowIdentity, toolDetail} from './workbench.js';
 import {splitWorkspace, type rexContext} from './workspace.js';
 
+export function resolveActionFocus(actions: readonly InlineAction[] | undefined, current: number): number {
+  if (!actions?.length) return 0;
+  if (current >= 0 && current < actions.length && !actions[current]!.disabled) return current;
+  const first = actions.findIndex((a) => !a.disabled);
+  return first >= 0 ? first : 0;
+}
+
 export function useDialogState() {
   const [menu, setMenu] = useState<Menu>();
   const [selection, setSelection] = useState(0);
+  const [actionFocus, setActionFocus] = useState(0);
   const [codeOffset, setCodeOffset] = useState(0);
   const [viewer, setViewer] = useState<{id: number; query: Draft; index: number; jump?: number}>();
   const [previewOffset, setPreviewOffset] = useState(0);
@@ -33,6 +41,7 @@ export function useDialogState() {
   function showOptions(kind: MenuKind, options: Choice[], description?: string) {
     setMenu({id: ++serial.current, kind, options, description});
     setSelection(0);
+    setActionFocus(0);
     setQuery(draft());
   }
   function menuError(error: unknown, id: number, kind: MenuKind) {
@@ -43,6 +52,8 @@ export function useDialogState() {
     setMenu,
     selection,
     setSelection,
+    actionFocus,
+    setActionFocus,
     codeOffset,
     setCodeOffset,
     previewOffset,
@@ -71,6 +82,8 @@ type DialogContext = {
   setFocus: (focus: 'draft' | 'subagents') => void;
   setOffset: (offset?: number) => void;
   inspectSubagent: (agent: SubagentAgent, back: () => void) => void;
+  openTaskLog: (jobId: number, back?: () => void) => void;
+  taskLogSourceText?: string;
 };
 
 export function useDialogController(dialog: ReturnType<typeof useDialogState>, context: DialogContext) {
@@ -79,6 +92,8 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     setMenu,
     selection,
     setSelection,
+    actionFocus,
+    setActionFocus,
     setCodeOffset,
     query,
     setQuery,
@@ -98,6 +113,8 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     setFocus,
     setOffset,
     inspectSubagent,
+    openTaskLog,
+    taskLogSourceText,
   } = context;
   const copyingDiff = useRef<number | undefined>(undefined);
   const diffLoad = useRef<{id: number; controller: AbortController} | undefined>(undefined);
@@ -114,6 +131,24 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
   useLayoutEffect(() => {
     const old = previousRow.current;
     const rows = panel?.options;
+    if (!extension && menu?.kind === 'taskLog' && rows?.length) {
+      if (menu.jobFollow !== false) {
+        const tail = rows.length - 1;
+        if (selection !== tail) setSelection(tail);
+      } else if (menu.jobAnchorId !== undefined) {
+        const idx = rows.findIndex((row) => row.logLineId === menu.jobAnchorId);
+        if (idx >= 0) {
+          if (selection !== idx) setSelection(idx);
+          if (menu.jobAnchorEvicted)
+            setMenu((cur) => (cur?.id === menu.id ? {...cur, jobAnchorEvicted: false} : cur));
+        } else {
+          if (selection !== 0) setSelection(0);
+          if (!menu.jobAnchorEvicted)
+            setMenu((cur) => (cur?.id === menu.id ? {...cur, jobAnchorEvicted: true} : cur));
+        }
+      }
+      return;
+    }
     if (menu && panel?.search && panel.codeOffset === undefined && !filter && rows?.length) {
       const saved = initialSelection.current;
       if (saved?.menu === menu.id && saved.tab === tab && old?.filter) {
@@ -127,10 +162,14 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     if (
       !menu ||
       panel?.codeOffset !== undefined ||
-      (!panel?.sessionHub && menu.kind !== 'collab' && !panel?.search) ||
+      (!panel?.sessionHub &&
+        menu.kind !== 'collab' &&
+        menu.kind !== 'queue' &&
+        menu.kind !== 'tasks' &&
+        !panel?.search) ||
       !rows?.length
     ) {
-      if (!menu || !panel?.search) previousRow.current = undefined;
+      if (!menu || (!panel?.search && menu.kind !== 'queue')) previousRow.current = undefined;
       return;
     }
     const follow =
@@ -139,16 +178,36 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     if (selection !== index) setSelection(index);
     const id = rowIdentity(rows[index]);
     previousRow.current = id ? {menu: menu.id, tab, filter, index, id} : undefined;
-  }, [menu, panel, tab, filter, safeSelection, selection, setSelection]);
+    const inlineActs = rows[index]?.inlineActions;
+    if (inlineActs?.length) {
+      // A replacement at the same index must not inherit Send or Delete.
+      const sameItem = old?.menu === menu.id && old.id === id;
+      const safe = resolveActionFocus(inlineActs, sameItem ? actionFocus : 0);
+      if (safe !== actionFocus) setActionFocus(safe);
+    }
+  }, [
+    menu,
+    panel,
+    tab,
+    filter,
+    safeSelection,
+    selection,
+    setSelection,
+    actionFocus,
+    setActionFocus,
+    extension,
+    setMenu,
+  ]);
   function restoreList(previous: Menu, search: Draft, index: number) {
     const menuId = ++serial.current;
-    if (previous.kind === 'collab') {
+    if (previous.kind === 'collab' || previous.kind === 'tasks') {
       const id = rowIdentity(panel?.options?.[index]);
       if (id) previousRow.current = {menu: menuId, tab, filter, index, id};
     }
     setMenu({...previous, id: menuId, restoreTop: index === safeSelection ? dialog.previewOffset : 0});
     setQuery(search);
     setSelection(index);
+    setActionFocus(0);
     setCodeOffset(0);
   }
 
@@ -182,10 +241,27 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
   function choose(index: number) {
     if (!extension && menu && menu.id !== serial.current) return;
     if (panel?.readonly) {
-      closeMenu();
+      if (!panel.footerActions?.length) closeMenu();
       return;
     }
     const option = panel?.options?.[index];
+    if (!extension && menu?.kind === 'taskLog') {
+      if (menu.jobAnchorEvicted) {
+        if (option?.logLineId !== undefined && index !== safeSelection) {
+          setMenu((cur) =>
+            cur?.id === menu.id
+              ? {...cur, jobFollow: false, jobAnchorId: option.logLineId, jobAnchorEvicted: false}
+              : cur,
+          );
+          option.action?.();
+        } else {
+          panel?.footerActions?.find((a) => a.id === 'quote-line')?.action();
+        }
+        return;
+      }
+      option?.action?.();
+      return;
+    }
     if (!extension && menu?.kind === 'collab') {
       const back = () => restoreList(menu, query, index);
       if (option?.collabAgent) return inspectSubagent(option.collabAgent, back);
@@ -209,6 +285,16 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       void environmentDetail(entry).then((inspectText) => {
         setMenu((current) => (current?.id === id ? {...current, inspectText} : current));
       });
+      return;
+    }
+    if (!extension && menu?.kind === 'tasks' && option?.jobId !== undefined) {
+      openTaskLog(option.jobId, () => restoreList(menu, query, index));
+      return;
+    }
+    if (!extension && option?.inlineActions?.length) {
+      const focusIdx = resolveActionFocus(option.inlineActions, actionFocus);
+      const act = option.inlineActions[focusIdx];
+      if (act && !act.disabled) act.action();
       return;
     }
     if (menu?.kind === 'tools' && option?.toolItem && !extension) {
@@ -294,7 +380,9 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     option.action();
     if (!extension && option.keepOpen && menu && (menu.kind === 'peers' || menu.kind === 'actions')) {
       setMenu((next) =>
-        next && next !== menu && ['peerName', 'peerMessage', 'actions', 'handoff'].includes(next.kind)
+        next &&
+        next !== menu &&
+        ['peerName', 'peerMessage', 'peerPolicy', 'actions', 'handoff'].includes(next.kind)
           ? {...next, back: () => restoreList(menu, query, index)}
           : next,
       );
@@ -328,6 +416,14 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
     if (menu && !extension && panel.codeOffset !== undefined && modal) {
       const {viewer, setViewer} = dialog;
       if (key.ctrl && input.toLowerCase() === 'f') {
+        if (!viewer && menu.kind === 'taskLog' && menu.jobFollow !== false) {
+          const anchorId = panel.options?.[safeSelection]?.logLineId;
+          setMenu((cur) =>
+            cur?.id === menu.id
+              ? {...cur, jobFollow: false, jobAnchorId: anchorId, jobAnchorEvicted: false}
+              : cur,
+          );
+        }
         setViewer(viewer ? undefined : {id: menu.id, query: draft(), index: 0});
         return;
       }
@@ -349,7 +445,26 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
             index: next.text === viewer.query.text ? viewer.index : 0,
           });
         }
-      } else if (!key.ctrl && !key.meta && input === 'c') {
+      } else if (
+        panel.footerActions?.length &&
+        !key.return &&
+        !key.escape &&
+        !key.tab &&
+        !key.ctrl &&
+        !key.meta &&
+        !key.super &&
+        key.eventType !== 'repeat' &&
+        input.length === 1
+      ) {
+        const matched = panel.footerActions.find(
+          (act) => act.key && act.key.toLowerCase() === input.toLowerCase(),
+        );
+        if (matched) {
+          matched.action();
+          return;
+        }
+      }
+      if (!viewer && !key.ctrl && !key.meta && !key.super && input === 'c') {
         if (menu.loading || !panel.options?.length || key.eventType === 'repeat') return;
         const copied = () => showFeedback(tr('已复制全文', 'Copied full text'), 'success');
         if (menu.fullDiff) {
@@ -366,8 +481,13 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
             .finally(() => {
               if (copyingDiff.current === menu.id) copyingDiff.current = undefined;
             });
-        } else
-          copyText(menu.sourceText ?? panel.options.map((row) => cleanText(row.label)).join('\n'), copied);
+        } else {
+          const text =
+            menu.kind === 'taskLog'
+              ? (taskLogSourceText ?? '')
+              : (menu.sourceText ?? panel.options.map((row) => cleanText(row.label)).join('\n'));
+          copyText(text, copied);
+        }
         return;
       }
     }
@@ -450,6 +570,41 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       setCodeOffset((old) =>
         clamp(old + (key.leftArrow ? -8 : 8), 0, Math.max(0, longestCodeWidth - modal.bodyWidth)),
       );
+    } else if (
+      !extension &&
+      !panel.search &&
+      !panel.field &&
+      panel.options?.[safeSelection]?.inlineActions?.length &&
+      (key.leftArrow || key.rightArrow)
+    ) {
+      const acts = panel.options[safeSelection]!.inlineActions!;
+      const enabled = acts.flatMap((a, i) => (a.disabled ? [] : [i]));
+      if (enabled.length) {
+        const cur = resolveActionFocus(acts, actionFocus);
+        const pos = Math.max(0, enabled.indexOf(cur));
+        const nextIdx = enabled[(pos + (key.leftArrow ? -1 : 1) + enabled.length) % enabled.length]!;
+        setActionFocus(nextIdx);
+      }
+    } else if (
+      !extension &&
+      !panel.search &&
+      !panel.field &&
+      panel.codeOffset === undefined &&
+      panel.footerActions?.length &&
+      !key.return &&
+      !key.escape &&
+      !key.tab &&
+      !key.ctrl &&
+      !key.meta &&
+      !key.super &&
+      key.eventType !== 'repeat' &&
+      input.length === 1 &&
+      panel.footerActions.some((act) => act.key && act.key.toLowerCase() === input.toLowerCase())
+    ) {
+      const matched = panel.footerActions.find(
+        (act) => act.key && act.key.toLowerCase() === input.toLowerCase(),
+      );
+      matched?.action();
     } else if (panel.field && modal) {
       if (menu?.kind === 'peerName' && !extension) {
         if (!key.return) setField((old) => edit(old, input, key, modal.bodyWidth));
@@ -545,17 +700,8 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       else if (extension?.method !== 'input' || !key.return)
         setField((old) => edit(old, input, key, modal.bodyWidth));
     } else if (key.return) {
+      if (menu?.kind === 'queue' && key.eventType === 'repeat') return;
       choose(safeSelection);
-    } else if (
-      menu?.kind === 'plan' &&
-      !key.shift &&
-      key.eventType !== 'repeat' &&
-      !key.ctrl &&
-      !key.meta &&
-      ['a', 's', 'v', 'c', 'q'].includes(input.toLowerCase())
-    ) {
-      const keyMap: Record<string, number> = {a: 0, s: 1, v: 2, c: 3, q: 4};
-      choose(keyMap[input.toLowerCase()]!);
     } else if (
       key.upArrow ||
       key.downArrow ||
@@ -576,7 +722,25 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
               : key.home
                 ? -maxSel
                 : maxSel;
-      setSelection((old) => clamp(clamp(old, 0, maxSel) + delta, 0, maxSel));
+      const next = clamp(clamp(selection, 0, maxSel) + delta, 0, maxSel);
+      if (next !== selection) setActionFocus(0);
+      setSelection(next);
+      if (!extension && menu?.kind === 'taskLog') {
+        if (key.end) {
+          setMenu((cur) =>
+            cur?.id === menu.id
+              ? {...cur, jobFollow: true, jobAnchorId: undefined, jobAnchorEvicted: false}
+              : cur,
+          );
+        } else {
+          const anchorId = panel.options?.[next]?.logLineId;
+          setMenu((cur) =>
+            cur?.id === menu.id
+              ? {...cur, jobFollow: false, jobAnchorId: anchorId, jobAnchorEvicted: false}
+              : cur,
+          );
+        }
+      }
     } else if (panel.search && modal) {
       // Typing '@' again at the empty root of the file picker inserts a literal '@' and closes the picker.
       if (menu?.kind === 'files' && !query.text && !menu.folder && input === '@' && !key.ctrl && !key.meta) {

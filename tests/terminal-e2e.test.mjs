@@ -77,6 +77,10 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
         profile=pathlib.Path(home+'/.pi/agent/pi-chat')
         profile.mkdir(parents=True)
         (profile/'peer.json').write_text('{"policy":"off"}')
+    if sys.argv[1] == 'invalid-peer':
+        profile=pathlib.Path(home+'/.pi/agent/pi-chat')
+        profile.mkdir(parents=True)
+        (profile/'peer.json').write_text('{broken')
     if sys.argv[1] == 'failed':
         pathlib.Path(home+'/blocked').touch()
         env['PI_CHAT_PEERS_DIR'] = home+'/blocked/peers'
@@ -379,6 +383,9 @@ for line in sys.stdin:
                 assert proc.wait(timeout=6)==0
                 sys.exit(0)
             if sys.argv[1] in ('startup-queue','startup-queue-error'):
+                if sys.argv[1]=='startup-queue':
+                    resize(30, 50)
+                    os.kill(proc.pid,signal.SIGWINCH)
                 gate.touch()
                 expect('Mock Model')
                 prompt = 'queue-error-test' if sys.argv[1]=='startup-queue-error' else 'first-prompt'
@@ -398,9 +405,15 @@ for line in sys.stdin:
                 send(b'/queue')
                 expect('/queue')
                 send(b'\r')
-                expect('Edit / move')
-                send(b'\r')
                 expect('Send now')
+                if sys.argv[1]=='startup-queue':
+                    # Skip disabled movement buttons to focus Send, then reopen.
+                    send(b'\x1b[C')
+                    expect('Send now')
+                    send(b'\x1b')
+                    expect('Queue 1')
+                    send(b'\x1b[A')
+                    expect('Local follow-up')
                 send(b'\r')
                 expect('pending-prompt')
                 assert len(sent.read_text().splitlines())==1
@@ -706,7 +719,7 @@ for line in sys.stdin:
                 send(b'\x1b[B')
                 time.sleep(.15)
             send(b'\r')
-            screen=expect('Choose fork point')
+            screen=expect('Choose a prompt')
             if b'Other prompt' not in screen: expect('Other prompt')
             send(b'\x1b')
             expect('Sample answer')
@@ -725,18 +738,39 @@ for line in sys.stdin:
             expect('\x1b[?1049l')
             assert proc.wait(timeout=6)==0
             sys.exit(0)
-        if sys.argv[1] not in ('off','workbench','draft'):
-            expect('Enable and ask each time',20)
+        if sys.argv[1] in ('confirm','preferences','failed'):
+            expect('pi-chat pi',20)
             assert not list(pathlib.Path(home+'/peers').glob('*'))
+            send(b'/window')
+            expect('/window')
+            send(b'\r')
+            expect('Enable collaboration')
+            send(b'\r')
+            expect('Enable and ask each time')
             if sys.argv[1]=='preferences':
                 send(b'\x1b[B')
                 expect('Stay off')
-            send(b'\x1b' if sys.argv[1]=='skip' else b'\r')
+            send(b'\r')
+        if sys.argv[1]=='invalid-peer':
+            screen = expect('Window collaboration config invalid',20)
+            assert not list(pathlib.Path(home+'/peers').glob('*'))
+            assert b'Enable and ask each time' not in screen
+            send(b'/window')
+            expect('/window')
+            send(b'\r')
+            expect('Fix collaboration config')
+            send(b'\x1b')
+            expect('pi-chat pi')
+            send(b'\x11')
+            expect('\x1b[?1049l')
+            assert proc.wait(timeout=6)==0
+            sys.exit(0)
         if sys.argv[1]=='workbench':
             screen = expect('pi-chat pi',20)
             assert 'What’s new'.encode() not in screen
             assert not list(profile.glob('seen-*'))
-            if b'Session details' not in screen: expect('Session details')
+            assert b'Session details' not in screen
+            assert '◷'.encode() in screen and '◷ Sessions'.encode() not in screen
             # Open the footer menu at the right edge of the 100x30 workbench.
             send(b'/code-review')
             expect('/code-review')
@@ -761,7 +795,39 @@ for line in sys.stdin:
             send(b'\x1b')
             expect('pi-chat pi')
             send(b'\x1b[<0;95;29M\x1b[<0;95;29m')
-            expect('More actions')
+            menu_screen = expect('Environment & extensions')
+            assert b'Search sessions' not in menu_screen
+            send(b'\x1b')
+            expect('pi-chat pi')
+            send(b'\x1bOP')
+            expect('Essentials')
+            send(b'\t')
+            expect('All bindings')
+            send(b'\x1b')
+            expect('pi-chat pi')
+            send(b'/bg printf "job-line-one\\nhttp://localhost:4321\\n"')
+            expect('4321')
+            send(b'\r')
+            expect('/tasks')
+            send(b'/tasks')
+            expect('/tasks')
+            send(b'\r')
+            expect('#1 printf')
+            send(b'\r')
+            log_screen = expect('Copy URL')
+            assert b'job-line-one' in log_screen
+            send(b'\x06')
+            expect('End find')
+            send(b'job-line-one')
+            expect('1/1')
+            send(b'\x1b')
+            expect('Copy URL')
+            send(b'u')
+            expect('\x1b]52;c;aHR0cDovL2xvY2FsaG9zdDo0MzIx')
+            send(b'q')
+            expect('> job-line-one')
+            send(b'\x1b')
+            time.sleep(.08)
             send(b'\x1b')
             expect('pi-chat pi')
             send(b'/inspect')
@@ -842,9 +908,9 @@ for line in sys.stdin:
             expect('pi-chat pi')
         elif sys.argv[1]=='draft':
             expect('saved-draft-before-update',20)
-            send(b'\x1b[<0;9;26M\x1b[<32;15;26M\x1b[<0;15;26m')
+            send(b'\x1b[<0;9;27M\x1b[<32;15;27M\x1b[<0;15;27m')
             expect('\x1b[7m')
-            send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
+            send(b'\x1b[<2;12;27M\x1b[<2;12;27m')
             expect('Select all')
             send(b'\x1b[<0;28;13M\x1b[<0;28;13m')
             expect('\x1b]52;c;c2F2ZWQt\x1b\\')  # saved-
@@ -856,7 +922,7 @@ for line in sys.stdin:
             expect('saved-')
             send(b'\x1b[3~')
             expect('draft-before-update')
-            send(b'\x1b[<2;12;26M\x1b[<2;12;26m')
+            send(b'\x1b[<2;12;27M\x1b[<2;12;27m')
             expect('Select all')
             send(b'\x1b[<0;28;15M\x1b[<0;28;15m')
             expect('\x1b[7m')
@@ -864,15 +930,15 @@ for line in sys.stdin:
             expect('replacement')
             send(b'\x1b[200~\nrow2\nrow3\nrow4\nrow5\nrow6\nrow7\nrow8\x1b[201~')
             expect('row8')
-            send(b'\x1b[<64;14;25M'*4)
+            send(b'\x1b[<64;14;26M'*4)
             expect('eplacement')
-            send(b'\x1b[<65;14;25M'*4)
+            send(b'\x1b[<65;14;26M'*4)
             expect('ow4')
             # Hold above the input until the first line scrolls into the selection.
-            send(b'\x1b[<0;13;26M\x1b[<32;9;21M')
+            send(b'\x1b[<0;13;27M\x1b[<32;9;22M')
             expect('eplacement↵')  # Ink may reuse the leading 'r' from row2.
-            send(b'\x1b[<0;9;21m')
-            send(b'\x1b[<2;12;23M\x1b[<2;12;23m')
+            send(b'\x1b[<0;9;22m')
+            send(b'\x1b[<2;12;24M\x1b[<2;12;24m')
             expect('Select all')
             send(b'\x1b[<0;28;14M\x1b[<0;28;14m')
             import base64
@@ -1026,6 +1092,7 @@ for line in sys.stdin:
 for (const mode of [
   'off',
   'skip',
+  'invalid-peer',
   'confirm',
   'preferences',
   'failed',

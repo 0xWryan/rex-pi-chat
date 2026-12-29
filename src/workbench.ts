@@ -147,6 +147,9 @@ export function rowIdentity(row?: Choice) {
     row?.collabAgent?.id ??
     row?.toolItem?.id ??
     row?.diffFile?.path ??
+    (row?.queueItemId !== undefined ? 'queue:' + row.queueItemId : undefined) ??
+    (row?.jobId !== undefined ? 'job:' + row.jobId : undefined) ??
+    (row?.logLineId !== undefined ? 'log:' + row.logLineId : undefined) ??
     row?.label
   );
 }

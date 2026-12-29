@@ -74,7 +74,6 @@ type ScreenActions = {
   sideRunning?: boolean;
   onSide?: () => void;
   onLatest: () => void;
-  onInspect: () => void;
   onSearchSessions: () => void;
   onProject: () => void;
   onPeerSettings: () => void;
@@ -85,6 +84,7 @@ type ScreenActions = {
   onChooseMention: (index: number) => void;
   onCloseMenu: () => void;
   onChooseMenu: (index: number) => void;
+  onNavigateMenu: (index: number) => void;
   onSessionTab: (index: number) => void;
   onSearchClick: (pt: Point) => void;
   onFieldClick: (pt: Point) => void;
@@ -111,6 +111,7 @@ type ScreenProps = {
   palette: typeof color;
   pointer: Pointer;
   listenStatus: ReturnType<PeerListener['snapshot']>['status'];
+  peerInvalid?: boolean;
   focus: 'draft' | 'tools' | 'subagents';
   toolFocus?: string;
   feedback?: Feedback;
@@ -144,6 +145,7 @@ export function ChatScreen(props: ScreenProps) {
     palette,
     pointer,
     listenStatus,
+    peerInvalid,
     focus,
     toolFocus,
     feedback,
@@ -167,7 +169,7 @@ export function ChatScreen(props: ScreenProps) {
   } = props;
   const {chat, state, items, sessionEditor, dialog, queue, viewport, completions, workspace} = context;
   const {highlight, modalHighlight} = terminalInput;
-  const {setSelection} = dialog;
+  const {actionFocus} = dialog;
   const {value, files, startupSend} = sessionEditor;
   const {localQueue, paused} = queue;
   const {
@@ -236,7 +238,6 @@ export function ChatScreen(props: ScreenProps) {
       onReview: () => callbacksRef.current.onReview?.(),
       onSide: () => callbacksRef.current.onSide?.(),
       onLatest: () => callbacksRef.current.onLatest(),
-      onInspect: () => callbacksRef.current.onInspect(),
       onSearchSessions: () => callbacksRef.current.onSearchSessions(),
       onProject: () => callbacksRef.current.onProject(),
       onPeerSettings: () => callbacksRef.current.onPeerSettings(),
@@ -247,6 +248,7 @@ export function ChatScreen(props: ScreenProps) {
       onChooseMention: (index: number) => callbacksRef.current.onChooseMention(index),
       onCloseMenu: () => callbacksRef.current.onCloseMenu(),
       onChooseMenu: (index: number) => callbacksRef.current.onChooseMenu(index),
+      onNavigateMenu: (index: number) => callbacksRef.current.onNavigateMenu(index),
       onSessionTab: (index: number) => callbacksRef.current.onSessionTab(index),
       onSearchClick: (pt: Point) => callbacksRef.current.onSearchClick(pt),
       onFieldClick: (pt: Point) => callbacksRef.current.onFieldClick(pt),
@@ -382,6 +384,7 @@ export function ChatScreen(props: ScreenProps) {
               overlayRect={overlayRect}
               setupHint={ready && !hasSelectedModel(activeModel)}
               listenStatus={listenStatus}
+              peerInvalid={peerInvalid}
               onAction={ui.onRowAction}
               onJumpRow={ui.onJumpRow}
               onModel={ui.onModel}
@@ -435,6 +438,7 @@ export function ChatScreen(props: ScreenProps) {
                   {showWidgetDock && <ExtensionWidgets widgets={aboveWidgets} width={w} theme={palette} />}
                 </Box>
               ))}
+            <Row width={w} />
             <StatusBar
               width={w}
               hidden={Boolean(modal)}
@@ -471,7 +475,6 @@ export function ChatScreen(props: ScreenProps) {
               onInsertQuote={ui.insertQuote}
               onSubagents={ui.onSubagents}
               onQueue={ui.onQueue}
-              onInspect={ready && focus === 'draft' ? ui.onInspect : undefined}
               onLatest={ui.onLatest}
               onStop={ui.onStop}
             />
@@ -500,7 +503,6 @@ export function ChatScreen(props: ScreenProps) {
                 onManage={ui.onManage}
               />
             )}
-            <Row width={w} />
             <FooterBar
               onPeerSettings={listenStatus === 'auto' ? ui.onPeerSettings : undefined}
               mode={uiSettings.statusLine}
@@ -560,6 +562,7 @@ export function ChatScreen(props: ScreenProps) {
           <DialogPanel
             panel={panel}
             selected={safeSelection}
+            focusedAction={actionFocus}
             metrics={modal}
             fieldView={panelFieldView}
             searchView={panelSearchView}
@@ -568,7 +571,7 @@ export function ChatScreen(props: ScreenProps) {
             onSessionTab={ui.onSessionTab}
             onNew={ui.onNew}
             onMore={ui.onMore}
-            onNavigate={setSelection}
+            onNavigate={ui.onNavigateMenu}
             onClose={ui.onCloseMenu}
             onChoose={ui.onChooseMenu}
             onSearch={ui.onSearchClick}

@@ -141,11 +141,51 @@ export function peerChoices(
     rename: () => void;
     reply: (peer: PeerInfo, reply: string) => void;
     openSplit?: () => void;
+    peerPrompt?: {kind: 'firstRun' | 'invalid'; open: () => void};
     serial?: {current: number};
   },
 ): Choice[] {
   const {chat, selfName, peerServer, listenStatus, noListener, showOptions, showFeedback, serial} = actions;
+  const promptChoice: Choice[] = actions.peerPrompt
+    ? [
+        actions.peerPrompt.kind === 'invalid'
+          ? {
+              group: tr('窗口协作', 'Window collaboration'),
+              label: tr('修复协作配置', 'Fix collaboration config'),
+              detail: tr('配置异常', 'Invalid'),
+              tone: 'warning',
+              keepOpen: true,
+              preview: [
+                tr('窗口协作配置无法读取或格式异常', 'Window collaboration config is unreadable or invalid'),
+                tr(
+                  '为保证安全，本机监听已保持关闭。按 Enter 重新选择并保存策略。',
+                  'Listening stays off for safety. Press Enter to choose and save a policy.',
+                ),
+              ],
+              action: actions.peerPrompt.open,
+            }
+          : {
+              group: tr('窗口协作', 'Window collaboration'),
+              label: tr('开启窗口协作', 'Enable collaboration'),
+              detail: tr('当前关闭', 'Off'),
+              keepOpen: true,
+              preview: [
+                tr('本机窗口协作说明', 'About local window collaboration'),
+                tr(
+                  '开启后其他本机窗口可见名称、目录、分支与状态；接收任务和共享回复仍需逐次确认。',
+                  'Other local windows can see name, folder, branch and status. Incoming tasks and replies still ask every time.',
+                ),
+                tr(
+                  '关闭监听时仍可主动向其他在线窗口发送任务。',
+                  'You can still send tasks while listening is off.',
+                ),
+              ],
+              action: actions.peerPrompt.open,
+            },
+      ]
+    : [];
   return [
+    ...promptChoice,
     {
       group: tr('当前窗口', 'This window'),
       label: '@' + selfName,

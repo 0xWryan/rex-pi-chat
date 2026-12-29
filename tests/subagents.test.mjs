@@ -879,7 +879,8 @@ test('layoutFor reserves dockHeight cleanly and clampDragPoint stops above dock'
   const docked = layoutFor(100, 30, 1, false, 11);
   assert.equal(docked.dockHeight, 11);
   assert.equal(docked.dockY, docked.chatY + docked.chatRows);
-  assert.equal(docked.dockY + docked.dockHeight, docked.statusY);
+  assert.equal(docked.dockY + docked.dockHeight + 1, docked.statusY);
+  assert.equal(docked.chatRows, 11);
 
   // Too short terminal collapses dock to 0 so chat keeps space
   const cramped = layoutFor(100, 14, 1, false, 11);

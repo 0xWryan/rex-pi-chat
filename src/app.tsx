@@ -102,7 +102,10 @@ export function App({
   const [{server: peerServer, status: listenStatus, policy, temporary}, setListener] = useState(
     listener.snapshot,
   );
-  const peerIntro = useRef(!listener.override && (listener.initial.firstRun || listener.initial.invalid));
+  const [peerInvalid, setPeerInvalid] = useState(
+    () => !listener.override && Boolean(listener.initial.invalid),
+  );
+  const invalidPeerNotified = useRef(false);
   const state = useSyncExternalStore(chat.subscribe, chat.snapshot);
   const {columns, rows: height} = useWindowSize();
   const {exit} = useApp();
@@ -264,7 +267,6 @@ export function App({
     sessionEditor,
     Boolean((menu && !menu.sideQuestion) || state.dialog || planMode),
     showFeedback,
-    showOptions,
   );
   const {localQueue, setPaused, leaveSession, hasPending} = queue;
   useLayoutEffect(() => {
@@ -473,13 +475,16 @@ export function App({
   const tab = menu?.tab ?? (menu?.kind === 'archive' ? 3 : 0);
   const archivedTab = tab === 3;
   const historySearch = menu?.kind === 'sessions' || menu?.kind === 'archive' || menu?.kind === 'dashboard';
+  const helpTabs = useMemo(() => [tr('常用快捷键', 'Essentials'), tr('全部键位', 'All bindings')], []);
   const tabLabels = historySearch
     ? sessionTabs
     : menu?.kind === 'diff' && !menu.turnReview
       ? diffLabels
       : menu?.kind === 'tools'
         ? toolTabs
-        : undefined;
+        : menu?.kind === 'help'
+          ? helpTabs
+          : undefined;
   const historyKind = menu?.kind;
   useEffect(() => {
     if (!historySearch || !filter || !historyKind) return;
@@ -609,32 +614,35 @@ export function App({
     clearFeedback,
     runBuiltin: (cmd, arg) => runBuiltin(cmd, arg),
   });
-  const {choices, runJob, jobs} = useWorkbenchMenus(actionContext, {
-    activeSession,
-    sessions,
-    sessionChoices,
-    historySearch,
-    changeArchive,
-    pickWorkspace,
-    ctxGauge,
-    listenStatus,
-    policy,
-    hasActiveTool,
-    tab,
-    collabRun,
-    collabRuns,
-    manageAttachments,
-    pickAttachment,
-    newSession,
-    openPeerSettings,
-    uiSettingsRef,
-    updateUiSettings,
-    selectThemePreset,
-    insertQuote,
-    copyText,
-    openMenu: (kind) => openMenu(kind),
-    planWarning: () => planWarning(),
-  });
+  const {choices, runJob, jobs, openActionsMenu, openTaskLog, taskLogInfo, queueInfo} = useWorkbenchMenus(
+    actionContext,
+    {
+      activeSession,
+      sessions,
+      sessionChoices,
+      historySearch,
+      changeArchive,
+      confirmArchive: (session, back) => confirmArchive(session, back),
+      pickWorkspace,
+      ctxGauge,
+      listenStatus,
+      policy,
+      hasActiveTool,
+      tab,
+      collabRun,
+      collabRuns,
+      manageAttachments,
+      newSession,
+      openPeerSettings,
+      uiSettingsRef,
+      updateUiSettings,
+      selectThemePreset,
+      insertQuote,
+      copyText,
+      openMenu: (kind) => openMenu(kind),
+      planWarning: () => planWarning(),
+    },
+  );
   const {panel, modal, scrollPreview, safeSelection, panelFieldView, panelSearchView, longestCodeWidth} =
     useDialogLayout({
       chat,
@@ -644,6 +652,8 @@ export function App({
       viewport,
       completions,
       choices,
+      taskLogInfo,
+      queueInfo,
       historySearch,
       historyHits,
       filter,
@@ -668,6 +678,8 @@ export function App({
     setFocus,
     setOffset,
     inspectSubagent,
+    openTaskLog,
+    taskLogSourceText: taskLogInfo.sourceText,
   });
   const {newFromHub, sessionMore, storedSession, confirmArchive} = useSessionActions(actionContext, {
     historySearch,
@@ -714,6 +726,7 @@ export function App({
     const save = (next: PeerPolicy, scope: PeerScope) => {
       void listener.save(next, scope).then(({saved, state}) => {
         setListener(state);
+        if (saved && scope === 'default') setPeerInvalid(false);
         if (!saved) {
           if (scope === 'sync')
             return showFeedback(
@@ -756,14 +769,20 @@ export function App({
     });
   }
 
-  const showPeerIntro = useEffectEvent(() => openPeerSettings(true));
+  const notifyInvalidPeer = useEffectEvent(() =>
+    showFeedback(
+      tr(
+        '窗口协作配置异常，已保持关闭监听 · /window 或 F2 修复',
+        'Window collaboration config invalid; listener off · /window or F2',
+      ),
+      'warning',
+    ),
+  );
   useEffect(() => {
-    if (!ready || extension || menu || small || startupSend) return;
-    if (peerIntro.current) {
-      peerIntro.current = false;
-      showPeerIntro();
-    }
-  }, [ready, extension, menu, small, startupSend]);
+    if (!ready || !peerInvalid || invalidPeerNotified.current) return;
+    invalidPeerNotified.current = true;
+    notifyInvalidPeer();
+  }, [ready, peerInvalid]);
 
   function editWindowName() {
     setField(draft(peerName()));
@@ -777,6 +796,12 @@ export function App({
 
   function peerActions(peers: PeerInfo[]) {
     const selfName = peerName();
+    const pref = listener.override ? undefined : listener.preference();
+    const peerPrompt = pref?.invalid
+      ? {kind: 'invalid' as const, open: () => openPeerSettings(false)}
+      : pref?.firstRun
+        ? {kind: 'firstRun' as const, open: () => openPeerSettings(true)}
+        : undefined;
     return peerChoices(peers, {
       chat,
       selfName,
@@ -787,6 +812,7 @@ export function App({
       showFeedback,
       serial,
       openSplit: workspace ? openRexSplit : undefined,
+      peerPrompt,
       message: (peer) => {
         peerTargetRef.current = peer;
         openMenu('peerMessage');
@@ -1158,8 +1184,8 @@ export function App({
       quitArmedAtRef.current = Date.now();
       showFeedback(
         tr(
-          '有任务、队列或草稿 · 2 秒内再按 Ctrl+Q 确认退出',
-          'Work or drafts pending · Press Ctrl+Q again within 2s to quit',
+          '2 秒内再按 Ctrl+Q 退出 · 有任务、队列或草稿',
+          'Ctrl+Q again in 2s to quit · Work or drafts pending',
         ),
         'warning',
       );
@@ -1367,7 +1393,7 @@ export function App({
           showFeedback(
             hasDraft
               ? tr('再按一次 Esc 清空草稿', 'Esc again to clear draft')
-              : tr('再按一次 Esc 打开 Rewind 检查点', 'Esc again to rewind'),
+              : tr('再按一次 Esc 从历史提问创建分支', 'Esc again to branch from a prompt'),
           );
         }
       }
@@ -1495,17 +1521,31 @@ export function App({
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),
     onLatest: () => setOffset(undefined),
-    onInspect: () => openMenu('inspect'),
     onSearchSessions: () => openMenu('sessions'),
     onProject: () => void pickWorkspace(),
     onPeerSettings: () => openPeerSettings(false),
-    onActions: () => openMenu('actions'),
+    onActions: () => {
+      if (state.state?.sessionId) void chat.refreshSessions();
+      openActionsMenu();
+    },
     onNew: newFromHub,
     onMore: sessionMore,
     onChooseSlash: (index: number) => chooseSlash(index),
     onChooseMention: (index: number) => chooseMention(index),
     onCloseMenu: closeMenu,
     onChooseMenu: choose,
+    onNavigateMenu: (index: number) => {
+      if (index !== visibleDialog.selection) visibleDialog.setActionFocus(0);
+      visibleDialog.setSelection(index);
+      if (!extension && menu?.kind === 'taskLog') {
+        const anchorId = panel?.options?.[index]?.logLineId;
+        setMenu((cur) =>
+          cur?.id === menu.id
+            ? {...cur, jobFollow: false, jobAnchorId: anchorId, jobAnchorEvicted: false}
+            : cur,
+        );
+      }
+    },
     onSessionTab: (index: number) => {
       if (!menu || !tabLabels || extension || tab === index) return;
       setMenu({...menu, tab: index});
@@ -1538,6 +1578,7 @@ export function App({
       palette={palette}
       pointer={pointer}
       listenStatus={listenStatus}
+      peerInvalid={peerInvalid}
       focus={focus}
       toolFocus={toolFocus}
       feedback={feedback}

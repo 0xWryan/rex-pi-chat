@@ -3,9 +3,14 @@ import type {Chat} from './chat.js';
 import {type Attachment, maxBytes} from './attachments.js';
 import {draft} from './editor.js';
 import {tr} from './locale.js';
-import type {Choice} from './panels.js';
-import {oneLine} from './text.js';
 import type {ShowFeedback, useSessionEditor} from './use-session-editor.js';
+
+export type PendingItem = {
+  id: number;
+  session: string;
+  text: string;
+  files: Attachment[];
+};
 
 export function usePendingQueue(
   chat: Chat,
@@ -13,7 +18,6 @@ export function usePendingQueue(
   editor: ReturnType<typeof useSessionEditor>,
   blocked: boolean,
   showFeedback: ShowFeedback,
-  showOptions: (kind: 'queue', options: Choice[], description?: string) => void,
 ) {
   const {
     value,
@@ -26,9 +30,11 @@ export function usePendingQueue(
     clearDraftOrRestoreStash,
   } = editor;
   const sessionId = state.state?.sessionId;
-  type Pending = {session: string; text: string; files: Attachment[]};
-  const [pending, setPending] = useState<Pending[]>([]);
-  const sending = useRef(new WeakSet<Pending>());
+  const nextId = useRef(0);
+  const [pending, setPending] = useState<PendingItem[]>([]);
+  const pendingRef = useRef<PendingItem[]>(pending);
+  pendingRef.current = pending;
+  const sending = useRef(new Set<number>());
   const [pausedSessions, setPausedSessions] = useState(() => new Set<string>());
   const paused = Boolean(sessionId && pausedSessions.has(sessionId));
   function setPaused(on: boolean, id = sessionId) {
@@ -43,8 +49,14 @@ export function usePendingQueue(
   }
   const localQueue = useMemo(() => pending.filter((p) => p.session === sessionId), [pending, sessionId]);
 
+  function updatePending(updater: (old: PendingItem[]) => PendingItem[]) {
+    const next = updater(pendingRef.current);
+    pendingRef.current = next;
+    setPending(next);
+  }
+
   function leaveSession(old: string) {
-    if (pending.some((p) => p.session === old)) setPaused(true, old);
+    if (pendingRef.current.some((p) => p.session === old)) setPaused(true, old);
   }
 
   function enqueue() {
@@ -55,11 +67,12 @@ export function usePendingQueue(
         'warning',
       );
     if (
-      pending.length >= 32 ||
-      [...pending.flatMap((p) => p.files), ...files].reduce((n, f) => n + f.size, 0) > maxBytes
+      pendingRef.current.length >= 32 ||
+      [...pendingRef.current.flatMap((p) => p.files), ...files].reduce((n, f) => n + f.size, 0) > maxBytes
     )
       return showFeedback(tr('队列已满', 'Queue full'), 'warning');
-    setPending((old) => [...old, {session: sessionId, text: value.text, files}]);
+    const item: PendingItem = {id: ++nextId.current, session: sessionId, text: value.text, files};
+    updatePending((old) => [...old, item]);
     setAttachments((old) => {
       const next = new Map(old);
       next.delete(fileKey);
@@ -69,7 +82,7 @@ export function usePendingQueue(
     showFeedback(tr('已排队 · /queue 管理', 'Queued · /queue'));
   }
 
-  function canSendPending(p: Pending) {
+  function canSendPending(p: PendingItem) {
     const live = chat.snapshot();
     if (chat.planning || live.state?.sessionId !== p.session) return false;
     const input = live.state?.model?.input;
@@ -83,51 +96,65 @@ export function usePendingQueue(
     }
     return true;
   }
-  function queueActions(p: Pending) {
-    const remove = () => setPending((old) => old.filter((x) => x !== p));
-    const move = (delta: number) =>
-      setPending((old) => {
-        const other = localQueue[localQueue.indexOf(p) + delta];
-        return other ? old.map((x) => (x === p ? other : x === other ? p : x)) : old;
-      });
-    showOptions(
-      'queue',
-      [
-        {
-          label: tr('取回编辑', 'Edit'),
-          action: () => {
-            if (sending.current.has(p) || chat.snapshot().state?.sessionId !== p.session) return;
-            if (attachmentsRef.current.get(fileKey)?.length || currentValue.current.text)
-              return showFeedback(tr('请先清空输入框', 'Clear the draft first'), 'warning');
-            sending.current.add(p);
-            remove();
-            setValue(draft(p.text));
-            setAttachments((old) => new Map(old).set(fileKey, p.files));
-          },
-        },
-        {label: tr('上移', 'Move up'), action: () => move(-1)},
-        {label: tr('下移', 'Move down'), action: () => move(1)},
-        {
-          label: tr('立即发送', 'Send now'),
-          action: () => {
-            if (sending.current.has(p) || !canSendPending(p)) return;
-            sending.current.add(p);
-            setPaused(true);
-            remove();
-            const live = chat.snapshot();
-            const seq = live.draft?.sequence;
-            void (live.phase === 'working' ? chat.steer(p.text, p.files) : chat.prompt(p.text, p.files)).then(
-              (ok) => {
-                sending.current.delete(p);
-                if (!ok && chat.snapshot().draft?.sequence === seq) setPending((old) => [p, ...old]);
-              },
-            );
-          },
-        },
-        {label: tr('删除', 'Delete'), action: remove},
-      ],
-      oneLine(p.text),
+
+  function findOwned(id: number): PendingItem | undefined {
+    const liveSession = chat.snapshot().state?.sessionId;
+    if (!liveSession || sending.current.has(id)) return undefined;
+    return pendingRef.current.find((x) => x.id === id && x.session === liveSession);
+  }
+
+  function editPending(id: number): boolean {
+    const p = findOwned(id);
+    if (!p) return false;
+    if (attachmentsRef.current.get(fileKey)?.length || currentValue.current.text) {
+      showFeedback(tr('请先清空输入框', 'Clear the draft first'), 'warning');
+      return false;
+    }
+    sending.current.add(p.id);
+    updatePending((old) => old.filter((x) => x.id !== p.id));
+    setValue(draft(p.text));
+    setAttachments((old) => new Map(old).set(fileKey, p.files));
+    sending.current.delete(p.id);
+    return true;
+  }
+
+  function movePending(id: number, delta: -1 | 1): boolean {
+    const p = findOwned(id);
+    if (!p) return false;
+    const scoped = pendingRef.current.filter((x) => x.session === p.session);
+    const pos = scoped.findIndex((x) => x.id === p.id);
+    const other = scoped[pos + delta];
+    if (!other || sending.current.has(other.id)) return false;
+    updatePending((old) => old.map((x) => (x.id === p.id ? other : x.id === other.id ? p : x)));
+    return true;
+  }
+
+  function deletePending(id: number): boolean {
+    const p = findOwned(id);
+    if (!p) return false;
+    updatePending((old) => old.filter((x) => x.id !== p.id));
+    return true;
+  }
+
+  function sendPendingNow(id: number): boolean {
+    const p = findOwned(id);
+    if (!p || !canSendPending(p)) return false;
+    sending.current.add(p.id);
+    setPaused(true, p.session);
+    updatePending((old) => old.filter((x) => x.id !== p.id));
+    const live = chat.snapshot();
+    const seq = live.draft?.sequence;
+    void (live.phase === 'working' ? chat.steer(p.text, p.files) : chat.prompt(p.text, p.files)).then(
+      (ok) => {
+        sending.current.delete(p.id);
+        if (!ok && chat.snapshot().draft?.sequence === seq) updatePending((old) => [p, ...old]);
+      },
+      () => {
+        sending.current.delete(p.id);
+        if (chat.snapshot().draft?.sequence === seq) updatePending((old) => [p, ...old]);
+      },
     );
+    return true;
   }
 
   // Only pause on a new interruption or failure. Resuming while the notice is
@@ -143,11 +170,11 @@ export function usePendingQueue(
   }, [state.interruptedTurn]);
 
   function clearLocalQueue() {
-    setPending((old) => old.filter((p) => p.session !== sessionId));
+    updatePending((old) => old.filter((p) => p.session !== sessionId || sending.current.has(p.id)));
   }
 
-  const dispatch = useEffectEvent((p: Pending, interruptedTurn?: number) => {
-    if (paused || blocked || localQueue[0] !== p) return;
+  const dispatch = useEffectEvent((p: PendingItem, interruptedTurn?: number) => {
+    if (paused || blocked || sending.current.has(p.id) || localQueue[0]?.id !== p.id) return;
     const live = chat.snapshot();
     if (
       live.phase !== 'ready' ||
@@ -156,12 +183,21 @@ export function usePendingQueue(
       !canSendPending(p)
     )
       return;
-    setPending((old) => old.filter((x) => x !== p));
+    sending.current.add(p.id);
+    updatePending((old) => old.filter((x) => x.id !== p.id));
     const seq = live.draft?.sequence;
-    void chat.prompt(p.text, p.files).then((ok) => {
-      if (!ok) setPending((old) => [p, ...old]);
-      if (!ok || chat.snapshot().draft?.sequence !== seq) setPaused(true, p.session);
-    });
+    void chat.prompt(p.text, p.files).then(
+      (ok) => {
+        sending.current.delete(p.id);
+        if (!ok && chat.snapshot().draft?.sequence === seq) updatePending((old) => [p, ...old]);
+        if (!ok || chat.snapshot().draft?.sequence !== seq) setPaused(true, p.session);
+      },
+      () => {
+        sending.current.delete(p.id);
+        if (chat.snapshot().draft?.sequence === seq) updatePending((old) => [p, ...old]);
+        setPaused(true, p.session);
+      },
+    );
   });
   const head = localQueue[0];
   useEffect(() => {
@@ -175,7 +211,10 @@ export function usePendingQueue(
     paused,
     setPaused,
     enqueue,
-    queueActions,
+    editPending,
+    movePending,
+    deletePending,
+    sendPendingNow,
     leaveSession,
     clearLocalQueue,
     hasPending: pending.length > 0,

@@ -97,10 +97,11 @@ export function layoutFor(
   const inputRows = Math.min(Math.max(1, lines), rows >= 24 ? 5 : rows >= 15 ? 2 : 1);
   const formHeight = inputRows + 2 + Number(attachments);
   const footerY = rows - (rows >= 15 ? 2 : 1);
-  const formY = footerY - formHeight - 1;
+  const formY = footerY - formHeight;
   const chatY = rows >= 18 ? 1 : 0;
   const statusY = formY - 1;
-  const available = Math.max(0, statusY - chatY);
+  // Keep a blank row above the status line even when it has no activity.
+  const available = Math.max(0, statusY - 1 - chatY);
   const dockHeight = requestedDock > 0 && available >= requestedDock + 4 ? requestedDock : 0;
   const chatRows = Math.max(0, available - dockHeight);
   const dockY = chatY + chatRows;

@@ -14,7 +14,7 @@ On Linux desktops, install Zenity or KDialog for file selection, wl-clipboard or
 
 [Static screenshot of the command palette](https://raw.githubusercontent.com/0xWryan/rex-pi-chat/main/docs/assets/commands-en.png)
 
-Use **F3** for sessions, **F4** for task progress and results, `/window` for window management, **F5** for tool failures, **F6** for prompt history and **F7** to review Git changes. Customize F3–F10 under **F2 → Function keys** or use the [equivalent commands](docs/usage.en.md).
+Press **Ctrl+R** (or click `◷` in the footer) for sessions, **Ctrl+K** for all commands, **F2** for settings and **F1** for shortcuts (`Tab` for all bindings). Use `/diff` for Git changes and `/window` for local window collaboration. Function keys F3–F10 remain customizable under **F2 → Function keys** alongside [equivalent commands](docs/usage.en.md).
 
 ## Install and sign in
 
@@ -49,7 +49,7 @@ Ask “Where do the tests live in this project?” Press Esc to stop generation,
 
 ## Hand off a task
 
-On first launch, no listener or discovery record is created until you opt in. Choose **Enable and ask each time** or **Stay off** to save your preference. Esc leaves this window off and asks again next time. Windows in different projects can see each other and discover working directories. By default, each task, handoff, steering request or request to read a reply needs approval within 25 seconds. Only use `--peer-policy auto` if you trust all local peers.
+On first launch, local listening stays off quietly without a blocking prompt so you can start chatting right away. Open `/window` or **F2 → Window collaboration** when you want to opt in (corrupted config files keep listening off and show a non-blocking warning). Once enabled, windows in different projects can see each other and discover working directories. By default, each task, handoff, steering request or request to read a reply needs approval within 25 seconds. Only use `--peer-policy auto` if you trust all local peers.
 
 Open **F2 → Peer collaboration** to change the policy for this window and future launches. Existing windows keep their own policy. Compare the current and saved policies and use **Apply saved default** to adopt changes from another window. Enable auto-accept for this window only or save it for all projects. Both require an extra confirmation. Click **Peer:auto** (**P:auto** in narrow windows) in the footer to review the policy. Launch with `pi-chat --no-listen` to prevent discovery from startup, or `pi-chat --peer-policy confirm` to temporarily require approval. CLI overrides last for the current window only and take priority over saved preferences. You can still send tasks to other windows and use external tools.
 

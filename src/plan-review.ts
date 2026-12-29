@@ -1,6 +1,6 @@
 import {tr} from './locale.js';
 import {draft} from './editor.js';
-import {type Choice} from './panels.js';
+import {type Choice, type PanelAction} from './panels.js';
 import {cleanText} from './text.js';
 import {type RefObject} from 'react';
 import {type ActionContext} from './action-context.js';
@@ -38,7 +38,7 @@ type PlanActions = {
 export function createPlanReview(context: ActionContext, actions: PlanActions) {
   const {chat, sessionEditor, dialog, showFeedback, guardReady, setFocus} = context;
   const {setValue} = sessionEditor;
-  const {setCodeOffset, setSelection, setMenu, serial, showOptions} = dialog;
+  const {setCodeOffset, setSelection, setQuery, setMenu, serial} = dialog;
   const {pendingPlanReviewRef, setPlanMode, copyText} = actions;
   const sessionId = context.state.state?.sessionId;
   function inReviewSession() {
@@ -53,23 +53,30 @@ export function createPlanReview(context: ActionContext, actions: PlanActions) {
       showFeedback(tr('暂无可供审阅的方案内容', 'No plan to review'));
       return;
     }
-    const preview = [
-      tr('实施计划预览', 'Plan preview'),
-      tr(
-        'a 批准 · s 修改 · v 完整滚动 · c 复制 · Esc 退出',
-        'a Approve · s Edit · v View · c Copy · Esc Exit',
-      ),
-      '',
-      ...clean.split('\n').slice(0, 120),
-    ];
-    const options: Choice[] = [
+    const id = ++serial.current;
+    const dismiss = () => {
+      if (serial.current === id) {
+        serial.current++;
+        setMenu(undefined);
+        setFocus('draft');
+      }
+    };
+    const options: Choice[] = clean.split('\n').map<Choice>((line) => ({
+      label: cleanText(line),
+      tone: /^#{1,6}\s/.test(line) ? 'accent' : /^\s*[-*]\s+\[[ xX]\]/.test(line) ? 'inlineCode' : 'text',
+    }));
+    const footerActions: PanelAction[] = [
       {
-        group: tr('审阅操作', 'Review'),
+        id: 'approve',
+        key: 'a',
         label: tr('批准并开始执行', 'Approve and start'),
-        detail: 'a',
-        preview,
+        shortLabel: tr('批准', 'Approve'),
+        tone: 'brand',
+        priority: 0,
         action: () => {
+          if (!inReviewSession()) return;
           if (!guardReady(tr('执行计划', 'Execute plan'))) return;
+          dismiss();
           setPlanMode(false);
           pendingPlanReviewRef.current = undefined;
           void chat.prompt(
@@ -81,76 +88,58 @@ export function createPlanReview(context: ActionContext, actions: PlanActions) {
         },
       },
       {
-        group: tr('审阅操作', 'Review'),
+        id: 'edit',
+        key: 's',
         label: tr('提出修改意见', 'Request edits'),
-        detail: 's',
-        preview,
+        shortLabel: tr('修改', 'Edit'),
+        priority: 0,
         action: () => {
+          if (!inReviewSession()) return;
+          dismiss();
           setPlanMode(true);
           setValue(draft(tr('请修改上述方案：', 'Please revise the plan: ')));
           setFocus('draft');
         },
       },
       {
-        group: tr('审阅操作', 'Review'),
-        label: tr('查看完整方案（可滚动）', 'View plan'),
-        detail: 'v',
-        preview,
+        id: 'copy',
+        key: 'c',
+        label: tr('复制全文', 'Copy'),
+        shortLabel: tr('复制', 'Copy'),
+        priority: 1,
         action: () => {
-          setCodeOffset(0);
-          setSelection(0);
-          setMenu({
-            id: ++serial.current,
-            kind: 'code',
-            description: tr(
-              '完整实施计划 · ↑↓ 滚动 · ←→ 横移 · Esc 返回审阅',
-              'Plan · ↑↓ Scroll · ←→ Pan · Esc Back',
-            ),
-            back: () => openPlanReview(clean),
-            options: clean.split('\n').map<Choice>((line) => ({
-              label: cleanText(line),
-              tone: /^#{1,6}\s/.test(line)
-                ? 'accent'
-                : /^\s*[-*]\s+\[[ xX]\]/.test(line)
-                  ? 'inlineCode'
-                  : 'text',
-            })),
-          });
+          if (!inReviewSession()) return;
+          copyText(clean, () => showFeedback(tr('已复制方案内容', 'Plan copied'), 'success'));
         },
       },
       {
-        group: tr('审阅操作', 'Review'),
-        label: tr('复制方案 Markdown', 'Copy Markdown'),
-        detail: 'c',
-        keepOpen: true,
-        preview,
-        action: () => copyText(clean, () => showFeedback(tr('已复制方案内容', 'Plan copied'), 'success')),
-      },
-      {
-        group: tr('审阅操作', 'Review'),
-        label: tr('退出审阅（关闭 Plan 模式）', 'Exit plan review'),
-        detail: 'q',
-        preview,
+        id: 'exit',
+        key: 'q',
+        label: tr('退出 Plan 模式', 'Exit Plan mode'),
+        shortLabel: tr('退模式', 'Exit'),
+        priority: 1,
         action: () => {
+          if (!inReviewSession()) return;
+          dismiss();
           setPlanMode(false);
           showFeedback(tr('已退出 Plan 模式', 'Plan mode off'));
         },
       },
     ];
-    const scoped = options.map((option) => ({
-      ...option,
-      action: () => {
-        if (inReviewSession()) option.action?.();
-      },
-    }));
-    showOptions(
-      'plan',
-      scoped,
-      tr(
-        '审阅完成后按 a 批准实施，按 v 滚动全文，或按 s 补充修改建议',
-        'a Approve · v View · s Suggest changes',
+    setCodeOffset(0);
+    setSelection(0);
+    setQuery(draft());
+    setMenu({
+      id,
+      kind: 'plan',
+      options,
+      sourceText: clean,
+      footerActions,
+      description: tr(
+        '↑↓ 滚读全文 · Ctrl+F 查找 · Esc 关闭审阅（保持 Plan 模式）',
+        '↑↓ Scroll · Ctrl+F Find · Esc closes review (stays in Plan mode)',
       ),
-    );
+    });
   }
 
   return openPlanReview;

@@ -33,6 +33,7 @@ export const Welcome = memo(function Welcome({
   project,
   setupHint,
   listenStatus,
+  peerInvalid,
 }: {
   width: number;
   height: number;
@@ -41,6 +42,7 @@ export const Welcome = memo(function Welcome({
   project?: string;
   setupHint?: boolean;
   listenStatus?: 'online' | 'auto' | 'disabled' | 'failed';
+  peerInvalid?: boolean;
   theme?: typeof color;
 }) {
   const card = Math.min(68, width);
@@ -57,6 +59,15 @@ export const Welcome = memo(function Welcome({
         : 'pi-chat pi → /login',
     );
   }
+  if (peerInvalid)
+    hints.push(
+      width >= 56
+        ? tr(
+            '窗口协作配置异常，已关闭监听 · /window 或 F2 修复',
+            'Window collaboration config invalid; listener off · /window or F2',
+          )
+        : tr('协作配置异常 · /window', 'Peer config invalid · /window'),
+    );
   if (listenStatus === 'failed')
     hints.push(tr('窗口监听失败 · /window 查看提示', 'Listener failed · /window'));
   if (listenStatus === 'auto') hints.push(tr('本窗口自动接收任务', 'Auto-accept is on'));
@@ -146,6 +157,28 @@ export const CHANGELOG = [
   {label: tr('支持中文后输入 / 补全', 'CJK slash completion')},
 ];
 
+export type InlineAction = {
+  id: string;
+  label: string;
+  shortLabel?: string;
+  tone?: keyof typeof color;
+  disabled?: boolean;
+  hitId?: string;
+  action: () => void;
+};
+
+export type PanelAction = {
+  id: string;
+  key?: string;
+  keyLabel?: string;
+  label: string;
+  shortLabel?: string;
+  tone?: keyof typeof color;
+  priority?: number;
+  hitId?: string;
+  action: () => void;
+};
+
 export type Choice = {
   collabRunId?: string;
   collabRunAliases?: string[];
@@ -155,6 +188,10 @@ export type Choice = {
   inspectEntry?: import('./inspector.js').EnvironmentEntry;
   toolItem?: import('./transcript.js').ToolItem;
   diffFile?: import('./git.js').GitDiffFile;
+  jobId?: number;
+  logLineId?: number;
+  queueItemId?: number;
+  inlineActions?: InlineAction[];
   openFile?: () => void;
   anchor?: number;
   label: string;
@@ -174,6 +211,7 @@ export type ChoicePanel = {
   viewerCount?: number;
   viewerIndex?: number;
   viewerHit?: {row: number; column: number; end: number};
+  footerActions?: PanelAction[];
   sessionHub?: boolean;
   inspectOverview?: boolean;
   sessionTab?: number;
@@ -642,7 +680,8 @@ function choiceWindow(
   const active = Math.max(0, Math.min(selected, maxSelect));
   const first = scrollOnly ? active : Math.max(0, Math.min(active - Math.floor(count / 2), total - count));
   const excerpts = Boolean(options[active]?.session && !options[active]?.group && !scrollOnly);
-  if ((!excerpts && !options[active]?.group) || available < 2)
+  const inlineBar = Boolean(!scrollOnly && options[active]?.inlineActions?.length);
+  if ((!excerpts && !options[active]?.group && !inlineBar) || available < 2)
     return {first, count, maxSelect, headings: [], listHeight: Math.max(1, count)};
   if (scrollOnly) {
     const gap = available >= 12 ? 1 : 0;
@@ -686,10 +725,12 @@ function choiceWindow(
 
   let start = active;
   let end = active + 1;
+  const extraInline = inlineBar ? 1 : 0;
   const rowCost = (i: number) => (excerpts && options[i]?.snippet ? 2 : 1);
-  let used = excerpts ? rowCost(active) : 2;
+  let used = (excerpts ? rowCost(active) : options[active]?.group ? 2 : 1) + extraInline;
   const gap = available >= 12 ? 1 : 0;
-  const cost = (i: number) => (options[i]?.group === options[i - 1]?.group ? 1 : 2 + gap);
+  const cost = (i: number) =>
+    options[i]?.group && options[i]?.group !== options[i - 1]?.group ? 2 + gap : 1;
   while (end - start < limit) {
     const before = start > 0 ? (excerpts ? rowCost(start - 1) : cost(start)) : Infinity;
     const after = end < total ? (excerpts ? rowCost(end) : cost(end)) : Infinity;
@@ -705,7 +746,7 @@ function choiceWindow(
   const headings = options
     .slice(start, end)
     .map((option, i) =>
-      i === 0 || option.group !== options[start + i - 1]?.group ? option.group : undefined,
+      option.group && (i === 0 || option.group !== options[start + i - 1]?.group) ? option.group : undefined,
     );
   return {first: start, count: end - start, maxSelect, headings, listHeight: used};
 }
@@ -715,7 +756,8 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
   const planView = panel.variant === 'plan';
-  const splitMode = !panel.sessionHub && (dashboard || diffView || planView);
+  const splitMode =
+    !panel.sessionHub && panel.codeOffset === undefined && (dashboard || diffView || planView);
   const targetWidth = panel.compact
     ? 36
     : actions || panel.variant === 'context'
@@ -741,7 +783,11 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const roomy = maxHeight >= (panel.variant === 'context' ? 15 : 13);
   const topPad = roomy ? 1 : 0;
   const bottomPad = topPad;
-  const hasFooter = Boolean(!panel.compact && !panel.gauge && (roomy || (diffView && maxHeight >= 10)));
+  const hasFooter = Boolean(
+    !panel.compact &&
+      !panel.gauge &&
+      (roomy || (diffView && maxHeight >= 10) || (panel.footerActions?.length && maxHeight >= 8)),
+  );
   const searchY = 1 + topPad;
   const searchRows = panel.search ? 1 + topPad : 0;
   const descriptionRows =
@@ -1078,6 +1124,7 @@ function DelayedSpinner() {
 export const DialogPanel = memo(function DialogPanel({
   panel,
   selected,
+  focusedAction = 0,
   metrics,
   fieldView,
   searchView,
@@ -1093,6 +1140,7 @@ export const DialogPanel = memo(function DialogPanel({
 }: {
   panel: ChoicePanel;
   selected: number;
+  focusedAction?: number;
   metrics: ReturnType<typeof measurePanel>;
   fieldView?: ReturnType<typeof editorView>;
   searchView?: ReturnType<typeof editorView>;
@@ -1235,6 +1283,7 @@ export const DialogPanel = memo(function DialogPanel({
             : panel.readonly
               ? [
                   ['↑↓', tr('滚动', 'Scroll')],
+                  ...(panel.tabLabels ? [['Tab', tr('切换', 'Tabs')]] : []),
                   ['Esc', tr('关闭', 'Close')],
                 ]
               : panel.field
@@ -1249,6 +1298,45 @@ export const DialogPanel = memo(function DialogPanel({
                   ];
   if (metrics.splitPreview && (metrics.splitPreview.more || metrics.splitPreview.top))
     hints.splice(1, 0, ['PgUp/Dn', tr('预览', 'Preview')]);
+  const footerActions =
+    panel.viewerCount === undefined && panel.footerActions?.length ? panel.footerActions : undefined;
+  const actionLayout = (() => {
+    if (!footerActions) return undefined;
+    const gap = bodyWidth >= 60 ? 2 : 1;
+    const escFull = {key: 'Esc', label: tr('关闭', 'Close')};
+    const escShort = {key: 'Esc', label: ''};
+    const measure = (items: readonly PanelAction[], useShort: boolean, esc: {key: string; label: string}) => {
+      const widths = items.map((item) => {
+        const k = item.keyLabel ?? item.key ?? '';
+        const text = useShort ? (item.shortLabel ?? item.label) : item.label;
+        return (k ? widthOf(k) + (text ? 1 : 0) : 0) + widthOf(text);
+      });
+      const escWidth = widthOf(esc.key) + (esc.label ? 1 + widthOf(esc.label) : 0);
+      const total = widths.reduce((sum, w) => sum + w, 0) + escWidth + gap * items.length;
+      return total;
+    };
+    if (measure(footerActions, false, escFull) <= bodyWidth)
+      return {items: footerActions, useShort: false, esc: escFull, gap};
+    if (measure(footerActions, true, escFull) <= bodyWidth)
+      return {items: footerActions, useShort: true, esc: escFull, gap};
+    if (measure(footerActions, true, escShort) <= bodyWidth)
+      return {items: footerActions, useShort: true, esc: escShort, gap};
+    // Keep highest-priority actions (default priority = 0) when terminal is very narrow.
+    const kept = [...footerActions];
+    while (kept.length > 1 && measure(kept, true, escShort) > bodyWidth) {
+      let dropIdx = kept.length - 1;
+      let maxPriority = kept[dropIdx]!.priority ?? 0;
+      for (let i = kept.length - 2; i >= 0; i--) {
+        const p = kept[i]!.priority ?? 0;
+        if (p > maxPriority) {
+          maxPriority = p;
+          dropIdx = i;
+        }
+      }
+      kept.splice(dropIdx, 1);
+    }
+    return {items: kept, useShort: true, esc: escShort, gap};
+  })();
   const compactHints = hints.reduce((sum, h) => sum + widthOf(h.join(' ')) + 3, 0) > bodyWidth + 3;
   const short = bodyWidth < (panel.sessionHub ? 38 : 32);
   const labels = panel.tabLabels ?? sessionTabs;
@@ -1540,7 +1628,8 @@ export const DialogPanel = memo(function DialogPanel({
                       option.collabAgent ||
                       option.inspectEntry ||
                       option.diffFile ||
-                      option.toolItem
+                      option.toolItem ||
+                      option.jobId !== undefined
                         ? () => onChoose(first + index)
                         : undefined
                     }
@@ -1553,7 +1642,8 @@ export const DialogPanel = memo(function DialogPanel({
                       option.collabAgent ||
                       option.inspectEntry ||
                       option.diffFile ||
-                      option.toolItem
+                      option.toolItem ||
+                      option.jobId !== undefined
                         ? 'menuitem'
                         : undefined
                     }
@@ -1692,14 +1782,20 @@ export const DialogPanel = memo(function DialogPanel({
                     <HitBox
                       scope="dialog"
                       layer={LAYER.dialog}
+                      hitId={option.logLineId !== undefined ? 'log:' + option.logLineId : undefined}
                       onPress={
                         option.action ||
+                        option.inlineActions?.length ||
                         option.collabRunId ||
                         option.collabAgent ||
                         option.inspectEntry ||
                         option.diffFile ||
-                        option.toolItem
-                          ? () => onChoose(first + index)
+                        option.toolItem ||
+                        option.jobId !== undefined
+                          ? () =>
+                              option.inlineActions?.length
+                                ? onNavigate(first + index)
+                                : onChoose(first + index)
                           : undefined
                       }
                       width={bodyWidth}
@@ -1707,11 +1803,13 @@ export const DialogPanel = memo(function DialogPanel({
                       backgroundColor={rowBg}
                       aria-role={
                         option.action ||
+                        option.inlineActions?.length ||
                         option.collabRunId ||
                         option.collabAgent ||
                         option.inspectEntry ||
                         option.diffFile ||
-                        option.toolItem
+                        option.toolItem ||
+                        option.jobId !== undefined
                           ? 'menuitem'
                           : undefined
                       }
@@ -1786,6 +1884,52 @@ export const DialogPanel = memo(function DialogPanel({
                       />
                     </HitBox>
                   )}
+                  {hovered &&
+                    option.inlineActions?.length &&
+                    (() => {
+                      const acts = option.inlineActions;
+                      const indent = bodyWidth >= 44 ? 3 : 2;
+                      const gap = bodyWidth >= 48 ? 2 : 1;
+                      const fullW =
+                        indent +
+                        acts.reduce((sum, a) => sum + widthOf(a.label), 0) +
+                        gap * Math.max(0, acts.length - 1);
+                      const useShort = fullW > bodyWidth;
+                      return (
+                        <Row width={bodyWidth}>
+                          <Box paddingLeft={indent} columnGap={gap}>
+                            {acts.map((act, aIdx) => {
+                              const label = useShort ? (act.shortLabel ?? act.label) : act.label;
+                              const isFocused = !act.disabled && aIdx === focusedAction;
+                              const tone = act.disabled
+                                ? color.faint
+                                : isFocused
+                                  ? color.text
+                                  : act.tone
+                                    ? color[act.tone]
+                                    : color.secondary;
+                              return (
+                                <HitBox
+                                  key={act.id}
+                                  scope="dialog"
+                                  layer={LAYER.dialog}
+                                  hitId={act.disabled ? undefined : act.hitId}
+                                  onPress={act.disabled ? undefined : act.action}
+                                  backgroundColor={isFocused ? color.selected : undefined}
+                                  aria-role="button"
+                                  aria-label={act.label}
+                                  aria-state={{disabled: Boolean(act.disabled), selected: isFocused}}
+                                >
+                                  <Text color={tone} bold={isFocused}>
+                                    {label}
+                                  </Text>
+                                </HitBox>
+                              );
+                            })}
+                          </Box>
+                        </Row>
+                      );
+                    })()}
                 </Box>
               );
             })}
@@ -1805,8 +1949,53 @@ export const DialogPanel = memo(function DialogPanel({
         {hasFooter && (
           <>
             {blank}
-            <Box width={bodyWidth} height={1} justifyContent="center" columnGap={short ? 1 : 3}>
-              {panel.sessionHub && short ? (
+            <Box
+              width={bodyWidth}
+              height={1}
+              justifyContent="center"
+              columnGap={actionLayout ? actionLayout.gap : short ? 1 : 3}
+            >
+              {actionLayout ? (
+                <>
+                  {actionLayout.items.map((act) => {
+                    const keyText = act.keyLabel ?? act.key ?? '';
+                    const text = actionLayout.useShort ? (act.shortLabel ?? act.label) : act.label;
+                    return (
+                      <HitBox
+                        key={act.id}
+                        scope="dialog"
+                        layer={LAYER.dialog}
+                        hitId={act.hitId}
+                        onPress={act.action}
+                        aria-role="button"
+                        aria-label={act.label}
+                      >
+                        {keyText && (
+                          <Text color={act.tone ? color[act.tone] : color.secondary} bold>
+                            {keyText}
+                            {text ? ' ' : ''}
+                          </Text>
+                        )}
+                        {text && <Text color={act.tone ? color[act.tone] : color.muted}>{text}</Text>}
+                      </HitBox>
+                    );
+                  })}
+                  <HitBox
+                    scope="dialog"
+                    layer={LAYER.dialog}
+                    onPress={onClose}
+                    aria-role="button"
+                    aria-label={tr('关闭', 'Close')}
+                  >
+                    <Text color={color.secondary} bold>
+                      {actionLayout.esc.key}
+                    </Text>
+                    {actionLayout.esc.label && (
+                      <Text color={color.muted}>{' ' + actionLayout.esc.label}</Text>
+                    )}
+                  </HitBox>
+                </>
+              ) : panel.sessionHub && short ? (
                 <Cut width={bodyWidth} text="↑↓  Enter  Tab" tone={color.secondary} />
               ) : compactReview ? (
                 <Text color={color.secondary}>{tr('Enter 查看 · O 打开', 'Enter View · O Open')}</Text>

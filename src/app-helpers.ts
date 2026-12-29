@@ -112,6 +112,10 @@ export type Menu = {
   id: number;
   tab?: number;
   job?: number;
+  jobFollow?: boolean;
+  jobAnchorId?: number;
+  jobAnchorEvicted?: boolean;
+  footerActions?: import('./panels.js').PanelAction[];
   inspectSection?: import('./inspector.js').EnvironmentSection;
   inspectText?: string;
   inspectTitle?: string;
@@ -151,7 +155,7 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   peerPolicy: tr('本机窗口协作', 'Local window collaboration'),
   peerName: tr('本窗口名称', 'Window name'),
   settings: tr('设置', 'Settings'),
-  inspect: tr('会话详情', 'Session details'),
+  inspect: tr('环境与扩展', 'Environment & extensions'),
   inspectList: tr('列表', 'List'),
   inspectDetail: tr('详情', 'Details'),
   worktree: 'Git Worktrees',
@@ -167,8 +171,8 @@ export const MENU_NAMES: Record<MenuKind, string> = {
   branches: tr('切换分支', 'Switch branch'),
   sessions: tr('会话中心', 'Session hub'),
   dashboard: tr('会话中心', 'Session hub'),
-  fork: tr('分叉会话', 'Fork session'),
-  rewind: tr('Rewind 检查点', 'Rewind'),
+  fork: tr('从历史提问创建分支', 'Branch from a prompt'),
+  rewind: tr('从历史提问创建分支', 'Branch from a prompt'),
   tree: tr('会话分支树', 'Session tree'),
   outline: tr('对话大纲', 'Outline'),
   peers: tr('窗口管理', 'Manage windows'),
@@ -213,29 +217,24 @@ export function helpChoices(): Choice[] {
     },
     {
       group: tr('编辑与发送', 'Compose'),
-      label: tr('双击清空草稿 / 空草稿打开 Rewind', 'Clear draft / rewind when empty'),
+      label: tr('双击清空草稿 / 空草稿创建分支', 'Clear draft / branch when empty'),
       detail: 'Esc Esc',
     },
     {
       group: tr('编辑与发送', 'Compose'),
-      label: tr('删除至行首 / 删除前词 / 行首行尾', 'Delete to start / word / home / end'),
-      detail: 'Ctrl+U · Ctrl+W · Ctrl+A/E',
+      label: tr('行内编辑（行首行尾 / 删词 / $EDITOR）', 'Line edit (home/end / word / $EDITOR)'),
+      detail: 'Ctrl+A/E · Ctrl+U/W · Ctrl+X',
     },
     {
       group: tr('编辑与发送', 'Compose'),
-      label: tr('外置 $EDITOR 编辑长草稿', 'Edit draft in $EDITOR'),
-      detail: 'Ctrl+X / /edit',
-    },
-    {
-      group: tr('编辑与发送', 'Compose'),
-      label: tr('直接执行 Shell（!! 忽略上下文）', 'Shell (!! excludes from context)'),
+      label: tr('Shell 命令（!! 仅本地）', 'Shell (!! local only)'),
       detail: '!cmd / !!cmd',
     },
     {
       group: tr('编辑与发送', 'Compose'),
       label: attachmentTools.disk
-        ? tr('添加或管理附件', 'Manage attachments')
-        : tr('引用项目路径 / 管理已有附件', 'Reference path / manage attachments'),
+        ? tr('管理附件', 'Manage attachments')
+        : tr('引用路径 / 管理附件', 'Reference path / attachments'),
       detail: 'Ctrl+G',
     },
     ...(attachmentTools.clipboard
@@ -243,83 +242,43 @@ export function helpChoices(): Choice[] {
       : []),
     {
       group: tr('导航与查找', 'Navigate'),
-      label: tr('命令面板 / 行内 @ 窗口与文件模糊补全', 'Commands / inline completion'),
-      detail: 'Ctrl+K / @pi · @file',
+      label: tr('命令面板 / 行内 @ 引用与委派', 'Commands / inline @ mentions'),
+      detail: 'Ctrl+K / @file · @pi',
     },
     {
       group: tr('导航与查找', 'Navigate'),
-      label: tr('查找会话内容 / 对话大纲 / 跳转提问', 'Search / outline / jump'),
+      label: tr('会话内查找 / 对话大纲 / 跳提问', 'Find / outline / jump turns'),
       detail: 'Ctrl+F · /outline · Ctrl+↑↓',
     },
     {
       group: tr('导航与查找', 'Navigate'),
-      label: tr('拖选复制 / 原生选择模式', 'Copy selection / native selection'),
-      detail: tr('鼠标拖动 / Ctrl+Y', 'Drag / Ctrl+Y'),
-    },
-    {
-      group: tr('导航与查找', 'Navigate'),
-      label: tr('滚动 / 跟随最新', 'Scroll / latest'),
-      detail: 'PgUp · PgDn / Ctrl+End',
+      label: tr('滚屏 / 回到最新 / 原生选择', 'Scroll / latest / native select'),
+      detail: 'PgUp/Dn · Ctrl+End · Ctrl+Y',
     },
     {
       group: tr('子代理与工具', 'Agents and tools'),
-      label: tr('打开 / 聚焦子代理运行面板', 'Toggle / focus agent panel'),
-      detail: tr('Ctrl+A（空草稿）/ /agents', 'Ctrl+A (empty) / /agents'),
+      label: tr('子代理面板 / 展开全部工具与思考', 'Agent panel / toggle tools'),
+      detail: 'Ctrl+A · Ctrl+O',
     },
     {
       group: tr('子代理与工具', 'Agents and tools'),
-      label: tr('委派任务与窗口管理', 'Delegation and windows'),
-      detail: '@claude · @codex · @pi · /window',
-    },
-    {
-      group: tr('子代理与工具', 'Agents and tools'),
-      label: tr('面板快捷操作（引导 / 复制 / 打开）', 'Steer / copy / open'),
-      detail: 's / c / o / Enter',
-    },
-    {
-      group: tr('子代理与工具', 'Agents and tools'),
-      label: tr('展开 / 折叠全部工具与思考', 'Toggle tools and reasoning'),
-      detail: 'Ctrl+O',
-    },
-    {
-      group: tr('子代理与工具', 'Agents and tools'),
-      label: tr('模型选单 / 快切轮换 / 推理级别', 'Model picker / cycle / reasoning'),
-      detail: 'Ctrl+L · Ctrl+P · Shift+Tab · Ctrl+T',
+      label: tr('模型选择 / 轮换 / 推理级别', 'Models / cycle / reasoning'),
+      detail: 'Ctrl+L · Ctrl+P · Shift+Tab',
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('多会话总览 / 分支树 / 检查点回退', 'Dashboard / tree / rewind'),
-      detail: '/dashboard · /tree · /rewind',
+      label: tr('会话中心 / 新建会话', 'Session hub / new session'),
+      detail: 'Ctrl+R · Ctrl+N',
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('本轮变更中查看差异 / 打开文件', 'Inspect change / open file'),
-      detail: 'Enter / O',
+      label: tr('工作区 Diff / 代码审查 / 临时追问', 'Diff / code review / side question'),
+      detail: '/diff · /code-review · /btw',
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('克隆会话 / 重载配置 / 双栏 Diff', 'Clone / reload / diff'),
-      detail: '/clone · /reload · /diff',
-    },
-    {
-      group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('Plan 规划模式 / 主题色板 / 任务清单', 'Plan / theme / tasks'),
-      detail: '/plan · /theme · /todos',
-    },
-    {
-      group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('设置面板 / 会话详情 / Worktree', 'Settings / session details / worktree'),
-      detail: 'F2 · /settings · /inspect · /worktree',
-    },
-    {
-      group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('会话中心 / 新建 / 搜索会话', 'Sessions / new / resume'),
-      detail: 'Ctrl+B / Ctrl+N / Ctrl+R',
-    },
-    {
-      group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('压缩上下文 / Rex 分屏', 'Compact / Rex split'),
-      detail: '/compact / /split',
+      label: tr('Plan 规划 / 设置 / 环境与扩展', 'Plan / settings / environment'),
+      detail: '/plan · F2 · /inspect',
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),
