@@ -2138,7 +2138,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 aria-label={tr('查看回复统计', 'Show reply stats')}
                 onPress={onStats}
               >
-                <Text color={color.codeType}>[···]</Text>
+                <Text color={color.muted}>···</Text>
               </HitBox>
             ))}
         </Box>

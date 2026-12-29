@@ -22,7 +22,7 @@ const dark = {
   muted: '#8E8D88',
   faint: '#73726F',
   accent: '#EDECE8',
-  brand: '#E8C58C',
+  brand: '#D1CFC8',
   send: '#E6E5E1',
   success: '#87B99A',
   error: '#D98787',

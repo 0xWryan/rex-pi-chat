@@ -836,7 +836,7 @@ test('reply actions and statistics share one line even with long model names', (
     const footer = (statsOpen) =>
       cleanText(renderToString(createElement(TranscriptRow, {row, width, statsOpen}), {columns: width}));
     const collapsed = footer(false);
-    assert.match(collapsed, /^⧉   ⤨   \[···\] +⛶ *$/);
+    assert.match(collapsed, /^⧉   ⤨   ··· +⛶ *$/);
     assert.equal(widthOf(collapsed.slice(0, collapsed.indexOf('⛶'))), width - 2);
     const line = footer(true);
     assert.doesNotMatch(line, /⋯/);
@@ -893,12 +893,9 @@ test('session hub keeps new, close and selected-row actions in narrow and wide t
     assert.ok(out.includes(metrics.width < 40 ? '[+]' : '+ 新建'), out);
     assert.equal(out.match(/···/g)?.length, 1, out);
     assert.ok(out.includes('●') && out.includes('▸') && out.includes('★'), out);
-    assert.equal(metrics.splitActive, layout.lane >= 88);
-    if (metrics.splitActive) {
-      assert.match(out, /最初的问题/);
-      assert.match(out, /最后的问题/);
-    } else assert.ok(metrics.width <= 72);
-    if (!metrics.splitActive) assert.doesNotMatch(out, /最初的问题/);
+    assert.equal(metrics.splitActive, false);
+    assert.ok(metrics.width <= 72);
+    assert.doesNotMatch(out, /最初的问题|最后的问题/);
     assert.doesNotMatch(out, /最近提问|\d+-\d+\/30|Ctrl\+O/);
     assert.ok(out.split('\n').every((line) => widthOf(line) <= columns));
     if (columns >= 60) {

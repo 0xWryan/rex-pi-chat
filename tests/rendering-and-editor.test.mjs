@@ -9,7 +9,7 @@ import {useTerminalInput} from '../dist/use-terminal-input.js';
 import {createElement} from 'react';
 
 import {resolveOutlinePreviewOffset} from '../dist/app-helpers.js';
-import {ChatViewport, ScrollTrack, stickyPromptFor} from '../dist/chat-viewport.js';
+import {ChatViewport, stickyPromptFor} from '../dist/chat-viewport.js';
 import {
   allFolds,
   createDraftHistory,
@@ -1061,12 +1061,9 @@ test('prepending commands preserves the full draft and shifts folds even with a 
   assert.deepEqual(prependDraft(selectAll(folded), 'xy').fold, {start: 5, end: folded.text.length + 2});
 });
 
-test('scroll thumb follows viewport and disappears when all rows fit', () => {
-  const track = (top, total = 20) =>
-    renderToString(createElement(ScrollTrack, {top, total, height: 5})).replaceAll('\n', '');
-  assert.equal(track(0), '┃││││');
-  assert.equal(track(15), '││││┃');
-  assert.equal(track(0, 5), '');
+test('default dark theme keeps a neutral brand and subdued controls', () => {
+  assert.equal(color.brand, '#D1CFC8');
+  assert.equal(color.muted, '#8E8D88');
 });
 
 test('word and line selection preserve paths, emoji and URLs', () => {

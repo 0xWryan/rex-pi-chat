@@ -25,14 +25,7 @@ import {agentStatusLabels} from './subagent-presentation.js';
 import {isOrchestratedPanelRun, runCounts, type SubagentAgent} from './subagents.js';
 import {hasSelectedModel, modelName, thinkingName} from './text.js';
 import {type ChatRow, color, contextGauge, type Feedback, Row} from './views.js';
-import {
-  ScrollTrack,
-  ChatViewport,
-  FooterBar,
-  StatusBar,
-  footerWidth,
-  type RowAction,
-} from './chat-viewport.js';
+import {ChatViewport, FooterBar, StatusBar, footerWidth, type RowAction} from './chat-viewport.js';
 import {type ActionContext} from './action-context.js';
 import {type useTerminalInput} from './use-terminal-input.js';
 
@@ -388,11 +381,6 @@ export function ChatScreen(props: ScreenProps) {
               onResume={ui.onSearchSessions}
               project={project}
             />
-            {!modal && !slashOpen && !mentionOpen && bottom > 0 && (top < bottom || find || highlight) && (
-              <Box position="absolute" top={layout.chatY} right={0} width={1} height={layout.chatRows}>
-                <ScrollTrack height={layout.chatRows} total={content.length} top={top} />
-              </Box>
-            )}
             {layout.dockHeight > 0 &&
               (hideDock ? (
                 <Box width={w} height={layout.dockHeight} flexShrink={0} />

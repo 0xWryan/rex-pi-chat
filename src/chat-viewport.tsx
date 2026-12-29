@@ -28,27 +28,6 @@ import {
   TranscriptRow,
 } from './views.js';
 
-export function ScrollTrack({height, total, top}: {height: number; total: number; top: number}) {
-  if (total <= height || height < 2) return null;
-  const thumb = Math.min(height - 1, Math.max(1, Math.round((height * height) / total)));
-  const start = Math.round(((height - thumb) * top) / (total - height));
-  return (
-    <Box width={1} height={height} flexDirection="column">
-      {Array.from({length: height}, (_, i) =>
-        i >= start && i < start + thumb ? (
-          <Text key={i} color={color.secondary}>
-            ┃
-          </Text>
-        ) : (
-          <Text key={i} color={color.borderActive}>
-            │
-          </Text>
-        ),
-      )}
-    </Box>
-  );
-}
-
 export type RowAction = 'copy' | 'fork' | 'stats' | 'info' | 'press';
 type HighlightSlice = ReturnType<typeof lineSelection>;
 type OverlayRect = {x: number; y: number; width: number; height: number};
@@ -617,7 +596,7 @@ export const StatusBar = memo(function StatusBar({
     (latestLabel ? widthOf(latestLabel) + 1 : 0) +
     (showStop ? widthOf(stop) + 1 : 0);
   const statusWidth = Math.max(1, width - 4 - rightStatusWidth);
-  const details = tr('[会话详情]', '[Session details]');
+  const details = tr('会话详情', 'Session details');
   const showDetails =
     onInspect && !toast && !statusText && !idleHints && !showStop && statusWidth >= widthOf(details);
   const label = statusText || idleHints?.find((hint) => widthOf(hint) <= statusWidth) || '';
@@ -639,13 +618,7 @@ export const StatusBar = memo(function StatusBar({
               animating={animating}
             />
           ) : showDetails ? (
-            <Action
-              label={details}
-              padding={0}
-              ariaLabel={details}
-              tone={color.codeType}
-              onPress={onInspect}
-            />
+            <Action label={details} padding={0} ariaLabel={details} tone={color.muted} onPress={onInspect} />
           ) : (
             <Cut text={label} width={statusWidth} tone={statusTone} />
           )

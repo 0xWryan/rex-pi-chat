@@ -715,8 +715,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const dashboard = panel.variant === 'dashboard';
   const diffView = panel.variant === 'diff';
   const planView = panel.variant === 'plan';
-  const wideHub = panel.sessionHub && layout.lane >= 88;
-  const splitMode = panel.sessionHub ? wideHub : dashboard || diffView || planView;
+  const splitMode = !panel.sessionHub && (dashboard || diffView || planView);
   const targetWidth = panel.compact
     ? 36
     : actions || panel.variant === 'context'
@@ -726,9 +725,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
         : planView
           ? 98
           : panel.sessionHub
-            ? wideHub
-              ? 124
-              : 72
+            ? 72
             : dashboard
               ? 92
               : panel.variant === 'picker'
@@ -792,24 +789,7 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const y = Math.max(0, Math.floor((layout.rows - height) / 2));
   const previewWidth = Math.max(12, bodyWidth - listWidth - 3);
   const selectedOption = panel.options?.[Math.max(0, Math.min(selected, window.maxSelect))];
-  const session = selectedOption?.session;
-  const source =
-    wideHub && session
-      ? [
-          selectedOption.label,
-          [
-            selectedOption.detail,
-            session.messages !== undefined
-              ? tr(session.messages + ' 条消息', session.messages + ' messages')
-              : '',
-          ]
-            .filter(Boolean)
-            .join(' · '),
-          ...(selectedOption.snippet ? ['', tr('搜索命中', 'Search match'), selectedOption.snippet] : []),
-          ...(session.firstPrompt ? ['', tr('首次提问', 'First prompt'), session.firstPrompt] : []),
-          ...(session.preview ? ['', tr('最近内容', 'Recent message'), session.preview] : []),
-        ]
-      : selectedOption?.preview;
+  const source = selectedOption?.preview;
   const previewLines = splitActive
     ? formatSplitPreview(source, previewWidth, diffView, previewOffset + dashboardRows + 1)
     : [];

@@ -602,7 +602,8 @@ for line in sys.stdin:
             import base64, re
             expect('segment-39',20)
             send(b'\x1b[<0;30;20M\x1b[<32;7;1M')
-            expect('segment-10',7)
+            frame=expect('segment-10',7)
+            assert '┃'.encode() not in frame, frame
             send(b'\x1b[<0;7;1m')
             frame=expect('Selection copied')
             copied=base64.b64decode(frame.split(b'\x1b]52;c;')[-1].split(b'\x1b')[0])
