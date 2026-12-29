@@ -26,6 +26,11 @@ function recipient(m: ReviewModel) {
   return modelLabel(m) + (origin ? ' · ' + origin : '');
 }
 
+export function reviewChoices(options: Choice[]) {
+  // Page-local rows can have lazy preview getters. Spreading would evaluate all of them.
+  for (const row of options) row.keepOpen = true;
+  return options;
+}
 export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}: ActionContext) {
   const {serial, setSelection, setMenu, setQuery, setCodeOffset} = dialog;
   const cwd = chat.options.cwd;
@@ -45,8 +50,15 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
           return;
         }
         waiting.current = undefined;
+        const last = run.attempts.at(-1);
+        const retryFailure =
+          last && run.attempts.length > currentAttempts(run.attempts).length && last.status === 'failed'
+            ? last.summary
+            : undefined;
+        if (retryFailure && run.session === chat.snapshot().state?.sessionId)
+          latest.current.showFeedback(retryFailure, 'warning');
         if (serial.current === view.id) view.done();
-        else if (run.session === chat.snapshot().state?.sessionId) {
+        else if (!retryFailure && run.session === chat.snapshot().state?.sessionId) {
           const message =
             run.status === 'complete'
               ? tr(
@@ -83,7 +95,7 @@ export function useReview({chat, dialog, sessionEditor, setFocus, showFeedback}:
       id,
       restoreTop,
       kind: 'review',
-      options: options.map((o) => ({...o, keepOpen: true})),
+      options: reviewChoices(options),
       description,
       back,
       reviewKey,

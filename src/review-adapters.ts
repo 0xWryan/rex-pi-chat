@@ -36,7 +36,10 @@ export async function bindRoutes(models: ReviewModel[]) {
     if (model[route]) return model;
     const {provider, id} = model;
     const settings = Object.hasOwn(providers, provider) ? providers[provider] : undefined;
-    const url = settings?.modelOverrides?.[id]?.baseUrl ?? settings?.baseUrl;
+    const definition = Array.isArray(settings?.models)
+      ? settings.models.findLast((entry: {id?: string}) => entry?.id === id)
+      : undefined;
+    const url = definition?.baseUrl ?? settings?.baseUrl;
     const origin = typeof url === 'string' && URL.canParse(url) ? new URL(url).origin : undefined;
     return {provider, id, [route]: {digest: routeDigest(provider, id, settings, auth), origin}};
   });

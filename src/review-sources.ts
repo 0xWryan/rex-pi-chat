@@ -88,8 +88,9 @@ export function aggregate(attempts: Attempt[], previous: Group[] = []) {
       const key = identity(f);
       const existing = f.verified ? seen.get(key) : undefined;
       if (existing) {
-        if (!existing.sources.some((s) => modelKey(s.model) === modelKey(attempt.model)))
-          existing.sources.push(source);
+        const slot = existing.sources.findIndex((s) => modelKey(s.model) === modelKey(attempt.model));
+        if (slot < 0) existing.sources.push(source);
+        else if (f.severity < existing.sources[slot]!.finding.severity) existing.sources[slot] = source;
         if (f.severity < existing.severity) existing.severity = f.severity;
         continue;
       }

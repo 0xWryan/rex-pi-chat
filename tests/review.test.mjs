@@ -9,6 +9,7 @@ import {report, fixDraft, reviewPrompt, sanitized, patchPreview} from '../dist/r
 import {recent, saveRun} from '../dist/review-store.js';
 import {ReviewManager, verify} from '../dist/review-manager.js';
 import {aggregate} from '../dist/review-sources.js';
+import {reviewChoices} from '../dist/use-review.js';
 import {bindRoutes, reviewPi} from '../dist/review-adapters.js';
 import {slashItems} from '../dist/command-palette.js';
 
@@ -335,6 +336,46 @@ test('retry cannot silently extend accepted groups or overwrite separate unverif
   assert.equal(aggregate([...first, source('c', [issue])], previous)[0].decision, 'pending');
 });
 
+test('review page setup does not evaluate unselected preview getters', () => {
+  let reads = 0;
+  const rows = reviewChoices(
+    Array.from({length: 400}, (_, i) => ({
+      label: String(i),
+      get preview() {
+        reads++;
+        return [String(i)];
+      },
+    })),
+  );
+  assert.equal(reads, 0);
+  assert.ok(rows.every((r) => r.keepOpen));
+  assert.deepEqual(rows[200].preview, ['200']);
+  assert.equal(reads, 1);
+});
+test('duplicate severity matches the single source in the draft', () => {
+  const issue = {
+    severity: 'P2',
+    path: 'a',
+    line: 1,
+    side: 'new',
+    title: 'bug',
+    description: 'off',
+    evidence: 'line',
+    verified: true,
+  };
+  const [group] = aggregate([
+    {
+      id: 'run',
+      model: {provider: 'test', id: 'a'},
+      status: 'complete',
+      findings: [issue, {...issue, severity: 'P1'}],
+    },
+  ]);
+  group.decision = 'accepted';
+  const entry = JSON.parse(fixDraft('id', [group]).split('\n').slice(1).join('\n')).findings[0];
+  assert.equal(entry.severity, 'P1');
+  assert.deepEqual(entry.sources, [{provider: 'test', model: 'a', severity: 'P1'}]);
+});
 test('review previews index once per snapshot file and focus on the correct diff side', () => {
   let reads = 0;
   const file = {

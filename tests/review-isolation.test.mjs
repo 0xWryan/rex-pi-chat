@@ -4,7 +4,7 @@ import {createServer} from 'node:http';
 import {mkdtemp, writeFile, rm, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {bindRoutes, reviewPi, reviewEnvironment} from '../dist/review-adapters.js';
+import {bindRoutes, reviewPi, reviewEnvironment, route} from '../dist/review-adapters.js';
 import {uniqueModels} from '../dist/review-sources.js';
 
 test('review environment forwards network settings and only selected provider keys', () => {
@@ -128,4 +128,16 @@ test('Pi review sends only the packet to a local model, without tools, ambient i
     /配置已变化|configuration changed/,
   );
   assert.equal(requests.length, count);
+  await writeFile(
+    join(d, 'models.json'),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'https://default.invalid',
+          models: [{id: 'fixture', baseUrl: 'https://user@custom.invalid/private?x=y'}],
+        },
+      },
+    }),
+  );
+  assert.equal((await bindRoutes([target]))[0][route].origin, 'https://custom.invalid');
 });
