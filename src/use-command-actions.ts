@@ -13,6 +13,7 @@ import {maxBytes} from './attachments.js';
 import {draft, replaceSlash, prependDraft, type Draft} from './editor.js';
 import {gitDiffIndex} from './git.js';
 import {sendPlanPrompt, type PendingPlanReview} from './plan-review.js';
+import type {StepPlan} from './plan-steps.js';
 import {type Choice, type SlashItem} from './panels.js';
 import {canExecute, executeBuiltin} from './command-executor.js';
 import {handoffCommand} from './peer-menu.js';
@@ -47,7 +48,7 @@ type CommandActions = {
   openMenu: (kind: MenuKind, back?: () => void) => void;
   openExternalEditor: (text: string) => void;
   selectThemePreset: (preset: ThemePreset) => void;
-  openPlanReview: (text: string) => void;
+  openPlanReview: (text: string, resume?: StepPlan) => void;
   newSession: () => void;
   openRexSplit: () => void;
   copyLastAssistant: () => void;
@@ -196,6 +197,23 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         }
         return;
       case '/plan':
+        if (!guardReady(tr('管理计划', 'Manage plan'))) return;
+        if (arg.toLowerCase() === 'cancel') {
+          chat.clearPlan();
+          setPlanMode(false);
+          pendingPlanReviewRef.current = undefined;
+          showFeedback(tr('已退出计划，已执行的操作不会撤销', 'Plan cleared. Existing changes remain.'));
+          return;
+        }
+        if (
+          arg.toLowerCase() === 'resume' ||
+          (arg.toLowerCase() === 'review' && !planMode && chat.snapshot().stepPlan?.status === 'paused')
+        ) {
+          const saved = chat.snapshot().stepPlan;
+          if (saved?.status === 'paused') openPlanReview(saved.text, saved);
+          else showFeedback(tr('当前会话没有暂停的计划', 'No paused plan in this session'));
+          return;
+        }
         if (arg.toLowerCase() === 'review') {
           const latestPlan = [...items].reverse().find((i) => i.kind === 'assistant' && i.text.trim());
           if (latestPlan && latestPlan.kind === 'assistant') openPlanReview(latestPlan.text);
@@ -204,6 +222,7 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         }
         if (arg) {
           if (!guardReady(tr('启动 Plan 规划', 'Start planning'))) return;
+          // Keep paused progress until a replacement plan is approved.
           setPlanMode(true);
           void sendPlanPrompt(chat, pendingPlanReviewRef, arg);
           return;
@@ -500,6 +519,12 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
       clearFeedback();
       setStartupSend({text: value.text, files, plan: planMode});
       return;
+    }
+    if (chat.snapshot().stepPlan?.status === 'running' && (files.length || !isBuiltinOrBash(value.text))) {
+      return showFeedback(
+        tr('计划执行中，先按 Esc 暂停，草稿已保留', 'Press Esc to pause the plan. Draft retained.'),
+        'input',
+      );
     }
     if (
       mode === 'followUp' &&

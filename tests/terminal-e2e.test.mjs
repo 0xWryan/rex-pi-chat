@@ -135,6 +135,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
     startup = sys.argv[1].startswith('startup-')
     if sys.argv[1]=='startup-images': env['REX_BLOCK']='image-test'
     if startup:
+        if sys.argv[1]=='startup-step-plan': pathlib.Path(project,'step-plan').touch()
         gate = pathlib.Path(project, 'release')
         sent = pathlib.Path(project, 'sent')
         fake = pathlib.Path(home, 'test-pi')
@@ -151,7 +152,9 @@ for line in sys.stdin:
             if os.getppid()==1: sys.exit(0)
             time.sleep(.01)
         if pathlib.Path('release').read_text() == 'fail': sys.exit(1)
-        data = dict(sessionId='test', model=dict(id='mock', name='Mock Model', provider='test', input=['text','image']))
+        data = dict(sessionId='test', isStreaming=False, model=dict(id='mock', name='Mock Model', provider='test', input=['text','image']))
+    elif cmd=='get_commands' and pathlib.Path('step-plan').exists():
+        data=dict(commands=[dict(name='__pi_chat_plan',source='extension')])
     elif cmd == 'get_entries':
         history = pathlib.Path('history')
         data = dict(entries=json.loads(history.read_text()) if history.exists() else [],leafId='m1' if history.exists() else None)
@@ -161,9 +164,24 @@ for line in sys.stdin:
         data=dict(models=[dict(id=i,name=i,provider='test') for i in ['mock','second']])
     elif cmd == 'prompt':
         with open('sent','a') as out: print(json.dumps(req),file=out)
-        data = dict(disposition='started')
+        data = dict(disposition='handled' if req['message'].startswith('/__pi_chat_plan ') else 'started')
     else: continue  # Leave all metadata pending to verify that it never blocks sending.
     print(json.dumps(dict(type='response',command=cmd,id=req['id'],success=True,data=data)),flush=True)
+    if cmd=='prompt' and pathlib.Path('step-plan').exists():
+        message=req['message']
+        if message.startswith('/__pi_chat_plan '): continue
+        print(json.dumps(dict(type='agent_start')),flush=True)
+        print(json.dumps(dict(type='message_end',message=dict(role='user',content=message))),flush=True)
+        time.sleep(.15)
+        answer='- [ ] design-api\\n- [ ] verify-api'
+        if '[step-ok:' in message:
+            answer='checked\\n'+message.splitlines()[-1]
+            if 'verify-api' in message and not pathlib.Path('blocked').exists():
+                pathlib.Path('blocked').touch()
+                answer='blocked on verification'
+        print(json.dumps(dict(type='message_end',message=dict(role='assistant',content=[dict(type='text',text=answer)],stopReason='stop'))),flush=True)
+        print(json.dumps(dict(type='agent_settled',aborted=False)),flush=True)
+        continue
     if cmd=='prompt' and req.get('message') not in ('queue-error-test','first-prompt'):
         print(json.dumps(dict(type='extension_ui_request',id='ack',method='notify',message='RPC-RECEIVED',notifyType='info')),flush=True)
     if cmd=='prompt' and req.get('message')=='queue-error-test':
@@ -419,6 +437,38 @@ for line in sys.stdin:
                 assert len(sent.read_text().splitlines())==1
                 send(b'\x11')
                 expect('Ctrl+Q')
+                send(b'\x11')
+                expect('[pi-chat startup] rpc_start=')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
+            if sys.argv[1]=='startup-step-plan':
+                gate.touch()
+                expect('Mock Model')
+                send(b'/plan build-api')
+                expect('build-api')
+                send(b'\r')
+                expect('Approve steps')
+                assert len(sent.read_text().splitlines())==2
+                send(b'a')
+                expect('paused 1/2')
+                prompts=[json.loads(line)['message'] for line in sent.read_text().splitlines()]
+                assert prompts[0]=='/__pi_chat_plan on' and prompts[2]=='/__pi_chat_plan off'
+                assert len(prompts)==5 and 'design-api' in prompts[3] and 'verify-api' in prompts[4]
+                send(b'/plan alternative')
+                expect('alternative')
+                send(b'\r')
+                expect('Approve steps')
+                send(b'q')
+                expect('Plan mode off')
+                send(b'/plan resume')
+                expect(' resume')
+                send(b'\r')
+                expect('Confirm resume')
+                assert len(sent.read_text().splitlines())==7
+                send(b'a')
+                expect('2/2 ✓')
+                prompts=[json.loads(line)['message'] for line in sent.read_text().splitlines()]
+                assert len(prompts)==9 and prompts[-2]=='/__pi_chat_plan off' and 'verify-api' in prompts[-1] and 'design-api' not in prompts[-1]
                 send(b'\x11')
                 expect('[pi-chat startup] rpc_start=')
                 assert proc.wait(timeout=6)==0
@@ -1114,6 +1164,7 @@ for (const mode of [
   'startup-cancel',
   'startup-images',
   'startup-plan',
+  'startup-step-plan',
   'startup-queue',
   'startup-queue-error',
   'startup-lost-release',

@@ -976,10 +976,11 @@ test('UI upgrades 1 & 2: Plan Review modal and TodoDock extraction + rendering',
       {columns: 72},
     ),
   );
-  assert.ok(dockOut.includes('3/5'));
+  assert.ok(dockOut.includes('▾ 清单 3/5'));
   assert.ok(dockOut.includes('步骤四进行中'));
   assert.ok(dockOut.includes('步骤五待办'));
-  assert.ok(dockOut.includes('+2 [收起]'));
+  assert.ok(dockOut.includes('+2'));
+  assert.doesNotMatch(dockOut, /\[收起\]|\[展开\]/);
 });
 
 test('UI upgrades 3, 4, 5, 6, 7, 8 & 9: Composer modes/highlighting/counter, diff bg tint, live tokens, modal progress, and themes', (t) => {

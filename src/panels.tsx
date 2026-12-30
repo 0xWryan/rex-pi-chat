@@ -2022,9 +2022,41 @@ export const DialogPanel = memo(function DialogPanel({
   );
 });
 
-export function todoDockHeight(summary: TodoSummary | undefined, expanded: boolean): number {
+function todoDockWindow(summary: TodoSummary, expanded: boolean, width?: number) {
+  if (!expanded)
+    return {rows: [] as Array<{entry: TodoSummary['items'][number]; lines: string[]}>, hidden: 0};
+  const total = summary.items.length;
+  const activeIdx = summary.items.findIndex((e) => e.status === 'in_progress' || e.status === 'pending');
+  const start =
+    total <= 3 ? 0 : activeIdx < 0 ? Math.max(0, total - 3) : Math.max(0, Math.min(activeIdx - 1, total - 3));
+  const visible = summary.items.slice(start, start + 3);
+  const textWidth = width !== undefined ? Math.max(4, Math.max(4, width - 4) - 4) : undefined;
+  const activeVisibleIdx = visible.findIndex(
+    (entry) =>
+      entry === summary.active ||
+      (summary.active && entry.text === summary.active.text && entry.status === summary.active.status),
+  );
+  const rows = visible.map((entry, idx) => {
+    if (textWidth === undefined || idx !== activeVisibleIdx) {
+      return {entry, lines: [textWidth !== undefined ? clip(entry.text, textWidth) : entry.text]};
+    }
+    const wrapped = wrap(entry.text, textWidth);
+    const lines =
+      wrapped.length <= 2
+        ? wrapped.length
+          ? wrapped
+          : ['']
+        : [wrapped[0]!, clip(wrapped.slice(1).join(' '), textWidth)];
+    return {entry, lines};
+  });
+  return {rows, hidden: Math.max(0, total - visible.length)};
+}
+
+export function todoDockHeight(summary: TodoSummary | undefined, expanded: boolean, width?: number): number {
   if (!summary || !summary.total) return 0;
-  return expanded ? Math.min(4, 1 + summary.items.length) : 1;
+  if (!expanded) return 1;
+  const {rows} = todoDockWindow(summary, true, width);
+  return 1 + rows.reduce((sum, item) => sum + item.lines.length, 0);
 }
 
 export const TodoDock = memo(function TodoDock({
@@ -2032,59 +2064,66 @@ export const TodoDock = memo(function TodoDock({
   width,
   expanded,
   onToggle,
+  onResumePlan,
 }: {
   summary: TodoSummary;
   width: number;
   expanded: boolean;
   theme?: typeof color;
   onToggle: () => void;
+  onResumePlan?: () => void;
 }) {
   const inner = Math.max(4, width - 4);
   const doneAll = summary.done === summary.total;
-  const badge = `${doneAll ? '✓' : '◌'} ${summary.done}/${summary.total}`;
-  const headline = summary.active
-    ? `${badge} · ${summary.active.status === 'in_progress' ? '● ' : ''}${summary.active.text}`
-    : tr(`${badge} · 全部任务已完成`, `${badge} · All tasks done`);
-  let visible: typeof summary.items = [];
-  if (expanded) {
-    const total = summary.items.length;
-    if (total <= 3) {
-      visible = summary.items;
-    } else {
-      const activeIdx = summary.items.findIndex((e) => e.status === 'in_progress' || e.status === 'pending');
-      const start = activeIdx < 0 ? Math.max(0, total - 3) : Math.max(0, Math.min(activeIdx - 1, total - 3));
-      visible = summary.items.slice(start, start + 3);
-    }
-  }
-  const hiddenCount = expanded ? Math.max(0, summary.items.length - visible.length) : 0;
-  const toggleLabel = expanded
-    ? hiddenCount > 0
-      ? tr(`+${hiddenCount} [收起]`, `+${hiddenCount} [Hide]`)
-      : tr('[收起]', '[Hide]')
-    : tr('[展开]', '[Show]');
+  const kindLabel = summary.planLabel ?? tr('清单', 'Tasks');
+  const headerText = ` ${expanded ? '▾' : '▸'} ${kindLabel} ${summary.done}/${summary.total}${doneAll ? ' ✓' : ''}`;
+  const {rows, hidden} = todoDockWindow(summary, expanded, width);
+  const moreLabel = expanded && hidden > 0 ? `+${hidden}` : '';
+  const resumeLabel = onResumePlan ? tr('继续', 'Resume') : '';
+  const resumeReserve = resumeLabel ? widthOf(resumeLabel) + 2 : 0;
+  const toggleWidth = Math.max(4, inner - resumeReserve);
+  const headerWidth = Math.max(4, toggleWidth - (moreLabel ? widthOf(moreLabel) + 1 : 0));
   return (
     <Box width={width} flexDirection="column" paddingX={2} flexShrink={0}>
       <Row width={inner} background={color.surface}>
         <Between
           left={
-            <Cut
-              text={' ' + headline}
-              width={Math.max(4, inner - widthOf(toggleLabel) - 2)}
-              tone={doneAll ? color.success : color.secondary}
-            />
+            <HitBox
+              width={toggleWidth}
+              height={1}
+              onPress={onToggle}
+              aria-role="button"
+              aria-label={
+                expanded ? tr('收起任务清单', 'Collapse tasks') : tr('展开任务清单', 'Expand tasks')
+              }
+              aria-state={{expanded}}
+            >
+              <Between
+                left={
+                  <Cut
+                    text={headerText}
+                    width={headerWidth}
+                    tone={doneAll ? color.success : color.secondary}
+                  />
+                }
+                right={moreLabel && <Text color={color.muted}>{moreLabel}</Text>}
+              />
+            </HitBox>
           }
           right={
-            <Action
-              label={toggleLabel}
-              padding={0}
-              tone={color.muted}
-              onPress={onToggle}
-              ariaLabel={tr('展开或收起任务清单', 'Toggle tasks')}
-            />
+            onResumePlan && (
+              <Action
+                label={resumeLabel}
+                padding={0}
+                tone={color.brand}
+                onPress={onResumePlan}
+                ariaLabel={tr('继续暂停的计划', 'Resume paused plan')}
+              />
+            )
           }
         />
       </Row>
-      {visible.map((entry, idx) => {
+      {rows.flatMap(({entry, lines}, idx) => {
         const icon =
           entry.status === 'completed'
             ? '✓'
@@ -2099,16 +2138,13 @@ export const TodoDock = memo(function TodoDock({
             : entry.status === 'in_progress'
               ? color.inlineCode
               : color.muted;
-        return (
-          <Row key={idx} width={inner} background={color.surface}>
-            <Text color={tone}> {icon} </Text>
-            <Cut
-              text={entry.text}
-              width={Math.max(4, inner - 4)}
-              tone={entry.status === 'completed' ? color.muted : color.text}
-            />
+        const textTone = entry.status === 'completed' ? color.muted : color.text;
+        return lines.map((line, lineIdx) => (
+          <Row key={`${idx}:${lineIdx}`} width={inner} background={color.surface}>
+            <Text color={tone}>{lineIdx === 0 ? ` ${icon} ` : '   '}</Text>
+            <Cut text={line} width={Math.max(4, inner - 4)} tone={textTone} />
           </Row>
-        );
+        ));
       })}
     </Box>
   );

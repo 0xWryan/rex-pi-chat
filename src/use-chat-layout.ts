@@ -3,6 +3,7 @@ import {type chatActivity, clamp, normalizeOffset, reflowOffset} from './app-hel
 import {type Picture} from './attachments.js';
 import {createEditorLayout, editorView, type Draft} from './editor.js';
 import {extractTurnTodos, streamOutputChars, type TodoSummary} from './inspector.js';
+import {planProgress} from './plan-steps.js';
 import {extensionWidgetsHeight, todoDockHeight} from './panels.js';
 import {useResetOnChange} from './use-reset-on-change.js';
 import {findMatches} from './selection.js';
@@ -78,14 +79,15 @@ export function useChatLayout(options: LayoutOptions) {
   );
   const prevTodosRef = useRef<TodoSummary | undefined>(undefined);
   const turnTodos = useMemo(() => {
+    if (state.stepPlan) return planProgress(state.stepPlan);
     const next = extractTurnTodos(items);
     if (sameTodoSummary(prevTodosRef.current, next)) return prevTodosRef.current;
     prevTodosRef.current = next;
     return next;
-  }, [items]);
+  }, [items, state.stepPlan]);
   const liveStreamChars = useMemo(() => (busy ? streamOutputChars(items) : 0), [busy, items]);
   const hasRunningTool = busy && activity.hasRunningTool;
-  const rawTodoRows = todoDockHeight(turnTodos, todoExpanded);
+  const rawTodoRows = todoDockHeight(turnTodos, todoExpanded, baseLayout.lane);
   const dockBudget = Math.max(0, baseLayout.chatRows - 4);
   const effectiveWidgetRows = widgetDockRows > 0 && widgetDockRows <= dockBudget ? widgetDockRows : 0;
   const effectiveTodoRows =

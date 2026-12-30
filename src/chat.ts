@@ -1,4 +1,5 @@
 import {tr} from './locale.js';
+import {matchesStepReceipt, stepPrompt, type StepPlan} from './plan-steps.js';
 import {randomUUID} from 'node:crypto';
 import type {
   RpcExtensionUIRequest,
@@ -55,6 +56,7 @@ export type SlashCommand = Data<'get_commands'>['commands'][number];
 export type ExtensionWidget = {key: string; lines: string[]; placement: 'aboveEditor' | 'belowEditor'};
 
 export type Snapshot = {
+  stepPlan?: StepPlan;
   canGuide: boolean;
   interruptedTurn?: number;
   phase: Phase;
@@ -107,7 +109,33 @@ function sameGitStatus(a?: GitStatus, b?: GitStatus): boolean {
   return true;
 }
 
+// An unrelated successful invocation of the same tool is not a retry.
+// File tools (edit/write/read) normalize by target path so corrected oldText or
+// paginated reads on the same file recover while different paths stay isolated.
+function planToolKey(name: string, args: unknown) {
+  if (!args || typeof args !== 'object') return undefined;
+  if (
+    (name === 'edit' || name === 'write' || name === 'read') &&
+    'path' in args &&
+    typeof args.path === 'string' &&
+    args.path
+  ) {
+    return JSON.stringify([name, {path: args.path}]);
+  }
+  return JSON.stringify([name, args]);
+}
+
 export class Chat {
+  private readonly plans = new Map<string, StepPlan>();
+  private step?: {
+    plan: StepPlan;
+    receipt: string;
+    confirmed: boolean;
+    failed: boolean;
+    failedTools: Set<string>;
+    checking: boolean;
+    timer: NodeJS.Timeout;
+  };
   planning = false;
   private guarded = false;
   private value: Snapshot = {
@@ -178,7 +206,7 @@ export class Chat {
   private disposed = false;
 
   constructor(
-    readonly options: PiOptions & {stopTimeoutMs?: number},
+    readonly options: PiOptions & {stopTimeoutMs?: number; stepTimeoutMs?: number},
     private readonly markStartup?: (stage: string) => void,
   ) {
     this.rpc = this.createRpc(options.session);
@@ -217,6 +245,7 @@ export class Chat {
   }
 
   async close(): Promise<void> {
+    this.pauseStep();
     this.disposed = true;
     this.localApproval?.finish(false);
     this.activeWorkerAbort?.abort();
@@ -231,10 +260,142 @@ export class Chat {
     await this.rpc.close();
   }
 
+  clearPlan() {
+    const plan = this.value.stepPlan;
+    if (!plan || this.step || this.value.phase === 'working' || this.value.phase === 'stopping') return;
+    this.plans.delete(plan.sessionId);
+    this.set({});
+  }
+
+  skipPlanStep(plan: StepPlan): 'advanced' | 'completed' | false {
+    if (
+      this.disposed ||
+      this.step ||
+      this.planning ||
+      this.value.phase !== 'ready' ||
+      this.value.state?.sessionId !== plan.sessionId ||
+      this.value.queuedCount ||
+      this.value.dialog ||
+      this.value.stepPlan !== plan ||
+      plan.status !== 'paused' ||
+      !plan.steps[plan.done]
+    )
+      return false;
+    const done = plan.done + 1;
+    if (done >= plan.steps.length) {
+      this.plans.set(plan.sessionId, {...plan, done, status: 'completed'});
+      this.set({});
+      return 'completed';
+    }
+    const next: StepPlan = {...plan, done, status: 'paused'};
+    this.plans.set(plan.sessionId, next);
+    this.set({});
+    return this.startPlan(next, false) ? 'advanced' : false;
+  }
+
+  startPlan(plan: StepPlan, retry = false): boolean {
+    if (
+      this.disposed ||
+      this.step ||
+      this.planning ||
+      this.value.phase !== 'ready' ||
+      this.value.state?.sessionId !== plan.sessionId ||
+      this.value.queuedCount ||
+      this.value.dialog ||
+      !plan.steps[plan.done] ||
+      (retry && this.value.stepPlan !== plan)
+    )
+      return false;
+    const running: StepPlan = {...plan, status: 'running'};
+    const receipt = '[step-ok:' + randomUUID().slice(0, 8) + ']';
+    const rpc = this.rpc;
+    const timer = setTimeout(
+      () => {
+        if (this.step?.plan !== running || this.rpc !== rpc || this.disposed) return;
+        this.offline(
+          new Error(
+            tr('计划步骤超时，结果未知，请重连核对', 'Plan step timed out. Reconnect and check the outcome.'),
+          ),
+        );
+        void rpc.close().catch(() => undefined);
+      },
+      this.options.stepTimeoutMs ?? 15 * 60_000,
+    );
+    timer.unref();
+    this.plans.set(plan.sessionId, running);
+    this.step = {
+      plan: running,
+      receipt,
+      confirmed: false,
+      failed: false,
+      failedTools: new Set(),
+      checking: false,
+      timer,
+    };
+    void this.prompt(stepPrompt(running, receipt, retry), [], 'step').catch((error) => {
+      if (this.step?.plan === running) this.enterSessionDesync(error);
+    });
+    return true;
+  }
+
+  private pauseStep() {
+    if (!this.step) return;
+    const {timer, plan} = this.step;
+    clearTimeout(timer);
+    this.step = undefined;
+    this.plans.set(plan.sessionId, {...plan, status: 'paused'});
+  }
+
+  // A prompt response only acknowledges dispatch. Require the final message,
+  // native settlement and a fresh idle state for this exact session.
+  private async confirmStep() {
+    const step = this.step;
+    if (!step || step.checking) return;
+    step.checking = true;
+    const {plan} = step;
+    const epoch = this.workEpoch;
+    const rpc = this.rpc;
+    const current = await rpc.call({type: 'get_state'}, 5000).catch(() => undefined);
+    if (this.step !== step || this.disposed || rpc !== this.rpc || epoch !== this.workEpoch) return;
+    const file = this.value.state?.sessionFile;
+    if (
+      !current ||
+      current.sessionId !== plan.sessionId ||
+      (file && current.sessionFile !== file) ||
+      current.isStreaming !== false ||
+      current.isCompacting
+    ) {
+      this.enterSessionDesync(
+        new Error(tr('无法确认步骤结束或会话归属', 'Cannot verify step or session')),
+        file,
+      );
+      return;
+    }
+    if (
+      step.failed ||
+      step.failedTools.size > 0 ||
+      !step.confirmed ||
+      current.pendingMessageCount ||
+      this.value.queuedCount ||
+      this.value.dialog
+    ) {
+      this.settle(false);
+      return;
+    }
+    clearTimeout(step.timer);
+    this.step = undefined;
+    const done = plan.done + 1;
+    const finished = done === plan.steps.length;
+    const next: StepPlan = {...plan, done, status: finished ? 'completed' : 'paused'};
+    this.plans.set(plan.sessionId, next);
+    this.settle(false);
+    if (!finished && this.value.stepPlan === next && this.workEpoch === epoch + 1) this.startPlan(next);
+  }
+
   async prompt(
     text: string,
     files: Attachment[] = [],
-    source: 'local' | 'peer' = 'local',
+    source: 'local' | 'peer' | 'step' = 'local',
     recoveryText = text,
   ): Promise<boolean> {
     if (
@@ -243,6 +404,7 @@ export class Chat {
     )
       return false;
     if (this.value.phase !== 'ready' || (!text.trim() && !files.length)) return false;
+    if (source !== 'step' && this.value.stepPlan?.status === 'completed') this.clearPlan();
     const planning = this.planning;
     const rpc = this.rpc;
     const runEpoch = ++this.workEpoch;
@@ -392,7 +554,7 @@ export class Chat {
   }
 
   async steer(text: string, files: Attachment[] = [], source: 'local' | 'peer' = 'local'): Promise<boolean> {
-    if (this.planning || this.guarded) return false;
+    if (this.step || this.planning || this.guarded) return false;
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
@@ -448,7 +610,7 @@ export class Chat {
   }
 
   async followUp(text: string, files: Attachment[] = []): Promise<boolean> {
-    if (this.planning || this.guarded) return false;
+    if (this.step || this.planning || this.guarded) return false;
     if (this.value.phase !== 'working' || (!text.trim() && !files.length)) return false;
     if (this.activeWork && this.activeWork !== 'prompt') {
       this.notice(
@@ -1741,6 +1903,7 @@ export class Chat {
     if (this.disposed || this.value.phase === 'offline') return;
     switch (event.type) {
       case 'queue_update':
+        if (this.step && (event.steering.length || event.followUp.length)) this.step.failed = true;
         this.stateRefreshEpoch++;
         this.set({
           queue: {steering: event.steering, followUp: event.followUp},
@@ -1785,7 +1948,18 @@ export class Chat {
           return;
         }
         if (this.value.phase !== 'working' && this.value.phase !== 'stopping') return;
-        this.settle(event.aborted);
+        // A duplicate settlement may arrive before the next prompt starts.
+        if (this.step && !this.runStarted && !event.aborted) return;
+        if (
+          this.step &&
+          !event.aborted &&
+          this.runStarted &&
+          this.step.confirmed &&
+          !this.step.failed &&
+          this.step.failedTools.size === 0
+        ) {
+          void this.confirmStep();
+        } else this.settle(event.aborted);
         return;
       case 'message_update': {
         this.transcript.update(event);
@@ -1808,6 +1982,13 @@ export class Chat {
         this.cancelFlush();
         if (event.message.role === 'assistant') {
           this.promptFailed = event.message.stopReason === 'error' || event.message.stopReason === 'aborted';
+          if (this.step) {
+            this.step.failed ||= this.promptFailed;
+            this.step.confirmed =
+              this.runStarted &&
+              event.message.stopReason === 'stop' &&
+              matchesStepReceipt(contentText(event.message.content), this.step.receipt);
+          }
         }
         this.transcript.message(event.message);
         if (event.message.role === 'user') {
@@ -1879,6 +2060,27 @@ export class Chat {
           'parentToolCallId' in event && typeof event.parentToolCallId === 'string'
             ? event.parentToolCallId
             : undefined;
+        if (this.step) {
+          const tracked = !parentId ? this.runningTools.get(event.toolCallId) : undefined;
+          const args = tracked?.name === event.toolName ? tracked.args : undefined;
+          const key = planToolKey(event.toolName, args);
+          if (event.isError) {
+            if (key) this.step.failedTools.add(key);
+            else this.step.failed = true;
+          } else if (key) {
+            this.step.failedTools.delete(key);
+            // A successful creation can resolve a missing-file probe for this path.
+            if (
+              event.toolName === 'write' &&
+              args &&
+              typeof args === 'object' &&
+              'path' in args &&
+              typeof args.path === 'string'
+            ) {
+              this.step.failedTools.delete(planToolKey('read', {path: args.path})!);
+            }
+          }
+        }
         const result = event.result as {content?: unknown; details?: unknown} | undefined;
         this.transcript.tool(event.toolCallId, {
           name: event.toolName,
@@ -2040,7 +2242,17 @@ export class Chat {
 
   private legacyDone(): void {
     clearTimeout(this.legacyTimer);
-    this.legacyTimer = setTimeout(() => this.settle(this.value.phase === 'stopping'), 300);
+    this.legacyTimer = setTimeout(() => {
+      const aborted = this.value.phase === 'stopping';
+      const notice =
+        this.step && !aborted
+          ? tr(
+              '计划暂停 · 当前 Pi 版本不支持分步结束确认，请升级 Pi 或改用单轮执行',
+              'Plan paused · Current Pi version lacks native step settlement; upgrade Pi or run in one turn',
+            )
+          : undefined;
+      this.settle(aborted, notice);
+    }, 300);
   }
 
   private clearStopTimer(): void {
@@ -2174,6 +2386,19 @@ export class Chat {
       queue: undefined,
       turnStartedAt: undefined,
       ...(aborted || this.promptFailed ? {interruptedTurn: this.workEpoch} : {}),
+      ...(this.step && !aborted && !this.promptFailed
+        ? {
+            notice: {
+              text:
+                noticeText ??
+                tr(
+                  '计划暂停 · 本步未确认成功，请核对后用 /plan resume 继续',
+                  'Step unconfirmed. Check results before /plan resume',
+                ),
+              error: true,
+            },
+          }
+        : {}),
       ...(aborted ? {notice: {text: noticeText ?? tr('已停止', 'Stopped'), error: Boolean(noticeText)}} : {}),
       ...(sessions ? {sessions} : {}),
     });
@@ -2395,8 +2620,12 @@ export class Chat {
 
   private set(patch: Partial<Snapshot>): void {
     if (this.disposed) return;
-    const canGuide = (patch.phase ?? this.value.phase) === 'working' && this.activeWork === 'prompt';
-    this.value = {...this.value, ...patch, canGuide};
+    const phase = patch.phase ?? this.value.phase;
+    const session = ('state' in patch ? patch.state : this.value.state)?.sessionId;
+    if (this.step && (phase !== 'working' || session !== this.step.plan.sessionId)) this.pauseStep();
+    const stepPlan = session ? this.plans.get(session) : undefined;
+    const canGuide = !this.step && phase === 'working' && this.activeWork === 'prompt';
+    this.value = {...this.value, ...patch, canGuide, stepPlan};
     if (this.value.pending === undefined) this.value.pendingUserText = undefined;
     for (const listener of this.listeners) listener();
   }

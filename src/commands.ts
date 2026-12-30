@@ -167,8 +167,8 @@ const registry: Entry[] = [
   {
     command: '/plan',
     group: 'sessions',
-    zh: '只读 Plan 规划模式 (/plan 需求 · /plan review)',
-    en: 'Plan without editing files (/plan review)',
+    zh: '只读规划与分步执行 (/plan 需求 · review 审阅 · resume 续跑 · cancel 清除)',
+    en: 'Plan and run steps (/plan goal · review · resume · cancel)',
   },
   {
     command: '/theme',

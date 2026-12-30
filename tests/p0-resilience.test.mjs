@@ -939,3 +939,348 @@ test('P0-01: prompt with attachments recovers original text and files on both ex
   const sent = (await readFile(logFile, 'utf8')).trim().split('\n');
   assert.equal(sent.filter((l) => l.includes('crash-me')).length, 1, 'reload must never auto-resend');
 });
+
+function stepFixture(t, timeout = 30000) {
+  const chat = new Chat({cwd: process.cwd(), executable: 'pi', stepTimeoutMs: timeout, stopTimeoutMs: 20});
+  const session = {sessionId: 'plan-A', isStreaming: false, pendingMessageCount: 0};
+  chat.value = {...chat.value, phase: 'ready', state: session};
+  const requests = [];
+  const backend = {
+    state: async () => session,
+    prompt: async () => ({disposition: 'started'}),
+  };
+  chat.rpc = {
+    close: async () => {},
+    call: async (request) => {
+      if (request.type === 'get_state') return backend.state();
+      if (request.type === 'clear_queue') return {steering: [], followUp: []};
+      if (request.type === 'prompt') {
+        requests.push(request.message);
+        return backend.prompt();
+      }
+    },
+  };
+  chat.refresh = async () => {};
+  t.after(() => chat.close());
+  const plan = {sessionId: 'plan-A', text: '- [ ] first\n- [ ] second', steps: ['first', 'second'], done: 0};
+  const start = () => chat.event({type: 'agent_start'});
+  const reply = (text, stopReason = 'stop') =>
+    chat.event({
+      type: 'message_end',
+      message: {role: 'assistant', content: [{type: 'text', text}], stopReason},
+    });
+  const settle = (aborted = false) => chat.event({type: 'agent_settled', aborted});
+  const receipt = () => requests.at(-1).match(/\[step-ok:[0-9a-f]+\]$/)[0];
+  return {chat, session, backend, requests, plan, start, reply, settle, receipt};
+}
+
+test('P0-09 plan advances once only after a matching final receipt, settlement and same-session idle check', async (t) => {
+  const {chat, plan, requests, start, reply, settle, receipt, backend, session} = stepFixture(t);
+  assert.ok(chat.startPlan(plan));
+  assert.equal(chat.startPlan(plan), false);
+  assert.match(requests[0], /first/);
+  assert.doesNotMatch(requests[0], /second/);
+  assert.equal(await chat.steer('interrupt'), false);
+  let resolve;
+  backend.state = () =>
+    new Promise((r) => {
+      resolve = r;
+    });
+  start();
+  const first = receipt();
+  reply('verified\n' + first);
+  assert.equal(requests.length, 1);
+  settle();
+  settle();
+  assert.equal(requests.length, 1);
+  resolve(session);
+  await waitFor(() => requests.length === 2);
+  assert.equal(chat.snapshot().stepPlan.done, 1);
+  assert.match(requests[1], /second/);
+  settle();
+  assert.equal(chat.snapshot().phase, 'working');
+  start();
+  reply(first);
+  settle();
+  assert.equal(chat.snapshot().stepPlan.status, 'paused');
+  assert.equal(chat.snapshot().stepPlan.done, 1);
+  const paused = chat.snapshot().stepPlan;
+  backend.state = async () => session;
+  assert.ok(chat.startPlan(paused, true));
+  assert.match(requests[2], /second/);
+  assert.notEqual(requests[2], requests[1]);
+  start();
+  reply(receipt());
+  settle();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  assert.equal(chat.snapshot().stepPlan.done, 2);
+  assert.equal(chat.snapshot().stepPlan.status, 'completed');
+  assert.equal(requests.length, 3);
+  assert.equal(chat.startPlan(paused, true), false);
+});
+
+test('P0-01 plan requires explicit guard release before dispatch', async (t) => {
+  const {chat, plan, requests} = stepFixture(t);
+  chat.guarded = true;
+  const call = chat.rpc.call;
+  chat.rpc.call = async (request) =>
+    request.type === 'get_commands'
+      ? {commands: [{source: 'extension', name: '__pi_chat_plan'}]}
+      : call(request);
+  assert.ok(chat.startPlan(plan));
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  assert.deepEqual(requests, ['/__pi_chat_plan off']);
+  assert.equal(chat.snapshot().stepPlan.status, 'paused');
+  chat.clearPlan();
+  assert.equal(chat.snapshot().stepPlan, undefined);
+});
+
+test('P0-06 plan never advances on missing receipt, tool failure, abort or incomplete output', async (t) => {
+  for (const outcome of ['missing', 'error', 'length', 'abort', 'tool']) {
+    const {chat, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    chat.startPlan(plan);
+    start();
+    if (outcome === 'tool')
+      chat.event({
+        type: 'tool_execution_end',
+        toolCallId: 't',
+        toolName: 'bash',
+        isError: true,
+        result: {content: []},
+      });
+    reply(
+      outcome === 'missing' ? 'blocked' : receipt(),
+      ['error', 'length'].includes(outcome) ? outcome : 'stop',
+    );
+    settle(outcome === 'abort');
+    await waitFor(() => chat.snapshot().phase === 'ready');
+    assert.equal(chat.snapshot().stepPlan.status, 'paused', outcome);
+    assert.equal(chat.snapshot().stepPlan.done, 0);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('P0-07 step state check rejects mismatched session and ignores late success after disconnect', async (t) => {
+  for (const mode of ['other', 'late', 'failure', 'stop']) {
+    const {chat, backend, session, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    let resolve;
+    backend.state = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    chat.startPlan(plan);
+    start();
+    reply(receipt());
+    settle();
+    if (mode === 'late') chat.offline(new Error('disconnect'));
+    if (mode === 'stop') {
+      const stopping = chat.stop();
+      settle(true);
+      await stopping;
+    }
+    resolve(mode === 'other' ? {...session, sessionId: 'plan-B'} : mode === 'failure' ? undefined : session);
+    await waitFor(() => chat.snapshot().phase !== 'working');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(chat.snapshot().phase, mode === 'stop' ? 'ready' : 'offline');
+    assert.equal(chat.snapshot().stepPlan.status, 'paused');
+    assert.equal(requests.length, 1);
+    chat.set({state: {sessionId: 'plan-B'}});
+    assert.equal(chat.snapshot().stepPlan, undefined);
+    chat.set({state: session});
+    assert.equal(chat.snapshot().stepPlan.done, 0);
+  }
+});
+
+test('P0-01 plan dispatch rejection and missing ack or settlement do not overwrite drafts or repeat', async (t) => {
+  for (const mode of ['reject', 'no-ack', 'no-settle']) {
+    const {chat, backend, plan, requests, start, reply, receipt} = stepFixture(t, 40);
+    const saved = {sequence: 1, text: 'private draft', mode: 'replace'};
+    chat.value = {...chat.value, draft: saved};
+    if (mode === 'reject')
+      backend.prompt = async () => {
+        throw new Error('denied');
+      };
+    if (mode === 'no-ack') backend.prompt = () => new Promise(() => {});
+    chat.startPlan(plan);
+    if (mode === 'no-settle') {
+      start();
+      reply(receipt());
+    }
+    await waitFor(() => chat.snapshot().phase !== 'working');
+    assert.equal(chat.snapshot().phase, mode === 'reject' ? 'ready' : 'offline');
+    assert.equal(chat.snapshot().stepPlan.status, 'paused');
+    assert.equal(chat.snapshot().draft, saved);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('P0-09 unrelated tool successes cannot clear failed plan checks', async (t) => {
+  for (const [name, args, other] of [
+    ['bash', {command: 'npm test'}, {command: 'pwd'}],
+    ['read', {path: 'a'}, {path: 'b'}],
+    ['edit', {path: 'a.ts', oldText: 'x', newText: 'y'}, {path: 'b.ts', oldText: 'x', newText: 'y'}],
+  ]) {
+    const {chat, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    chat.startPlan(plan);
+    start();
+    for (const [id, input] of [
+      ['failed', args],
+      ['other', other],
+    ]) {
+      chat.event({type: 'tool_execution_start', toolCallId: id, toolName: name, args: input});
+      chat.event({
+        type: 'tool_execution_end',
+        toolCallId: id,
+        toolName: name,
+        isError: id === 'failed',
+        result: {},
+      });
+    }
+    reply(receipt());
+    settle();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests.length, 1);
+    assert.equal(chat.snapshot().stepPlan.status, 'paused');
+  }
+});
+
+test('P0-06 plan advances after recovered tool retries and formatted receipts, but blocks unrecovered tool errors and inline receipt mentions', async (t) => {
+  // Case 1: TDD red->green (bash error -> edit ok -> bash ok) + backtick-wrapped receipt advances.
+  {
+    const {chat, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    assert.ok(chat.startPlan(plan));
+    start();
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't1',
+      toolName: 'bash',
+      args: {command: 'npm test'},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash', isError: true, result: {}});
+    chat.event({type: 'tool_execution_end', toolCallId: 't2', toolName: 'edit', isError: false, result: {}});
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't3',
+      toolName: 'bash',
+      args: {command: 'npm test'},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't3', toolName: 'bash', isError: false, result: {}});
+    reply('tests pass now\n`' + receipt() + '`\n');
+    settle();
+    await waitFor(() => requests.length === 2);
+    assert.equal(chat.snapshot().stepPlan.done, 1);
+    // Step 2: edit retry with corrected oldText on same path + paginated read probe recovered by write on same path.
+    start();
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't3b',
+      toolName: 'edit',
+      args: {path: 'src/a.ts', oldText: 'mismatch', newText: 'fixed'},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't3b', toolName: 'edit', isError: true, result: {}});
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't3c',
+      toolName: 'edit',
+      args: {path: 'src/a.ts', oldText: 'exact match', newText: 'fixed'},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't3c', toolName: 'edit', isError: false, result: {}});
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't4',
+      toolName: 'read',
+      args: {path: 'new.ts', offset: 1, limit: 50},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't4', toolName: 'read', isError: true, result: {}});
+    chat.event({
+      type: 'tool_execution_start',
+      toolCallId: 't5',
+      toolName: 'write',
+      args: {path: 'new.ts', content: 'ok'},
+    });
+    chat.event({type: 'tool_execution_end', toolCallId: 't5', toolName: 'write', isError: false, result: {}});
+    reply('done\n**' + receipt() + '**.');
+    settle();
+    await waitFor(() => chat.snapshot().phase === 'ready');
+    assert.equal(chat.snapshot().stepPlan.status, 'completed');
+    assert.equal(chat.snapshot().stepPlan.done, 2);
+  }
+
+  // Case 2: bash fails and only read follows (no bash retry) -> MUST still pause.
+  {
+    const {chat, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    assert.ok(chat.startPlan(plan));
+    start();
+    chat.event({type: 'tool_execution_end', toolCallId: 't1', toolName: 'bash', isError: true, result: {}});
+    chat.event({type: 'tool_execution_end', toolCallId: 't2', toolName: 'read', isError: false, result: {}});
+    reply('looks fine\n' + receipt());
+    settle();
+    await waitFor(() => chat.snapshot().phase === 'ready');
+    assert.equal(chat.snapshot().stepPlan.status, 'paused');
+    assert.equal(chat.snapshot().stepPlan.done, 0);
+    assert.equal(requests.length, 1);
+  }
+
+  // Case 3: inline prose mentioning receipt or receipt not on final non-empty line -> MUST pause.
+  for (const text of [(r) => 'failed before ' + r, (r) => r + '\nstill blocked']) {
+    const {chat, plan, requests, start, reply, receipt, settle} = stepFixture(t);
+    assert.ok(chat.startPlan(plan));
+    start();
+    reply(text(receipt()));
+    settle();
+    await waitFor(() => chat.snapshot().phase === 'ready');
+    assert.equal(chat.snapshot().stepPlan.status, 'paused');
+    assert.equal(chat.snapshot().stepPlan.done, 0);
+    assert.equal(requests.length, 1);
+  }
+});
+
+test('P0-09 skipPlanStep advances paused step once, completes final step without prompting, and clearPlan works offline', async (t) => {
+  const {chat, plan, requests, start, reply, settle} = stepFixture(t);
+  assert.ok(chat.startPlan(plan));
+  start();
+  reply('did step 1 without receipt');
+  settle();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  const paused1 = chat.snapshot().stepPlan;
+  assert.equal(paused1.status, 'paused');
+  assert.equal(paused1.done, 0);
+
+  // Skip step 1 -> starts step 2 with fresh non-retry prompt; duplicate skip on stale plan fails.
+  assert.equal(chat.skipPlanStep(paused1), 'advanced');
+  assert.equal(chat.skipPlanStep(paused1), false);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1], /second/);
+  assert.doesNotMatch(requests[1], /unconfirmed|未确认/);
+
+  // Step 2 also pauses -> skipping final step marks plan completed with zero extra prompts.
+  start();
+  reply('did step 2 without receipt');
+  settle();
+  await waitFor(() => chat.snapshot().phase === 'ready');
+  const paused2 = chat.snapshot().stepPlan;
+  assert.equal(paused2.done, 1);
+  assert.equal(chat.skipPlanStep(paused2), 'completed');
+  assert.equal(chat.snapshot().stepPlan.status, 'completed');
+  assert.equal(chat.snapshot().stepPlan.done, 2);
+  assert.equal(requests.length, 2);
+
+  // clearPlan also works after an offline timeout while no step is running.
+  const offlineFx = stepFixture(t, 30);
+  offlineFx.backend.prompt = () => new Promise(() => {});
+  assert.ok(offlineFx.chat.startPlan(offlineFx.plan));
+  await waitFor(() => offlineFx.chat.snapshot().phase === 'offline');
+  assert.equal(offlineFx.chat.snapshot().stepPlan.status, 'paused');
+  offlineFx.chat.clearPlan();
+  assert.equal(offlineFx.chat.snapshot().stepPlan, undefined);
+
+  // Legacy Pi emitting agent_end without agent_settled pauses with a clear version notice.
+  const legacyFx = stepFixture(t);
+  assert.ok(legacyFx.chat.startPlan(legacyFx.plan));
+  legacyFx.start();
+  legacyFx.reply(legacyFx.receipt());
+  legacyFx.chat.event({type: 'agent_end'});
+  await waitFor(() => legacyFx.chat.snapshot().phase === 'ready');
+  assert.equal(legacyFx.chat.snapshot().stepPlan.status, 'paused');
+  assert.match(legacyFx.chat.snapshot().notice?.text ?? '', /升级 Pi|upgrade Pi/);
+});

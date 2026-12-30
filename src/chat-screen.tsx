@@ -65,6 +65,7 @@ type ScreenActions = {
   onPrevSubagentRun: () => void;
   onNextSubagentRun: () => void;
   onToggleTodos: () => void;
+  onResumePlan?: () => void;
   onCloseFind: () => void;
   onStepFind: (delta: number) => void;
   onQueue: () => void;
@@ -232,6 +233,7 @@ export function ChatScreen(props: ScreenProps) {
       onPrevSubagentRun: () => callbacksRef.current.onPrevSubagentRun(),
       onNextSubagentRun: () => callbacksRef.current.onNextSubagentRun(),
       onToggleTodos: () => callbacksRef.current.onToggleTodos(),
+      onResumePlan: () => callbacksRef.current.onResumePlan?.(),
       onStepFind: (delta: number) => callbacksRef.current.onStepFind(delta),
       onCloseFind: () => callbacksRef.current.onCloseFind(),
       onQueue: () => callbacksRef.current.onQueue(),
@@ -427,6 +429,7 @@ export function ChatScreen(props: ScreenProps) {
                       expanded={todoExpanded}
                       theme={palette}
                       onToggle={ui.onToggleTodos}
+                      onResumePlan={callbacks.onResumePlan ? ui.onResumePlan : undefined}
                     />
                   )}
                   {previewRows > 0 &&

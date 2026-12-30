@@ -4,7 +4,7 @@ import test from 'node:test';
 import {Box, render, renderToString} from 'ink';
 import {createElement} from 'react';
 import {appendJobLog} from '../dist/jobs.js';
-import {DialogPanel, measurePanel} from '../dist/panels.js';
+import {DialogPanel, TodoDock, measurePanel, todoDockHeight} from '../dist/panels.js';
 import {createPlanReview, sendPlanPrompt} from '../dist/plan-review.js';
 import {Pointer, PointerContext} from '../dist/pointer.js';
 import {createMenuActions} from '../dist/menu-actions.js';
@@ -39,17 +39,30 @@ test('a late plan rejection cannot cancel a newer attachment-only review', async
   assert.equal(pending.current, active);
 });
 
-function reviewFixture(planText = 'Review current changes') {
-  const state = {state: {sessionId: 'source'}, phase: 'ready'};
+function reviewFixture(planText = 'Review current changes', resume, text = '') {
+  const state = {state: {sessionId: 'source'}, phase: 'ready', ...(resume ? {stepPlan: resume} : {})};
   let live = state;
   const changes = [];
+  const feedback = [];
   let opened;
   const serial = {current: 0};
   const review = createPlanReview(
     {
       state,
-      chat: {snapshot: () => live, prompt: () => changes.push('send')},
-      sessionEditor: {setValue: () => changes.push('draft')},
+      chat: {
+        snapshot: () => live,
+        prompt: () => changes.push('send'),
+        startPlan: (plan, retry) => {
+          changes.push(retry ? ['resume', plan.steps] : plan.steps);
+          return true;
+        },
+        skipPlanStep: (plan) => {
+          changes.push(['skip', plan.done]);
+          return plan.done + 1 >= plan.steps.length ? 'completed' : 'advanced';
+        },
+        clearPlan: () => changes.push('clearPlan'),
+      },
+      sessionEditor: {currentValue: {current: {text}}, setValue: () => changes.push('draft')},
       dialog: {
         serial,
         setCodeOffset: () => {},
@@ -61,7 +74,7 @@ function reviewFixture(planText = 'Review current changes') {
       },
       guardReady: () => live.phase === 'ready',
       setFocus: () => {},
-      showFeedback: () => {},
+      showFeedback: (text) => feedback.push(text),
     },
     {
       setPlanMode: (on) => changes.push(on ? 'plan' : 'execute'),
@@ -69,9 +82,10 @@ function reviewFixture(planText = 'Review current changes') {
       copyText: (text) => changes.push('copy:' + text.split('\n').length),
     },
   );
-  review(planText);
+  review(planText, resume);
   return {
     changes,
+    feedback,
     opened,
     choose: (key) => opened.footerActions.find((act) => act.key === key).action(),
     update: (patch) => {
@@ -79,6 +93,154 @@ function reviewFixture(planText = 'Review current changes') {
     },
   };
 }
+
+test('plan approval annotates top-level unchecked steps in place without duplication and warns cleanly above 12 steps', () => {
+  const fixture = reviewFixture(
+    '~~~md\n- [ ] example\n~~~\n- [x] done\n- [ ] one\n  - [ ] nested child\n- [ ] two',
+  );
+  assert.ok(fixture.opened.options.some((row) => row.label === '▸ 1. one'));
+  assert.ok(fixture.opened.options.some((row) => row.label === '○ 2. two'));
+  assert.equal(
+    fixture.opened.options.filter((row) => row.label.includes('two')).length,
+    1,
+    'annotated steps must replace checklist lines in place instead of duplicating them',
+  );
+  assert.ok(!fixture.opened.options.some((row) => row.label === '- [ ] one'));
+  assert.ok(!fixture.opened.options.some((row) => row.label.includes('▸ 2. nested')));
+  assert.ok(fixture.opened.sourceText.includes('- [ ] one'), 'copy sourceText preserves original Markdown');
+  const approve = fixture.opened.footerActions.find((a) => a.key === 'a').action;
+  approve();
+  approve();
+  assert.deepEqual(fixture.changes, ['execute', ['one', 'two']]);
+  assert.ok(!reviewFixture('- [x] done').opened.footerActions.some((a) => a.key === 'a'));
+
+  // >12 steps shows a tightening recommendation while preserving step-by-step execution on approval.
+  const huge = Array.from({length: 15}, (_, i) => `- [ ] step-${i + 1}`).join('\n');
+  const hugeFx = reviewFixture(huge);
+  assert.ok(hugeFx.opened.options.some((row) => /15/.test(row.label) && /3–8/.test(row.label)));
+  hugeFx.choose('a');
+  assert.equal(hugeFx.changes[0], 'execute');
+  assert.equal(hugeFx.changes[1].length, 15);
+});
+
+test('resume review supports confirming paused step done and clearing the plan instead of no-op mode exit', () => {
+  const paused = {
+    sessionId: 'source',
+    text: '- [ ] one\n- [ ] two',
+    steps: ['one', 'two'],
+    done: 0,
+    status: 'paused',
+  };
+  const skipFx = reviewFixture(paused.text, paused);
+  const editing = reviewFixture(paused.text, paused, 'private draft');
+  editing.choose('s');
+  assert.deepEqual(editing.changes, []);
+  const markDone = skipFx.opened.footerActions.find((a) => a.key === 'k');
+  assert.ok(markDone);
+  assert.match(markDone.label, /确认已完成|Confirm done/);
+  markDone.action();
+  markDone.action();
+  assert.deepEqual(skipFx.changes, ['execute', ['skip', 0]]);
+
+  const finalPaused = {...paused, done: 1};
+  const finalFx = reviewFixture(finalPaused.text, finalPaused);
+  finalFx.choose('k');
+  assert.deepEqual(finalFx.changes, ['execute', ['skip', 1]]);
+  assert.match(finalFx.feedback[0], /完成|complete/);
+
+  const clearFx = reviewFixture(paused.text, paused);
+  clearFx.choose('q');
+  assert.equal(clearFx.changes[0], 'clearPlan');
+  assert.equal(clearFx.changes[1], 'execute');
+});
+
+test('TodoDock collapses to a compact clickable summary, wraps active step up to 2 lines, and keeps Resume separate', () => {
+  const pointer = new Pointer();
+  const stdout = new PassThrough();
+  stdout.columns = 80;
+  let toggled = 0;
+  let resumed = 0;
+  const longActive = 'implement-long-step-description-that-wraps-cleanly-across-two-lines-in-expanded-dock';
+  const summary = {
+    planLabel: '计划暂停',
+    items: [
+      {text: 'step-1', status: 'completed'},
+      {text: longActive, status: 'pending'},
+    ],
+    done: 1,
+    total: 2,
+    active: {text: longActive, status: 'pending'},
+  };
+  const view = render(
+    createElement(
+      PointerContext.Provider,
+      {value: pointer},
+      createElement(TodoDock, {
+        summary,
+        width: 50,
+        expanded: false,
+        onToggle: () => {
+          toggled++;
+        },
+        onResumePlan: () => {
+          resumed++;
+        },
+      }),
+    ),
+    {stdout, debug: true, patchConsole: false, exitOnCtrlC: false},
+  );
+  try {
+    const collapsed = cleanText(
+      renderToString(
+        createElement(TodoDock, {
+          summary,
+          width: 50,
+          expanded: false,
+          onToggle: () => {},
+          onResumePlan: () => {},
+        }),
+        {columns: 50},
+      ),
+    );
+    assert.ok(collapsed.includes('▸ 计划暂停 1/2'), collapsed);
+    assert.ok(
+      !collapsed.includes(longActive.slice(0, 16)),
+      'collapsed summary must not include long task text',
+    );
+    assert.match(collapsed, /继续|Resume/);
+    assert.doesNotMatch(collapsed, /\[展开\]|\[收起\]|\[继续\]|\[Resume\]/);
+
+    // Clicking the left summary toggles expand/collapse; clicking Resume triggers onResumePlan.
+    assert.equal(pointer.press({x: widthOf(collapsed.split('计划暂停')[0]), y: 0}, 'main'), true);
+    assert.equal(toggled, 1);
+    assert.equal(resumed, 0);
+    const resumeLabel = collapsed.includes('继续') ? '继续' : 'Resume';
+    assert.equal(pointer.press({x: widthOf(collapsed.split(resumeLabel)[0]), y: 0}, 'main'), true);
+    assert.equal(resumed, 1);
+
+    // Expanded view wraps the active step up to 2 lines and todoDockHeight matches rendered line count.
+    const expandedOut = cleanText(
+      renderToString(
+        createElement(TodoDock, {
+          summary,
+          width: 50,
+          expanded: true,
+          onToggle: () => {},
+          onResumePlan: () => {},
+        }),
+        {columns: 50},
+      ),
+    );
+    const lines = expandedOut.split('\n');
+    assert.equal(lines.length, todoDockHeight(summary, true, 50));
+    assert.equal(lines.length, 4); // 1 header + 1 completed + 2 wrapped active lines
+    assert.ok(lines[0].includes('▾ 计划暂停 1/2'));
+    assert.ok(!lines[0].includes(longActive.slice(0, 16)), 'expanded header must not duplicate active step');
+  } finally {
+    view.unmount();
+    view.cleanup();
+  }
+});
 
 test('plan approval cannot switch out of read-only mode when no longer ready', () => {
   const fixture = reviewFixture();
@@ -97,7 +259,7 @@ test('plan review actions are scoped to the session which opened them', () => {
 test('approving a current plan leaves planning before sending the prompt', () => {
   const fixture = reviewFixture();
   fixture.choose('a');
-  assert.deepEqual(fixture.changes, ['execute', 'send']);
+  assert.deepEqual(fixture.changes, ['execute', 'clearPlan', 'send']);
 });
 
 test('plan review renders >120 lines directly with clickable footer actions across 50, 64 and 100 columns', () => {

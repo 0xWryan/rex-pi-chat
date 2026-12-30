@@ -265,7 +265,7 @@ export function App({
     chat,
     state,
     sessionEditor,
-    Boolean((menu && !menu.sideQuestion) || state.dialog || planMode),
+    Boolean((menu && !menu.sideQuestion) || state.dialog || planMode || state.stepPlan?.status === 'running'),
     showFeedback,
   );
   const {localQueue, setPaused, leaveSession, hasPending} = queue;
@@ -1177,6 +1177,7 @@ export function App({
       sessionEditor.hasUnsavedContent() ||
       hasPending ||
       state.queuedCount ||
+      state.stepPlan?.status === 'paused' ||
       picking.current ||
       resolvingPastes.current ||
       startupSend;
@@ -1517,6 +1518,15 @@ export function App({
     ...agentPanel.selection,
     onInspectSubagent: inspectSubagent,
     onToggleTodos: () => setTodoExpanded((open) => !open),
+    onResumePlan:
+      ready && state.stepPlan?.status === 'paused'
+        ? () => {
+            const saved = chat.snapshot().stepPlan;
+            if (saved?.status === 'paused' && guardReady(tr('继续计划', 'Resume plan'))) {
+              openPlanReview(saved.text, saved);
+            }
+          }
+        : undefined,
     onStepFind: stepFind,
     onCloseFind: () => setFind(undefined),
     onQueue: () => openMenu('queue'),

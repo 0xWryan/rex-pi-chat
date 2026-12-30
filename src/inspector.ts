@@ -292,8 +292,14 @@ export async function collectEnvironmentChoices(
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'cancelled';
-export type TodoEntry = {text: string; status: TodoStatus};
-export type TodoSummary = {items: TodoEntry[]; done: number; total: number; active?: TodoEntry};
+export type TodoEntry = {text: string; status: TodoStatus; line?: number};
+export type TodoSummary = {
+  items: TodoEntry[];
+  done: number;
+  total: number;
+  active?: TodoEntry;
+  planLabel?: string;
+};
 
 function normalizeTodoStatus(raw: unknown): TodoStatus {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -343,26 +349,42 @@ function parseTodoToolArgs(args: unknown): TodoEntry[] | undefined {
 
 const CHECKLIST_QUICK_RE = /^\s*[-*]\s+\[[ xX\-~]\]/m;
 
-function parseMarkdownChecklist(text: string): TodoEntry[] | undefined {
+export function parseMarkdownChecklist(
+  text: string,
+  minimum = 2,
+  topLevelOnly = false,
+): TodoEntry[] | undefined {
   if (!text.includes('[') || !CHECKLIST_QUICK_RE.test(text)) return undefined;
-  const entries: TodoEntry[] = [];
-  let inFence = false;
-  for (const line of text.split('\n')) {
-    if (/^\s*(?:`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
+  const matched: Array<{indent: number; entry: TodoEntry}> = [];
+  let fence = '';
+  const rawLines = text.split('\n');
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    const line = rawLines[lineIdx]!;
+    const boundary = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (boundary?.[1]?.startsWith(fence) && !boundary[2]?.trim()) fence = '';
       continue;
     }
-    if (inFence) continue;
-    const match = /^\s*[-*]\s+\[([ xX\-~])\]\s+(.+)$/.exec(line);
+    if (boundary) {
+      fence = boundary[1]!;
+      continue;
+    }
+    const match = /^(\s*)[-*]\s+\[([ xX\-~])\]\s+(.+)$/.exec(line);
     if (!match) continue;
-    const mark = match[1]!;
-    const label = oneLine(match[2]!);
+    const indent = match[1]!.replace(/\t/g, '  ').length;
+    const mark = match[2]!;
+    const label = oneLine(match[3]!);
     if (!label) continue;
     const status: TodoStatus =
       mark === 'x' || mark === 'X' ? 'completed' : mark === '-' || mark === '~' ? 'in_progress' : 'pending';
-    entries.push({text: label, status});
+    matched.push({indent, entry: {text: label, status, line: lineIdx}});
   }
-  return entries.length >= 2 ? entries : undefined;
+  const minIndent =
+    topLevelOnly && matched.length ? Math.min(...matched.map((item) => item.indent)) : undefined;
+  const entries = (
+    minIndent === undefined ? matched : matched.filter((item) => item.indent === minIndent)
+  ).map((item) => item.entry);
+  return entries.length >= minimum ? entries : undefined;
 }
 
 export function extractTurnTodos(items: readonly Item[]): TodoSummary | undefined {
@@ -439,8 +461,8 @@ export function buildPlanPrompt(task: string): string {
       'Inspect the relevant code without making any changes or running commands with side effects.',
     ),
     tr(
-      '输出一份清晰的 Markdown 实施计划（包含目标、涉及文件、分步清单 `- [ ] ...` 与验证方式），等待我审阅批准后再执行。',
-      'Write a Markdown plan with goals, files, steps and validation. Wait for my approval before making changes.',
+      '输出 Markdown 计划，写明目标、涉及文件和验证方式。优先拆成 3–8 个有独立验收条件的阶段，每步用一行 `- [ ] 操作及验收条件`，按依赖排序，不嵌套，最后一步做整体验证。等待我批准后再执行。',
+      'Write a Markdown plan with goals, files and validation. Prefer 3–8 phases with independent acceptance criteria, using one flat `- [ ] action and acceptance criteria` per step in dependency order. Finish with overall validation. Wait for approval.',
     ),
     '',
     tr('需求：', 'Task: '),
