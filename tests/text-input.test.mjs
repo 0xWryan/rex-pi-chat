@@ -511,11 +511,12 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
     [
       ['user', 'message-1'],
       ['thinking', 'thinking-2'],
-      ['assistant', 'stream'],
+      ['assistant', 'message-3'],
       ['tool', 'tc-1'],
     ],
   );
   assert.equal(live[1].text, 'plan\nstep');
+  assert.equal(live[2].streamIndex, 0);
 
   transcript.message({
     role: 'assistant',
@@ -532,6 +533,8 @@ test('transcript handles pi-ai toolcall_start ordering, empty user turns, CRLF d
     ['user', 'thinking', 'assistant', 'tool'],
   );
   assert.equal(done[2].reply.turnIndex, 0);
+  assert.equal(done[2].id, live[2].id);
+  assert.equal(done[2].streamIndex, undefined);
 
   // Tool output capping and preserving args when undefined is passed
   transcript.tool('tc-1', {args: undefined, output: 'x'.repeat(200 * 1024), status: 'done'});

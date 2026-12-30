@@ -6,7 +6,7 @@ import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {useChatLayout} from '../dist/use-chat-layout.js';
 import {useTerminalInput} from '../dist/use-terminal-input.js';
-import {createElement} from 'react';
+import {createElement, useState} from 'react';
 
 import {resolveOutlinePreviewOffset} from '../dist/app-helpers.js';
 import {ChatViewport, stickyPromptFor} from '../dist/chat-viewport.js';
@@ -826,6 +826,80 @@ test('lost mouse release never freezes incoming AI replies and wheel/focus/paste
   assert.equal(copies.length, 0);
 });
 
+test('resizing during a drag reflows from the visible line and drops the stale mouse release', async (t) => {
+  const stdin = new PassThrough();
+  stdin.isTTY = true;
+  stdin.setRawMode = () => stdin;
+  const stdout = new PassThrough();
+  stdout.columns = 100;
+  let send, viewport;
+  const terminal = {
+    listen(listener) {
+      send = listener;
+      return () => {};
+    },
+  };
+  const copies = [];
+  function Harness({columns, count}) {
+    const text = Array.from({length: count}, (_, i) => 'line' + i + ' abcde 你好世界 sample-text 25').join(
+      '\n',
+    );
+    const items = [{kind: 'assistant', id: 'm', streamIndex: 0, text}];
+    const shared = {
+      sessionEditor: {value: draft(''), files: []},
+      agentPanel: {},
+      state: {items, widgets: [], phase: 'working'},
+    };
+    const [offset, setOffset] = useState(16);
+    viewport = useChatLayout({
+      ...shared,
+      items,
+      columns,
+      height: 24,
+      activity: {},
+      palette: color,
+      offset,
+      setOffset,
+      expanded: new Set(),
+      matchIndex: 0,
+    });
+    useTerminalInput({
+      ...shared,
+      terminal,
+      viewport,
+      completions: {},
+      dialog: {selection: 0},
+      pointer: {press() {}},
+      setFocus() {},
+      copyText: (value) => copies.push(value),
+    });
+    return null;
+  }
+  const frame = (columns, count) => createElement(Harness, {columns, count});
+  const view = render(frame(100, 40), {stdin, stdout, debug: true, patchConsole: false, exitOnCtrlC: false});
+  t.after(() => {
+    view.unmount();
+    view.cleanup();
+  });
+  await delay(30);
+  const current = () => cleanText(viewport.content[viewport.top].text);
+  assert.match(current(), /^line16 /);
+  send({kind: 'click', x: 12, y: 6});
+  send({kind: 'drag', x: 22, y: 7});
+  await delay(30);
+  const frozen = viewport.content;
+  view.rerender(frame(100, 50));
+  await delay(30);
+  assert.equal(viewport.content, frozen);
+  view.rerender(frame(42, 50));
+  await delay(40);
+  assert.match(current(), /^line16 /);
+  assert.ok(viewport.content.some((row) => row.text.includes('line49')));
+  send({kind: 'release', x: 22, y: 7});
+  await delay(30);
+  assert.deepEqual(copies, []);
+});
+
 test('streaming changes under the pointer cancel click actions instead of misfiring links or buttons', async (t) => {
   const tick = () => delay(25);
   const stdin = new PassThrough();
@@ -923,6 +997,40 @@ test('streaming changes under the pointer cancel click actions instead of misfir
   send({kind: 'release', x: inlineX, y: inlineY});
   await delay(360);
   assert.deepEqual(actions, [['press', 'prefix text https://example.com/inline']]);
+
+  const code = (name) => '```txt\n' + (name + '\n').repeat(16) + '```';
+  const show = async (text) => {
+    view.rerender(createElement(Harness, {text}));
+    await tick();
+  };
+  await show(code('original'));
+  const headerY = viewport.layout.chatY + viewport.content.findIndex((row) => row.code);
+  const foldY = viewport.layout.chatY + viewport.content.findIndex((row) => row.codeEnd);
+  send({kind: 'click', x, y: headerY});
+  await show(code('original') + '\n\nmore text');
+  send({kind: 'release', x, y: headerY});
+  assert.deepEqual(presses, [['main', x, headerY]]);
+  send({kind: 'click', x, y: headerY});
+  await show(code('replacement'));
+  send({kind: 'release', x, y: headerY});
+  assert.equal(presses.length, 1);
+  send({kind: 'click', x, y: foldY});
+  await show(code('another'));
+  send({kind: 'release', x, y: foldY});
+  // Even an equal line count and identical first 14 lines can hide a changed target.
+  send({kind: 'click', x, y: foldY});
+  await show(code('another').replace('another\n```', 'rewritten\n```'));
+  send({kind: 'release', x, y: foldY});
+  await delay(360);
+  assert.equal(actions.length, 1);
+  // A closing fence split across backtick deltas keeps the fold button clickable.
+  await show(code('closing').slice(0, -1));
+  const closingFoldY = viewport.layout.chatY + viewport.content.findIndex((row) => row.codeEnd);
+  send({kind: 'click', x, y: closingFoldY});
+  await show(code('closing'));
+  send({kind: 'release', x, y: closingFoldY});
+  await delay(360);
+  assert.equal(actions.length, 2);
 });
 
 test('live /outline preview offset resolution and modal drag-select copy in preview & fullscreen viewer', () => {

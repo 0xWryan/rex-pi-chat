@@ -443,6 +443,10 @@ function codeExpandKey(messageId: string, expanded: ReadonlySet<string>): string
   return hits.length > 1 ? hits.sort().join('\0') : (hits[0] ?? '');
 }
 
+function isLiveAnswer(item?: Item): boolean {
+  return item?.kind === 'assistant' && item.streamIndex !== undefined && !item.reply;
+}
+
 function assistantRows(
   item: Item & {text: string},
   width: number,
@@ -459,7 +463,7 @@ function assistantRows(
   ) {
     return cached.rows;
   }
-  const rendered = item.id.startsWith('stream')
+  const rendered = isLiveAnswer(item)
     ? renderMarkdown(item.text, width, item.id, expanded)
     : renderHistoryMarkdown(item, width, expanded);
   const rows = rendered.map((line) =>
@@ -1605,7 +1609,7 @@ export function createChatLayout() {
     palette = color,
   ) => {
     const tail = items.at(-1);
-    const liveAnswer = tail?.kind === 'assistant' && tail.id.startsWith('stream') && !tail.reply;
+    const liveAnswer = isLiveAnswer(tail);
     const liveThinking = tail?.kind === 'thinking' && tail.streaming !== undefined;
     let liveStepBlock = false;
     let anchor = items.length - 1;
@@ -1614,12 +1618,11 @@ export function createChatLayout() {
     if (liveAnswer || isStep(tail)) {
       for (let j = anchor; j >= 0; j--) {
         const entry = items[j]!;
-        if (!isStep(entry) && !(entry.kind === 'assistant' && entry.id.startsWith('stream') && !entry.reply))
-          break;
+        if (!isStep(entry) && !isLiveAnswer(entry)) break;
         if (entry.kind === 'tool' && (entry.status === 'waiting' || entry.status === 'running'))
           liveStepBlock = true;
         anchor = j;
-        if (entry.kind === 'assistant' && entry.id === 'stream') {
+        if (entry.kind === 'assistant' && entry.streamIndex === 0) {
           const previous = items[j - 1];
           if (previous?.kind !== 'thinking' || previous.streaming === undefined) break;
         }

@@ -1,3 +1,4 @@
+import {hash} from 'node:crypto';
 import {tr} from './locale.js';
 import {marked, type Token, type Tokens} from 'marked';
 
@@ -26,6 +27,7 @@ export type RenderedRow = {
   code?: {source: string; language: string; id: string; lines: number};
   codeLine?: string;
   codeEnd?: boolean;
+  foldSource?: string;
   continued?: boolean;
   joiner?: string;
   indent?: number;
@@ -48,6 +50,7 @@ type RenderContext = {
   messageId: string;
   expanded?: ReadonlySet<string>;
   block: number;
+  folds?: Map<string, number>;
 };
 
 const KEYWORDS = new Set([
@@ -1432,12 +1435,27 @@ function renderCodeLine(
   };
 }
 
+const CODE_FOLD_THRESHOLD = 14;
+
+function codeBlockId(ctx: RenderContext, language: string, lines: string[]): string {
+  const prefix = 'code:' + ctx.messageId + ':';
+  const index = ctx.block++;
+  if (lines.length <= CODE_FOLD_THRESHOLD) return prefix + index;
+  // A fold first appears after these complete lines. Keep the key stable
+  // while the tail grows, even if other fences move ahead of this one.
+  const key = hash('sha256', language + '\n' + lines.slice(0, CODE_FOLD_THRESHOLD).join('\n'));
+  ctx.folds ??= new Map();
+  const occurrence = ctx.folds.get(key) ?? 0;
+  ctx.folds.set(key, occurrence + 1);
+  return prefix + key + ':' + occurrence;
+}
+
 function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): RenderedRow[] {
   const output: RenderedRow[] = [];
   const explicitLang = oneLine(code.lang ?? '').split(' ')[0] || '';
   const rawLang = explicitLang || 'text';
-  const id = 'code:' + ctx.messageId + ':' + ctx.block++;
   const lines = code.text.split('\n');
+  const id = codeBlockId(ctx, explicitLang, lines);
   const innerWidth = Math.max(2, width - 6);
   output.push({
     text: explicitLang,
@@ -1454,7 +1472,7 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
       return output;
     }
   }
-  const long = lines.length > 14;
+  const long = lines.length > CODE_FOLD_THRESHOLD;
   const open = ctx.expanded?.has(id) || ctx.expanded?.has('search:code');
   const visible = long && !open ? lines.slice(0, 6) : lines;
   const prev = ctx.messageId ? codeLineCache.get(id) : undefined;
@@ -1489,17 +1507,22 @@ function renderCodeBlock(code: Tokens.Code, width: number, ctx: RenderContext): 
     }
     codeLineCache.set(id, {lang: rawLang, innerWidth, palette: color, lines: visible, states, rendered});
   }
-  if (long && !ctx.expanded?.has('search:code'))
+  if (long && !ctx.expanded?.has('search:code')) {
+    const remaining = lines.length - visible.length;
+    const label = open
+      ? tr('收起代码', 'Collapse code')
+      : tr(`展开其余 ${remaining} 行`, `Show remaining ${remaining} lines`);
+    // Reserve the fold marker and both ends of the frame before clipping the count.
     output.push({
-      text: open
-        ? tr('收起代码', 'Collapse code')
-        : tr('展开其余 ', 'Show remaining ') + (lines.length - 6) + tr(' 行', ' lines'),
+      text:
+        !open && widthOf(label) > width - 8 ? tr(`展开 ${remaining} 行`, `Show ${remaining} more`) : label,
       tool: id,
+      foldSource: code.text,
       marker: open ? '▾' : '▸',
       codeEnd: true,
       skipSelection: true,
     });
-  else output.push({text: '', codeEnd: true, skipSelection: true});
+  } else output.push({text: '', codeEnd: true, skipSelection: true});
   return output;
 }
 
@@ -1749,6 +1772,7 @@ type StreamCache = {
   stablePrefix: string;
   stableRows: RenderedRow[];
   stableBlocks: number;
+  stableFolds?: Map<string, number>;
   lastSource: string;
   lastRows: RenderedRow[];
 };
@@ -1827,7 +1851,12 @@ export function renderMarkdown(
       const tailSource = clean.slice(cached.stablePrefix.length);
       const tailTokens = marked.lexer(tailSource);
       if (!tailTokens.some((t) => t.type === 'def')) {
-        const ctx: RenderContext = {messageId, expanded, block: cached.stableBlocks};
+        const ctx: RenderContext = {
+          messageId,
+          expanded,
+          block: cached.stableBlocks,
+          folds: cached.stableFolds && new Map(cached.stableFolds),
+        };
         const freezeCount = canFreezePrefix(tailTokens);
         if (freezeCount > 0) {
           const frozenTokens = tailTokens.slice(0, freezeCount);
@@ -1835,11 +1864,13 @@ export function renderMarkdown(
           if (tailSource.startsWith(frozenRaw)) {
             const frozenRows = renderTokens(frozenTokens, width, ctx, {}, cached.stableRows);
             const frozenBlocks = ctx.block;
+            const frozenFolds = ctx.folds && new Map(ctx.folds);
             const liveTokens = tailTokens.slice(freezeCount);
             const allRows = renderTokens(liveTokens, width, ctx, {}, frozenRows);
             cached.stablePrefix += frozenRaw;
             cached.stableRows = frozenRows;
             cached.stableBlocks = frozenBlocks;
+            cached.stableFolds = frozenFolds;
             cached.lastSource = clean;
             cached.lastRows = allRows;
             return allRows;
@@ -1861,6 +1892,7 @@ export function renderMarkdown(
   let stablePrefix = '';
   let stableRows: RenderedRow[] = [];
   let stableBlocks = 0;
+  let stableFolds: Map<string, number> | undefined;
   let allRows: RenderedRow[];
 
   if (freezeCount > 0) {
@@ -1870,6 +1902,7 @@ export function renderMarkdown(
       stablePrefix = frozenRaw;
       stableRows = renderTokens(frozenTokens, width, ctx);
       stableBlocks = ctx.block;
+      stableFolds = ctx.folds && new Map(ctx.folds);
       allRows = renderTokens(tokens.slice(freezeCount), width, ctx, {}, stableRows);
     } else {
       allRows = renderTokens(tokens, width, ctx);
@@ -1891,6 +1924,7 @@ export function renderMarkdown(
       stablePrefix,
       stableRows,
       stableBlocks,
+      stableFolds,
       lastSource: clean,
       lastRows: allRows,
     });

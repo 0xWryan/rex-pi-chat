@@ -232,12 +232,27 @@ export function useTerminalInput(options: TerminalOptions) {
     currentId: string | undefined,
   ) {
     if (!previous || !current) return false;
+    // A growing code block changes the remaining line count, not the fold target.
+    // A split closing fence can temporarily leave 1-2 trailing backticks in code.text.
+    const trimClosingFence = (source: string) => source.replace(/\n`{1,2}$/, '');
+    const sameFold =
+      previous.foldSource !== undefined &&
+      current.foldSource !== undefined &&
+      (current.foldSource.startsWith(previous.foldSource) ||
+        (previous.foldSource !== trimClosingFence(previous.foldSource) &&
+          current.foldSource === trimClosingFence(previous.foldSource))) &&
+      previous.marker === current.marker;
+    const sameCode =
+      previous.code === current.code ||
+      (previous.code?.id === current.code?.id &&
+        previous.code?.language === current.code?.language &&
+        previous.code?.source === current.code?.source);
     return (
       previousId === currentId &&
-      previous.text === current.text &&
+      (previous.foldSource !== undefined ? Boolean(sameFold) : previous.text === current.text) &&
       previous.tool === current.tool &&
       previous.anchor === current.anchor &&
-      previous.code === current.code &&
+      sameCode &&
       previous.copy === current.copy &&
       previous.errorAction === current.errorAction &&
       previous.picture === current.picture &&

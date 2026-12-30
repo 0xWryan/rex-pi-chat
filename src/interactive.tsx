@@ -25,6 +25,22 @@ function safeStdoutWrite(sequence: string): void {
   }
 }
 
+// Closing a PTY can send SIGHUP in addition to the window manager's signal.
+// Let RPC cleanup finish and drain errors from the last terminal writes, even
+// when there is no peer listener and disposal resolves before the next tick.
+function guardHangupCleanup() {
+  const ignoreHangup = () => {};
+  const onWriteError = (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EIO' && error.code !== 'EPIPE') throw error;
+  };
+  process.on('SIGHUP', ignoreHangup);
+  process.stdout.on('error', onWriteError);
+  process.once('beforeExit', () => {
+    process.off('SIGHUP', ignoreHangup);
+    process.stdout.off('error', onWriteError);
+  });
+}
+
 function IconTeardown({
   icons,
   onUnmount,
@@ -62,9 +78,6 @@ export async function runTerminal(
   let rawActive = false;
   let exitSignal: keyof typeof SIGNAL_EXIT_CODE | undefined;
   let fatalError: unknown;
-  const ignoreStdoutError = () => {
-    /* ignore EPIPE/EIO during TTY teardown */
-  };
 
   const closeIcons = () => {
     if (iconsClosed || !icons) return;
@@ -139,7 +152,7 @@ export async function runTerminal(
     process.stdout.on('resize', onResize);
     const onSignal = (signal: keyof typeof SIGNAL_EXIT_CODE) => {
       if (!exitSignal) exitSignal = signal;
-      if (signal === 'SIGHUP') process.stdout.on('error', ignoreStdoutError);
+      if (signal === 'SIGHUP') guardHangupCleanup();
       closeIcons();
       app.unmount();
     };
@@ -178,7 +191,6 @@ export async function runTerminal(
     restoreTerminal();
     process.off('exit', restoreTerminal);
     await listener.dispose().catch(() => undefined);
-    process.stdout.off('error', ignoreStdoutError);
   }
   if (fatalError !== undefined) throw fatalError;
   if (exitSignal) process.exitCode = SIGNAL_EXIT_CODE[exitSignal];

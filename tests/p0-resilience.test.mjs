@@ -20,6 +20,263 @@ import {createRowActions} from '../dist/row-actions.js';
 import {attachmentPayload} from '../dist/attachments.js';
 import {draft} from '../dist/editor.js';
 import {useSessionEditor} from '../dist/use-session-editor.js';
+import {renderMarkdown} from '../dist/markdown.js';
+import {reflowOffset} from '../dist/app-helpers.js';
+
+test('expanded code stays with its reply across completion, interrupt and the next stream', () => {
+  const text = ['```txt', ...Array.from({length: 18}, (_, i) => 'line_' + i), '```'].join('\n');
+  for (const mode of ['complete', 'interrupt', 'missing-end']) {
+    const tr = new Transcript();
+    const update = (part) => tr.update({type: 'message_update', assistantMessageEvent: part});
+    const code = (contentIndex) => update({type: 'text_delta', contentIndex, delta: text});
+    code(0);
+    update({type: 'thinking_end', contentIndex: 1, content: 'second'});
+    code(2);
+    const open = new Set();
+    const rows = (width) => chatRows(tr.snapshot(), width, open);
+    const controls = () => rows(40).filter((row) => row.codeEnd && row.tool);
+    const ids = controls().map((row) => row.tool);
+    assert.equal(new Set(ids).size, 2);
+    open.add(ids[1]);
+    const check = () => {
+      assert.deepEqual(
+        controls()
+          .slice(0, 2)
+          .map((row) => row.tool),
+        ids,
+      );
+      for (const width of [24, 100]) {
+        assert.equal(rows(width).filter((row) => row.codeLine === 'line_17').length, 1);
+      }
+    };
+    check();
+    if (mode === 'complete') {
+      tr.message({
+        role: 'assistant',
+        content: [
+          {type: 'text', text},
+          {type: 'thinking', thinking: 'second'},
+          {type: 'text', text},
+        ],
+      });
+    } else tr.finish(mode === 'interrupt');
+    check();
+    tr.message({role: 'user', content: 'next'});
+    code(0);
+    update({type: 'thinking_end', contentIndex: 1, content: 'new'});
+    code(2);
+    check();
+    assert.equal(new Set(controls().map((row) => row.tool)).size, 4);
+    tr.reset([]);
+    code(0);
+    assert.ok(!ids.includes(controls()[0].tool));
+  }
+});
+
+test('renumbered reply segments retain code state without giving it to final-only blocks', () => {
+  const text = '```txt\n' + 'sample\n'.repeat(16) + '```';
+  for (const inserted of [false, true]) {
+    const tr = new Transcript();
+    const contentIndex = inserted ? 2 : 5;
+    tr.update({assistantMessageEvent: {type: 'text_delta', contentIndex, delta: text}});
+    const [header] = chatRows(tr.snapshot(), 40, new Set());
+    const code = {type: 'text', text};
+    const content = inserted ? [code, {type: 'thinking', thinking: 'next'}, code] : [code];
+    tr.message({role: 'assistant', content});
+    const rows = chatRows(tr.snapshot(), 40, new Set([header.code.id]));
+    const folds = rows.filter((row) => row.codeEnd && row.tool);
+    assert.equal(folds.at(-1).tool, header.code.id);
+    assert.equal(folds.at(-1).marker, '▾');
+    if (inserted) assert.equal(folds[0].marker, '▸');
+  }
+});
+
+test('inserted, moved and deleted blocks keep expansion and time with the original content', (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const code = (id) => ({type: 'text', text: '```txt\n' + (id + '\n').repeat(16) + '```'});
+  const pair = (id) => [{type: 'thinking', thinking: 'plan-' + id}, code(id)];
+  for (const order of [['X', 'A', 'B'], ['B', 'A'], ['B'], ['B', 'X', 'A'], ['X', 'B']]) {
+    const tr = new Transcript();
+    for (const [contentIndex, part] of [...pair('A'), ...pair('B')].entries()) {
+      if (part.type === 'thinking') {
+        tr.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex, delta: part.thinking}});
+        now += contentIndex ? 2000 : 1000;
+      }
+      tr.update({assistantMessageEvent: {type: part.type + '_end', contentIndex, content: part[part.type]}});
+    }
+    const live = tr.snapshot();
+    const firstCode = chatRows(live, 60, new Set()).find((row) => row.code);
+    const open = new Set([live[0].id, firstCode.code.id]);
+    tr.message({role: 'assistant', content: order.flatMap(pair)});
+    const items = tr.snapshot();
+    assert.equal(new Set(items.map((item) => item.id)).size, items.length);
+    assert.deepEqual(
+      items.filter((item) => item.kind === 'thinking').map((item) => [item.text, item.durationMs]),
+      order.map((id) => ['plan-' + id, {A: 1000, B: 2000}[id]]),
+    );
+    const rows = chatRows(items, 60, open);
+    assert.deepEqual(
+      rows.filter((row) => row.text.startsWith('plan-')).map((row) => row.text),
+      order.includes('A') ? ['plan-A'] : [],
+    );
+    assert.deepEqual(
+      rows.filter((row) => row.codeEnd && row.tool).map((row) => row.marker),
+      order.map((id) => (id === 'A' ? '▾' : '▸')),
+    );
+  }
+});
+
+test('a code fold follows its block across edits within the same Markdown reply', () => {
+  const code = (id) => '```txt\n' + (id + '\n').repeat(18) + '```';
+  for (const order of [['B', 'A'], ['X', 'A', 'B'], ['B'], ['C', 'B']]) {
+    const tr = new Transcript();
+    const delta = [code('A'), code('B')].join('\n\n');
+    tr.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 0, delta}});
+    const first = chatRows(tr.snapshot(), 60, new Set())[0].code.id;
+    tr.message({role: 'assistant', content: [{type: 'text', text: order.map(code).join('\n\n')}]});
+    const rows = chatRows(tr.snapshot(), 60, new Set([first]));
+    assert.deepEqual(
+      rows.filter((row) => row.codeEnd && row.tool).map((row) => row.marker),
+      order.map((id) => (id === 'A' ? '▾' : '▸')),
+    );
+  }
+});
+
+test('identical fences keep independent fold controls when the stream cache freezes earlier blocks', () => {
+  const code = '```ts\n' + 'repeat();\n'.repeat(18) + '```';
+  const prefix = code + '\n\nNext\n\n' + code;
+  const folds = (text, open) => renderMarkdown(text, 44, 'repeated', open).filter((row) => row.tool);
+  const [first, second] = folds(prefix);
+  assert.notEqual(first.tool, second.tool);
+  const open = new Set([second.tool]);
+  for (const suffix of ['', '\n\nmore', '\n\nmore\n\n' + code, '\n\nmore\n\n' + code + '\n\nend']) {
+    const rows = folds(prefix + suffix, open);
+    assert.equal(rows.length, suffix.includes(code) ? 3 : 2);
+    assert.equal(new Set(rows.map((row) => row.tool)).size, rows.length);
+    assert.equal(rows[0].tool, first.tool);
+    assert.deepEqual(
+      rows.filter((row) => row.marker === '▾').map((row) => row.tool),
+      [second.tool],
+    );
+  }
+});
+
+test('moved or swapped grown blocks keep timings and folds while empty ended thoughts do not leak', (t) => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const codePrefix = (id) => '```txt\n' + (id + '\n').repeat(16);
+  const codeFinal = (id) => codePrefix(id) + 'tail\n```';
+
+  // Swapped + grown thoughts and code blocks with equal counts.
+  const swapped = new Transcript();
+  swapped.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: 'plan-A'}});
+  now += 1000;
+  swapped.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 0, content: 'plan-A'}});
+  swapped.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 1, delta: codePrefix('A')}});
+  swapped.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 2, delta: 'plan-B'}});
+  now += 2000;
+  swapped.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 2, content: 'plan-B'}});
+  swapped.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 3, delta: codePrefix('B')}});
+  const liveSwappedCodes = chatRows(swapped.snapshot(), 60, new Set())
+    .filter((row) => row.codeEnd && row.tool)
+    .map((row) => row.tool);
+  swapped.message({
+    role: 'assistant',
+    content: [
+      {type: 'thinking', thinking: 'plan-B extra'},
+      {type: 'text', text: codeFinal('B')},
+      {type: 'thinking', thinking: 'plan-A extra'},
+      {type: 'text', text: codeFinal('A')},
+    ],
+  });
+  const doneSwapped = swapped.snapshot();
+  assert.deepEqual(
+    doneSwapped.filter((item) => item.kind === 'thinking').map((item) => [item.text, item.durationMs]),
+    [
+      ['plan-B extra', 2000],
+      ['plan-A extra', 1000],
+    ],
+  );
+  assert.deepEqual(
+    chatRows(doneSwapped, 60, new Set([liveSwappedCodes[0]]))
+      .filter((row) => row.codeEnd && row.tool)
+      .map((row) => row.marker),
+    ['▸', '▾'],
+  );
+
+  // Shifted + grown code block with a new leading block and dropped whitespace-only delta.
+  const shifted = new Transcript();
+  shifted.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 0, delta: '   '}});
+  shifted.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 1, delta: codePrefix('S')}});
+  const liveShiftCode = chatRows(shifted.snapshot(), 60, new Set()).find((row) => row.code).code.id;
+  shifted.message({
+    role: 'assistant',
+    content: [
+      {type: 'text', text: 'Intro'},
+      {type: 'thinking', thinking: 'mid'},
+      {type: 'text', text: codeFinal('S')},
+    ],
+  });
+  const shiftFold = chatRows(shifted.snapshot(), 60, new Set([liveShiftCode])).find(
+    (row) => row.codeEnd && row.tool,
+  );
+  assert.equal(shiftFold.marker, '▾');
+
+  // An ended empty thinking block must never attach its timer to an unrelated final-only thought.
+  for (const extra of [false, true]) {
+    const empty = new Transcript();
+    empty.update({assistantMessageEvent: {type: 'thinking_start', contentIndex: 0}});
+    now += 3000;
+    empty.update({assistantMessageEvent: {type: 'thinking_end', contentIndex: 0, content: '   '}});
+    empty.message({
+      role: 'assistant',
+      content: extra
+        ? [
+            {type: 'thinking', thinking: 'final-only-1'},
+            {type: 'thinking', thinking: 'final-only-2'},
+          ]
+        : [{type: 'thinking', thinking: 'final-only'}],
+    });
+    for (const item of empty.snapshot()) assert.equal(item.durationMs, undefined);
+  }
+});
+
+test('resize retains the visible logical line when streamed rows accumulated during selection', () => {
+  const layout = (width, count) =>
+    chatRows(
+      [
+        {
+          kind: 'assistant',
+          id: 'resize',
+          streamIndex: 0,
+          text: Array.from({length: count}, (_, i) => 'row-' + i + ' 中文 and English '.repeat(4)).join('\n'),
+        },
+      ],
+      width,
+      new Set(),
+    );
+  const before = layout(96, 40);
+  const after = layout(36, 60);
+  const top = before.findIndex((row) => row.text.startsWith('row-16 '));
+  const next = reflowOffset(before, after, top, after.length - 20);
+  assert.match(after[next].text, /^row-16 /);
+
+  // Narrowing wraps list items and inserts dynamic blank spacers between them.
+  const list = [
+    '> quote-line alpha beta gamma delta epsilon zeta eta theta iota kappa',
+    '',
+    '- bullet-1 alpha beta gamma delta epsilon zeta eta theta iota kappa',
+    '- bullet-2 alpha beta gamma delta epsilon zeta eta theta iota kappa',
+    '',
+    'tail '.repeat(40),
+  ].join('\n');
+  const listBefore = chatRows([{kind: 'assistant', id: 'list', streamIndex: 0, text: list}], 96, new Set());
+  const listAfter = chatRows([{kind: 'assistant', id: 'list', streamIndex: 0, text: list}], 36, new Set());
+  const bulletTop = listBefore.findIndex((row) => row.text.includes('bullet-2'));
+  const bulletNext = reflowOffset(listBefore, listAfter, bulletTop, Math.max(0, listAfter.length - 5));
+  assert.ok(listAfter[bulletNext].text.includes('bullet-2'));
+});
 
 test('late tool frames cannot end the next thought or replace its activity', (t) => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1000});
@@ -140,6 +397,41 @@ test('review file counters cannot hold the process open on a stalled Git read', 
     timeout: 5000,
   });
   assert.equal(out.trim(), 'AbortError');
+});
+
+test('P0-10: losing the PTY before SIGHUP cannot crash the last terminal write', () => {
+  const probe = String.raw`
+import os, pathlib, select, signal, subprocess, tempfile, time
+with tempfile.TemporaryDirectory(dir='/tmp') as home:
+    env = dict(PATH=os.environ['PATH'], HOME=home, TERM='xterm-256color', PI_OFFLINE='1',
+               PI_CHAT_PEERS_DIR=home+'/peers', NODE_DISABLE_COMPILE_CACHE='1')
+    master, slave = os.openpty()
+    args = ['sh', os.path.abspath('scripts/start.sh'), '--lang', 'en', '--no-listen']
+    proc = subprocess.Popen(args, cwd=home, env=env, stdin=slave, stdout=slave,
+                            stderr=subprocess.PIPE, start_new_session=True)
+    os.close(slave)
+    try:
+        output = bytearray()
+        deadline = time.monotonic() + 12
+        while b'\x1b[?1006h' not in output:
+            assert select.select([master], [], [], max(0, deadline-time.monotonic()))[0]
+            chunk = os.read(master, 65536)
+            assert chunk
+            output.extend(chunk)
+        os.close(master)
+        master = None
+        os.kill(proc.pid, signal.SIGHUP)
+        _, err = proc.communicate(timeout=6)
+        assert proc.returncode == 129, (proc.returncode, err)
+        assert b'Unhandled' not in err and b'EIO' not in err, err
+        assert not list(pathlib.Path(home+'/peers').glob('*.json'))
+    finally:
+        if master is not None: os.close(master)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+`;
+  execFileSync('python3', ['-c', probe], {timeout: 22000, stdio: 'pipe'});
 });
 
 test('P0-10: review home aborts stalled Git counts immediately on close and ignores late counts after navigation', async (t) => {

@@ -235,7 +235,7 @@ test('successful bash retry crosses cached assistant boundaries without leaking 
     {kind: 'assistant', id: 'mid', text: '再试一次'},
   ];
   const running = {...failed, id: 'c', status: 'running', args: {command: 'ls'}};
-  const stream = {id: 'stream', kind: 'assistant', text: '完成'};
+  const stream = {id: 'live', streamIndex: 0, kind: 'assistant', text: '完成'};
   for (const tail of [
     [running],
     [retry, running],
@@ -697,7 +697,7 @@ test('prompt navigation indexes wrapped questions across streaming and reflow wi
   ];
   for (const width of [80, 32, 120]) {
     for (const text of ['start', 'more'.repeat(120)]) {
-      const rows = layout([...items, {kind: 'assistant', id: 'stream', text}], width, expanded);
+      const rows = layout([...items, {kind: 'assistant', id: 'live', streamIndex: 0, text}], width, expanded);
       assert.deepEqual(
         promptRowIndices(rows).map((i) => rows[i].anchor),
         [0, 2],

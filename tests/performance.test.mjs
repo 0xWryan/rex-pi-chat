@@ -20,7 +20,11 @@ for (const size of full ? [1000, 10000] : [100]) {
         : {kind: 'user', id: 'u' + i, text: 'Review request ' + i},
     );
     const render = (i) =>
-      layout([...history, {kind: 'assistant', id: 'stream-last', text: 'stream '.repeat(i)}], 92, expanded);
+      layout(
+        [...history, {kind: 'assistant', id: 'live-last', streamIndex: 0, text: 'stream '.repeat(i)}],
+        92,
+        expanded,
+      );
     const start = performance.now();
     const rows = render(1);
     const rendered = performance.now();

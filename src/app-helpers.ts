@@ -6,7 +6,7 @@ import type {Chat, Dialog} from './chat.js';
 import type {Choice, SlashItem} from './panels.js';
 import type {PeerInfo} from './peer-bus.js';
 import type {Point} from './pointer.js';
-import {oneLine, userText} from './text.js';
+import {cleanText, oneLine, userText} from './text.js';
 import type {Item} from './transcript.js';
 import type {ChatRow, Layout} from './views.js';
 
@@ -335,6 +335,33 @@ export function reflowOffset(before: ChatRow[], after: ChatRow[], top: number, b
   if (next < 0) return clamp(top, 0, bottom);
   if (start > top) return clamp(next - (start - top), 0, bottom);
   while (start > 0 && before[start - 1]?.anchor === anchor) start--;
+  // New lines may have arrived while the selection froze the viewport. Match
+  // logical lines before falling back to the fraction of the whole message.
+  let line = top;
+  while (line > start && before[line]?.continued) line--;
+  if (before[line]?.text && !before[line]?.table) {
+    let ordinal = 0;
+    for (let i = start; i < line; i++) if (before[i]?.text && !before[i]?.continued) ordinal++;
+    for (let i = next; after[i]?.anchor === anchor; i++) {
+      if (!after[i]?.text || after[i]?.continued) continue;
+      if (ordinal > 0) {
+        ordinal--;
+        continue;
+      }
+      const a = cleanText(before[line]!.text);
+      const b = cleanText(after[i]!.text);
+      if (a && b && (a.startsWith(b) || b.startsWith(a))) {
+        const wraps = (rows: ChatRow[], first: number) => {
+          let end = first + 1;
+          while (rows[end]?.anchor === anchor && rows[end]?.continued) end++;
+          return end - first;
+        };
+        const offset = Math.floor(((top - line) * wraps(after, i)) / wraps(before, line));
+        return clamp(i + offset, 0, bottom);
+      }
+      break;
+    }
+  }
   const length = (rows: ChatRow[], i: number) => {
     let end = i + 1;
     while (rows[end]?.anchor === anchor) end++;

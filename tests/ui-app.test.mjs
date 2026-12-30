@@ -71,7 +71,7 @@ test('reuse stable history during streaming without changing grouping, anchors o
     {kind: 'tool', id: 't', name: 'read', status: 'done', output: 'ok'},
   ];
   const thinking = {kind: 'thinking', id: 'thinking-live', text: '分析中', streaming: true};
-  const answer = {kind: 'assistant', id: 'stream', text: '回复'};
+  const answer = {kind: 'assistant', id: 'live', streamIndex: 0, text: '回复'};
   const open = new Set(['steps:t', 'thinking-live']);
   const check = (tail, width = 60, expanded = open, focus) => {
     const items = history.concat(tail);
@@ -97,7 +97,12 @@ test('reuse stable history during streaming without changing grouping, anchors o
   // Model dividers have no per-item cache, so identity verifies prefix reuse.
   const divider = {kind: 'model', id: 'm', from: {id: 'a'}, to: {id: 'b'}};
   const split = (text) =>
-    check([divider, {...answer}, {...tool, status: 'waiting'}, {...answer, id: 'stream-3', text}]);
+    check([
+      divider,
+      {...answer},
+      {...tool, status: 'waiting'},
+      {...answer, id: 'live-3', streamIndex: 1, text},
+    ]);
   const cached = split('后').find((row) => row.anchor === history.length && row.divider);
   assert.ok(cached);
   assert.ok(split('后续').includes(cached));
@@ -604,8 +609,8 @@ test('chatRows preserves row references for memoization and streaming code block
   );
 
   // Streaming code block reuses exact RenderedRow objects for unchanged prefix lines.
-  const expanded = new Set(['code:stream-perf:0']);
   const prefix = Array.from({length: 20}, (_, i) => `const line${i} = ${i};`).join('\n');
+  const expanded = new Set([renderMarkdown('```ts\n' + prefix, 64, 'stream-perf')[0].code.id]);
   const r1 = renderMarkdown('```ts\n' + prefix + '\nconst tail = 1', 64, 'stream-perf', expanded);
   const r2 = renderMarkdown('```ts\n' + prefix + '\nconst tail = 123', 64, 'stream-perf', expanded);
   const c1 = r1.filter((r) => r.codeLine !== undefined);
@@ -747,7 +752,7 @@ test('forked sessions read parent origin and render a centered fork divider at t
   const withNew = [
     ...inherited,
     {kind: 'user', id: 'u1', text: '新问题', timestamp: origin.at + 5_000},
-    {kind: 'assistant', id: 'stream', text: '流式回答'},
+    {kind: 'assistant', id: 'live', streamIndex: 0, text: '流式回答'},
   ];
   const layout = createChatLayout();
   const streamed = layout(withNew, 64, new Set(), undefined, undefined, origin);
@@ -997,7 +1002,7 @@ test('chatRows preserves 100% row references across exploration groups, turn cha
 
   // indexSubagents reuses the exact same result across streaming tail updates when tools are unchanged.
   const idxBefore = indexSubagents(items);
-  const withStream = [...items, {kind: 'assistant', id: 'stream', text: '流式增量文本'}];
+  const withStream = [...items, {kind: 'assistant', id: 'live', streamIndex: 0, text: '流式增量文本'}];
   const idxDuringStream = indexSubagents(withStream);
   assert.equal(idxDuringStream, idxBefore);
 

@@ -1101,7 +1101,7 @@ test('UI upgrades 3, 4, 5, 6, 7, 8 & 9: Composer modes/highlighting/counter, dif
     {kind: 'assistant', id: 'a1', text: 'x'.repeat(5000)},
     {kind: 'user', id: 'u2', text: 'new'},
     {kind: 'thinking', id: 'th2', text: 't'.repeat(350)},
-    {kind: 'assistant', id: 'stream', text: 'a'.repeat(700)},
+    {kind: 'assistant', id: 'live', streamIndex: 0, text: 'a'.repeat(700)},
   ];
   assert.equal(streamOutputChars(streamItems), 1050);
   const actOut = cleanText(

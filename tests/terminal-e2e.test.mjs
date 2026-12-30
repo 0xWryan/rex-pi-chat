@@ -167,6 +167,31 @@ for line in sys.stdin:
         data = dict(disposition='handled' if req['message'].startswith('/__pi_chat_plan ') else 'started')
     else: continue  # Leave all metadata pending to verify that it never blocks sending.
     print(json.dumps(dict(type='response',command=cmd,id=req['id'],success=True,data=data)),flush=True)
+    if cmd=='prompt' and req['message'] in ('fold-first','fold-next'):
+        def emit(kind, **kw):
+            print(json.dumps(dict(type=kind, **kw)),flush=True)
+        def delta(text):
+            emit('message_update',assistantMessageEvent=dict(type='text_delta',contentIndex=0,delta=text))
+        def wait_for(name):
+            deadline=time.monotonic()+8
+            while not pathlib.Path(name).exists():
+                if os.getppid()==1 or time.monotonic()>deadline: sys.exit(1)
+                time.sleep(.01)
+        emit('agent_start')
+        emit('message_end',message=dict(role='user',content=req['message']))
+        text=chr(96)*3+'txt'+chr(10)+chr(10).join('line_'+str(i) for i in range(16))
+        delta(text)
+        if req['message']=='fold-first':
+            wait_for('append')
+            delta(chr(10)+'line_16'+chr(10)+chr(96)*3+chr(10)*2+'fold-updated')
+            wait_for('finalize')
+            text+=chr(10)+'line_16'+chr(10)+'final-tail-visible'
+        else:
+            wait_for('next-finalize')
+        text+=chr(10)+chr(96)*3+chr(10)*2+'done-'+req['message']
+        emit('message_end',message=dict(role='assistant',stopReason='stop',content=[dict(type='text',text=text)]))
+        emit('agent_settled',aborted=False)
+        continue
     if cmd=='prompt' and pathlib.Path('step-plan').exists():
         message=req['message']
         if message.startswith('/__pi_chat_plan '): continue
@@ -216,6 +241,34 @@ for line in sys.stdin:
     try:
         if startup:
             expect('Edit draft')
+            if sys.argv[1]=='startup-stream-code':
+                gate.touch()
+                expect('Mock Model')
+                send(b'fold-first')
+                expect('fold-first')
+                send(b'\r')
+                expect('Show remaining 10 lines')
+                # Row 13 holds the fold control in the 100 x 30 viewport.
+                send(b'\x1b[<0;22;13M')
+                pathlib.Path(project,'append').touch()
+                expect('fold-updated')
+                send(b'\x1b[<0;22;13m')
+                expect('Collapse code')
+                pathlib.Path(project,'finalize').touch()
+                expect('final-tail-visible')
+                send(b'fold-next')
+                expect('fold-next')
+                send(b'\r')
+                expect('Show remaining 10 lines')
+                resize(27,32)
+                os.kill(proc.pid,signal.SIGWINCH)
+                expect('Show 10 more')
+                pathlib.Path(project,'next-finalize').touch()
+                expect('done-fold-next')
+                send(b'\x11')
+                expect('\x1b[?1049l')
+                assert proc.wait(timeout=6)==0
+                sys.exit(0)
             if sys.argv[1] in ('startup-review','startup-cross-review','startup-btw','startup-btw-auth'):
                 btw=sys.argv[1].startswith('startup-btw')
                 auth=sys.argv[1]=='startup-btw-auth'
@@ -1155,6 +1208,7 @@ for (const mode of [
   'chat-scroll',
   'prompt-nav',
   'startup-send',
+  'startup-stream-code',
   'startup-review',
   'startup-btw',
   'startup-btw-auth',

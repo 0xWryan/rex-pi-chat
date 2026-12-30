@@ -26,6 +26,7 @@ type MessageItem = {
   kind: 'user' | 'assistant' | 'notice' | 'error';
   id: string;
   text: string;
+  streamIndex?: number;
   timestamp?: number;
   failed?: boolean;
   localOnly?: boolean;
@@ -134,6 +135,72 @@ function setFinalSegment(buf: StreamBuffer, index: number, content: string): voi
   buf.parts.set(index, cleanText(content));
 }
 
+// A provider can renumber, insert or move blocks at message_end. Reserve exact
+// matches first so a newly inserted block cannot take a later block's state.
+function matchBlocks<T>(
+  state: Map<number, T>,
+  buffer: StreamBuffer,
+  final: Map<number, string>,
+  mayRewrite: (value: T) => boolean,
+) {
+  if (!state.size) return state;
+  const matched = new Map<number, T>();
+  const remaining = new Map([...state].sort(([a], [b]) => a - b));
+  const byText = new Map<string, number[]>();
+  function take(index: number, from: number) {
+    matched.set(index, remaining.get(from)!);
+    remaining.delete(from);
+  }
+  for (const index of remaining.keys()) {
+    const text = buffer.parts.get(index)?.trim();
+    if (!text) continue;
+    if (text === final.get(index)) take(index, index);
+    else {
+      const indices = byText.get(text) ?? [];
+      indices.push(index);
+      byText.set(text, indices);
+    }
+  }
+  for (const [index, text] of final) {
+    if (matched.has(index)) continue;
+    const from = byText.get(text)?.shift();
+    if (from !== undefined) take(index, from);
+  }
+  // Incomplete deltas may have gained trailing text or shifted index before message_end.
+  // Match same-index non-empty prefixes first, then longest moved non-empty prefixes.
+  for (const [index, text] of final) {
+    if (matched.has(index) || !remaining.has(index)) continue;
+    const prefix = buffer.parts.get(index)?.trim();
+    if (prefix && text.startsWith(prefix)) take(index, index);
+  }
+  for (const [index, text] of final) {
+    if (matched.has(index)) continue;
+    let best: number | undefined;
+    let bestLen = 0;
+    for (const from of remaining.keys()) {
+      const prefix = buffer.parts.get(from)?.trim();
+      if (prefix && prefix.length > bestLen && text.startsWith(prefix)) {
+        best = from;
+        bestLen = prefix.length;
+      }
+    }
+    if (best !== undefined) take(index, best);
+  }
+  // Only fall back to relative order for rewrites when block counts agree.
+  if (state.size === final.size && remaining.size) {
+    const leftover = [...remaining.keys()];
+    let cursor = 0;
+    for (const index of final.keys()) {
+      if (matched.has(index)) continue;
+      const from = leftover[cursor++];
+      if (from === undefined) break;
+      const value = remaining.get(from);
+      if (value !== undefined && mayRewrite(value)) take(index, from);
+    }
+  }
+  return matched;
+}
+
 export function hasReplyText(
   part: Extract<PiEvent, {type: 'message_update'}>['assistantMessageEvent'],
 ): boolean {
@@ -145,6 +212,8 @@ export class Transcript {
   private tools = new Map<string, number>();
   private earlyAsyncResults = new Map<string, NonNullable<ToolItem['asyncResult']>>();
   private partial = makeStreamBuffer();
+  // A text run keeps its identity when its code blocks move from live to history.
+  private textIds = new Map<number, string>();
   private thinkingTimes = new Map<number, {id: string; start: number; end?: number}>();
   private partialThinking = makeStreamBuffer();
   private partialTools = new Map<string, {index: number; item: ToolItem}>();
@@ -238,6 +307,7 @@ export class Transcript {
     this.thinkingTimes.clear();
     this.tools.clear();
     this.earlyAsyncResults.clear();
+    this.textIds.clear();
     clearStreamBuffer(this.partial);
     clearStreamBuffer(this.partialThinking);
     this.partialTools.clear();
@@ -298,13 +368,13 @@ export class Transcript {
 
     const out: (ThinkingItem | MessageItem | ToolItem)[] = [];
     let answer: MessageItem | undefined;
-    let first = true;
+    let streamIndex = 0;
     for (const [index, block] of blocks.sort(([a], [b]) => a - b)) {
       if (typeof block === 'string') {
+        if (!block.trim()) continue;
         if (answer) answer.text += '\n\n' + block;
-        else if (block) {
-          answer = {kind: 'assistant', id: first ? 'stream' : 'stream-' + index, text: block};
-          first = false;
+        else {
+          answer = {kind: 'assistant', id: this.textIds.get(index)!, streamIndex: streamIndex++, text: block};
           out.push(answer);
         }
       } else {
@@ -315,10 +385,10 @@ export class Transcript {
     return out;
   }
 
-  add(kind: MessageItem['kind'], value: string): MessageItem | undefined {
+  add(kind: MessageItem['kind'], value: string, id?: string): MessageItem | undefined {
     const text = cleanText(value).replace(/^\n+|\n+$/g, '');
     if (!text.trim()) return;
-    const item: MessageItem = {kind, text, id: 'message-' + ++this.sequence};
+    const item: MessageItem = {kind, text, id: id ?? 'message-' + ++this.sequence};
     this.entries.push(item);
     return item;
   }
@@ -333,10 +403,6 @@ export class Transcript {
     this.lastUser = index;
     this.lastUserContent = undefined;
     return true;
-  }
-
-  private orderedThinking() {
-    return [...this.thinkingTimes.entries()].sort(([a], [b]) => a - b);
   }
 
   addThinking(value: string, durationMs?: number, id?: string): ThinkingItem | undefined {
@@ -363,10 +429,12 @@ export class Transcript {
       }
       if (part.type === 'thinking_end') time.end ??= Date.now();
     }
-    if (part.type === 'text_delta') {
-      appendDelta(this.partial, part.contentIndex, part.delta);
-    } else if (part.type === 'text_end') {
-      setFinalSegment(this.partial, part.contentIndex, part.content);
+    if (part.type === 'text_delta' || part.type === 'text_end') {
+      const index = part.contentIndex;
+      if (part.type === 'text_delta') appendDelta(this.partial, index, part.delta);
+      else setFinalSegment(this.partial, index, part.content);
+      if (!this.partial.parts.get(index)?.trim()) this.textIds.delete(index);
+      else if (!this.textIds.has(index)) this.textIds.set(index, 'message-' + ++this.sequence);
     } else if (part.type === 'thinking_delta') {
       appendDelta(this.partialThinking, part.contentIndex, part.delta);
     } else if (part.type === 'thinking_end') {
@@ -444,32 +512,44 @@ export class Transcript {
         break;
       }
       case 'assistant': {
-        const timings = this.thinkingTimes;
-        const ordered = this.orderedThinking();
         const completedAt = Date.now();
-        this.thinkingTimes = new Map();
-        clearStreamBuffer(this.partial);
-        clearStreamBuffer(this.partialThinking);
         const streamedTools = this.partialTools;
         this.partialTools = new Map();
         let last: MessageItem | undefined;
         if (!Array.isArray(message.content)) {
-          last = this.add('assistant', contentText(message.content));
+          const id = this.textIds.size === 1 ? this.textIds.values().next().value : this.textIds.get(0);
+          last = this.add('assistant', contentText(message.content), id);
         } else {
+          const texts = new Map<number, string>();
+          const thoughts = new Map<number, string>();
+          if (this.textIds.size || this.thinkingTimes.size) {
+            for (const [index, block] of message.content.entries()) {
+              if (block.type === 'text' && block.text.trim()) texts.set(index, cleanText(block.text).trim());
+              if (block.type === 'thinking' && typeof block.thinking === 'string')
+                thoughts.set(index, cleanText(block.thinking).trim());
+            }
+          }
+          const textIds = matchBlocks(this.textIds, this.partial, texts, () => true);
+          // A finished thought has a measured duration. Never attach that time
+          // to an unrelated replacement, even if the block counts agree.
+          const timings = matchBlocks(
+            this.thinkingTimes,
+            this.partialThinking,
+            thoughts,
+            (time) => time.end === undefined,
+          );
           let blocks: typeof message.content = [];
-          const indices = message.content.flatMap((block, index) =>
-            block.type === 'thinking' ? [index] : [],
-          );
-          // Equal counts allow renumbering. Otherwise reserve exact matches before fallback.
-          const reserved = new Set(
-            indices.length === ordered.length ? [] : indices.filter((i) => timings.has(i)),
-          );
-          const remaining = ordered.filter(([i]) => !reserved.has(i)).values();
+          let textId: string | undefined;
+          const flushText = () => {
+            if (!blocks.length) return;
+            last = this.add('assistant', contentText(blocks), textId) ?? last;
+            blocks = [];
+            textId = undefined;
+          };
           for (const [index, block] of message.content.entries()) {
             if (block.type === 'thinking') {
-              last = this.add('assistant', contentText(blocks)) ?? last;
-              blocks = [];
-              const timing = reserved.has(index) ? timings.get(index) : remaining.next().value?.[1];
+              flushText();
+              const timing = timings.get(index);
               if ('thinking' in block && typeof block.thinking === 'string') {
                 this.addThinking(
                   block.thinking,
@@ -480,11 +560,11 @@ export class Transcript {
               continue;
             }
             if (block.type !== 'toolCall') {
+              if (block.type === 'text' && block.text.trim()) textId ??= textIds.get(index);
               blocks.push(block);
               continue;
             }
-            last = this.add('assistant', contentText(blocks)) ?? last;
-            blocks = [];
+            flushText();
             const streamed = streamedTools.get(block.id)?.item;
             this.updateTool(
               block.id,
@@ -497,8 +577,12 @@ export class Transcript {
             );
             streamedTools.delete(block.id);
           }
-          last = this.add('assistant', contentText(blocks)) ?? last;
+          flushText();
         }
+        this.textIds.clear();
+        this.thinkingTimes.clear();
+        clearStreamBuffer(this.partial);
+        clearStreamBuffer(this.partialThinking);
         for (const {item} of [...streamedTools.values()].sort((a, b) => a.index - b.index)) {
           if (item.status !== 'waiting') this.updateTool(item.id, item, false);
         }
@@ -846,8 +930,9 @@ export class Transcript {
     for (const item of stream) {
       if (item.kind === 'thinking') this.addThinking(item.text, item.durationMs, item.id);
       else if (item.kind === 'tool') this.updateTool(item.id, item, false);
-      else this.add('assistant', item.text);
+      else this.add('assistant', item.text, item.id);
     }
+    this.textIds.clear();
     this.thinkingTimes.clear();
     clearStreamBuffer(this.partialThinking);
     clearStreamBuffer(this.partial);

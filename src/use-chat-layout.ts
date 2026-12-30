@@ -131,7 +131,18 @@ export function useChatLayout(options: LayoutOptions) {
   const [layoutChat] = useState(createChatLayout);
   // Keep row coordinates stable while actively dragging, even if streamed
   // Markdown reflows. Resume the latest transcript in one render on release.
-  const [dragRows, setDragRows] = useState<ReturnType<typeof layoutChat>>();
+  const [drag, setDrag] = useState<{
+    rows: ReturnType<typeof layoutChat>;
+    columns: number;
+    height: number;
+    sessionId?: string;
+  }>();
+  // The input reset runs after layout. Never use old coordinates for the
+  // first frame of a resize or a different session.
+  const dragRows =
+    drag && drag.columns === columns && drag.height === height && drag.sessionId === sessionId
+      ? drag.rows
+      : undefined;
   const content = useMemo(
     () =>
       dragRows ??
@@ -237,7 +248,9 @@ export function useChatLayout(options: LayoutOptions) {
     findView,
     matches,
     currentMatch,
-    setDragRows,
+    setDragRows(rows?: ReturnType<typeof layoutChat>) {
+      setDrag(rows && {rows, columns, height, sessionId});
+    },
     setDraftTop,
     setFindTop,
     bottom,
