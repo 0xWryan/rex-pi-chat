@@ -407,8 +407,16 @@ test('each finished thought keeps its own timer and expanded row across later th
     assert.ok(before.some((row) => row.text === '第一段'));
     update('thinking_delta', 3, '第二段');
     now += 2400;
-    assert.deepEqual(layout(tr.snapshot(), 64, expanded), before);
     const ids = tr.snapshot().map((item) => item.id);
+    const during = layout(tr.snapshot(), 64, expanded);
+    assert.deepEqual(
+      during.filter((row) => row.tool !== ids[1]),
+      before,
+    );
+    assert.deepEqual(
+      during.filter((row) => row.tool === ids[1]).map((row) => [row.text, row.marker]),
+      [['思考过程', '▸']],
+    );
     assert.notEqual(ids[0], ids[1]);
     if (abort) tr.finish(true);
     else {
@@ -423,6 +431,7 @@ test('each finished thought keeps its own timer and expanded row across later th
       ids,
     );
     const rows = layout(tr.snapshot(), 64, expanded);
+    assert.equal(rows.length, during.length);
     assert.deepEqual(
       rows.filter((row) => row.tool).map((row) => [row.text, row.marker]),
       [
@@ -530,7 +539,7 @@ test('composer leaves connection and session switching progress to the status ba
   }
 });
 
-test('live thinking uses one status line, then becomes an expandable history entry', (t) => {
+test('live thinking keeps one activity line and a stable expandable transcript header', (t) => {
   let now = 10000;
   t.mock.method(Date, 'now', () => now);
   const tr = new Transcript();
@@ -540,7 +549,12 @@ test('live thinking uses one status line, then becomes an expandable history ent
   update({type: 'thinking_delta', delta});
   now += 7000;
   const live = tr.snapshot();
-  assert.deepEqual(layout(live, 64, new Set([live[0].id])), []);
+  const collapsed = layout(live, 64, new Set());
+  assert.deepEqual(
+    collapsed.filter((row) => row.text).map((row) => row.text),
+    ['思考过程'],
+  );
+  assert.ok(layout(live, 64, new Set([live[0].id])).some((row) => row.text.includes('分析')));
   const props = {text: 'Thinking…', startedAt: 10000, animating: true, streamChars: streamOutputChars(live)};
   assert.equal(screen(ActivityLine, {...props, width: 64}, 64), '⠋ Thinking… · 7.0s · ↓ ≈343 tok · 49/s');
   assert.equal(screen(ActivityLine, {...props, width: 24}, 24), '⠋ Thinking… · 7.0s');
@@ -548,6 +562,8 @@ test('live thinking uses one status line, then becomes an expandable history ent
   const done = tr.snapshot();
   const rows = layout(done, 64, new Set());
   assert.equal(rows[0].text, '已思考 7.0s');
+  assert.equal(rows[0].tool, collapsed[0].tool);
+  assert.equal(rows.length, collapsed.length);
   assert.equal(rows[0].marker, '▸');
   assert.ok(layout(done, 64, new Set([rows[0].tool])).some((row) => row.text === '分析'));
 });

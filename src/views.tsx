@@ -523,10 +523,12 @@ function thinkingRows(item: ThinkingItem, width: number, open: boolean, anchor: 
   ) {
     return cached.rows;
   }
-  const lines = item.text.split('\n');
+  const lines = open ? item.text.split('\n') : [];
   const rows: ChatRow[] = [
     {
-      text: tr('已思考', 'Thought') + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
+      text: item.streaming
+        ? tr('思考过程', 'Reasoning')
+        : tr('已思考', 'Thought') + (item.durationMs ? ' ' + formatDuration(item.durationMs) : ''),
       tone: color.muted,
       italic: false,
       marker: open ? '▾' : '▸',
@@ -1302,8 +1304,13 @@ function explorationGroupRow(tools: ToolItem[], width: number, anchor: number, o
   ) {
     return cached.row;
   }
+  const done = tools.reduce((n, tool) => n + Number(tool.status === 'done'), 0);
+  const running = done < tools.length;
+  const progress = running ? done + '/' + tools.length : '';
   const row: ChatRow = {
-    text: explorationSummary(tools, width),
+    text: explorationSummary(tools, running ? width - progress.length - 4 : width),
+    running,
+    status: running ? {text: progress, tone: color.accent} : undefined,
     marker: open ? '▾' : '▸',
     tone: color.muted,
     markerTone: color.muted,
@@ -1449,7 +1456,7 @@ function isExploration(item?: Item): item is ToolItem {
     item?.kind === 'tool' &&
     !item.parentId &&
     !item.pictures?.length &&
-    item.status === 'done' &&
+    (item.status === 'done' || item.status === 'waiting' || item.status === 'running') &&
     ['read', 'ls', 'find', 'grep'].includes(item.name)
   );
 }
@@ -1470,12 +1477,18 @@ function explorationSummary(tools: ToolItem[], width: number): string {
     searches && tr('检索 ', 'Search ') + searches + tr(' 次', ' times'),
   ]
     .filter(Boolean)
-    .join('，');
-  return widthOf(full) <= width - 3
-    ? full
-    : [read.size && tr('读取 ', 'Read ') + read.size, searches && tr('检索 ', 'Search ') + searches]
-        .filter(Boolean)
-        .join(' · ');
+    .join(tr('，', ', '));
+  if (widthOf(full) <= width - 3) return full;
+  const compact = [
+    read.size && tr('读取 ', 'Read ') + read.size,
+    searches && tr('检索 ', 'Search ') + searches,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (!read.size || !searches || widthOf(compact) <= width - 3) return compact;
+  const tight = tr(`读取${read.size}·检索${searches}`, `Read ${read.size}·Find ${searches}`);
+  if (widthOf(tight) <= width - 3) return tight;
+  return tr(`读${read.size}·检${searches}`, `R${read.size}·F${searches}`);
 }
 
 function commandKey(item: ToolItem): string | undefined {
@@ -1743,9 +1756,7 @@ function chatRowsAt(
   const isMultiSubagentTool = (item?: Item) => item?.kind === 'tool' && multiToolIds.has(item.id);
   const isPlainStep = (item?: Item): item is Step =>
     isStep(item) &&
-    (item.kind === 'thinking'
-      ? !item.streaming
-      : !subagents.nestedToolIds.has(item.id) && !isMultiSubagentTool(item));
+    (item.kind === 'thinking' || (!subagents.nestedToolIds.has(item.id) && !isMultiSubagentTool(item)));
   const picturesEnabled = inlineImages();
   function pushPictures(pictures: Picture[] | undefined, anchor: number) {
     if (!picturesEnabled || !pictures) return;
@@ -1785,9 +1796,17 @@ function chatRowsAt(
       }
       continue;
     }
-    if (isExploration(item) && i + 1 !== forkIndex && isExploration(items[i + 1])) {
-      let end = i + 1;
-      while (end !== forkIndex && isExploration(items[end])) end++;
+    let end = i;
+    if (isExploration(item)) {
+      const open = expanded.has('steps:' + item.id);
+      // Preserve independently expanded tools and groups until the user closes them.
+      while ((end === i || end !== forkIndex) && isExploration(items[end])) {
+        if (end > i && expanded.has('steps:' + items[end]!.id)) break;
+        if (!open && expanded.has(items[end]!.id)) break;
+        end++;
+      }
+    }
+    if (end > i + 1) {
       const tools = items.slice(i, end) as ToolItem[];
       const id = 'steps:' + item.id;
       const open = expanded.has(id);
@@ -1815,7 +1834,6 @@ function chatRowsAt(
         pushPictures(item.pictures, anchor);
         break;
       case 'thinking':
-        if (item.streaming) continue;
         pushCached(thinkingRows(item, width, expanded.has(item.id), anchor));
         break;
       case 'assistant':

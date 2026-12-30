@@ -1962,7 +1962,7 @@ export class Chat {
         } else this.settle(event.aborted);
         return;
       case 'message_update': {
-        this.transcript.update(event);
+        if (!this.transcript.update(event)) return;
         const type = event.assistantMessageEvent.type;
         this.scheduleFlush(
           type === 'thinking_delta' || type === 'thinking_start'
@@ -1971,7 +1971,7 @@ export class Chat {
               ? 'Waiting…'
               : hasReplyText(event.assistantMessageEvent)
                 ? 'Responding…'
-                : type === 'toolcall_start'
+                : type === 'toolcall_start' || type === 'toolcall_end'
                   ? 'Preparing…'
                   : undefined,
         );

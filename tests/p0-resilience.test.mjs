@@ -14,11 +14,98 @@ import {defaultReviewFiles} from '../dist/review-snapshot.js';
 import {useReview} from '../dist/use-review.js';
 import {useDialogController, useDialogState} from '../dist/use-dialog.js';
 import {useDialogLayout} from '../dist/use-dialog-layout.js';
-import {layoutFor} from '../dist/views.js';
+import {Transcript} from '../dist/transcript.js';
+import {chatRows, layoutFor} from '../dist/views.js';
 import {createRowActions} from '../dist/row-actions.js';
 import {attachmentPayload} from '../dist/attachments.js';
 import {draft} from '../dist/editor.js';
 import {useSessionEditor} from '../dist/use-session-editor.js';
+
+test('late tool frames cannot end the next thought or replace its activity', (t) => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1000});
+  const chat = new Chat({cwd: process.cwd(), executable: 'pi'});
+  const toolCall = {type: 'toolCall', id: 'old', name: 'read', arguments: {path: 'old.txt'}};
+  chat.event({type: 'agent_start'});
+  chat.event({type: 'message_end', message: {role: 'assistant', content: [toolCall], stopReason: 'toolUse'}});
+  chat.event({type: 'tool_execution_end', toolCallId: 'old', toolName: 'read', result: {content: []}});
+  const update = (assistantMessageEvent) => {
+    chat.event({type: 'message_update', assistantMessageEvent});
+    t.mock.timers.tick(100);
+  };
+  update({type: 'thinking_delta', contentIndex: 0, delta: 'next'});
+  for (const frame of [
+    {type: 'toolcall_end', contentIndex: 0, toolCall},
+    {type: 'toolcall_start', contentIndex: 0, partial: {content: [toolCall]}},
+    {type: 'toolcall_start', contentIndex: 0, id: 'old'},
+  ]) {
+    update(frame);
+    assert.equal(chat.snapshot().activity, 'Thinking…');
+    assert.equal(chat.snapshot().items[1].streaming, true);
+  }
+  update({type: 'toolcall_end', contentIndex: 1, toolCall: {...toolCall, id: 'new'}});
+  assert.equal(chat.snapshot().activity, 'Preparing…');
+  assert.equal(chat.snapshot().items[1].durationMs, 400);
+});
+
+test('tool completion reveals preceding thinking even without start and thinking_end', (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const tr = new Transcript();
+  tr.update({assistantMessageEvent: {type: 'thinking_delta', contentIndex: 0, delta: '思路'}});
+  assert.equal(tr.snapshot()[0].streaming, true);
+  now += 1500;
+  const toolCall = {type: 'toolCall', id: 'a', name: 'read', arguments: {}};
+  tr.update({assistantMessageEvent: {type: 'toolcall_end', contentIndex: 1, toolCall}});
+  const items = tr.snapshot();
+  assert.equal(items[0].streaming, false);
+  assert.equal(items[0].durationMs, 1500);
+  for (const width of [40, 100]) {
+    const rows = chatRows(items, width, new Set([items[0].id]));
+    assert.equal(rows[0].text, '已思考 1.5s');
+    assert.ok(rows.some((row) => row.text === '思路'));
+  }
+});
+
+test('early tool results stay after streamed text through completion or interruption', () => {
+  const bigOutput = 'x'.repeat(150_000);
+  const expectedOmitted = String(150_000 - 128 * 1024);
+  for (const abort of [false, true]) {
+    const tr = new Transcript();
+    const toolCall = {type: 'toolCall', id: 'a', name: 'read', arguments: {path: 'big.txt'}};
+    tr.update({assistantMessageEvent: {type: 'text_delta', contentIndex: 0, delta: 'before'}});
+    tr.update({assistantMessageEvent: {type: 'toolcall_end', contentIndex: 1, toolCall}});
+    tr.tool('a', {status: 'done', output: bigOutput});
+    const check = () => {
+      const items = tr.snapshot();
+      assert.deepEqual(
+        items.map((item) => item.text ?? item.id),
+        ['before', 'a'],
+      );
+      assert.equal(items[1].name, 'read');
+      assert.deepEqual(items[1].args, {path: 'big.txt'});
+      assert.equal(items[1].status, 'done');
+      assert.ok(items[1].output.includes(expectedOmitted));
+    };
+    check();
+    tr.update({assistantMessageEvent: {type: 'toolcall_start', contentIndex: 1, id: 'a', toolName: ''}});
+    tr.update({
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 1,
+        toolCall: {type: 'toolCall', id: 'a', name: '', arguments: undefined},
+      },
+    });
+    check();
+    if (abort) tr.finish(true);
+    else tr.message({role: 'assistant', content: [{type: 'text', text: 'before'}, toolCall]});
+    check();
+    // Late toolcall_start after finalization must not revert a finished tool back to waiting.
+    tr.update({assistantMessageEvent: {type: 'toolcall_start', contentIndex: 1, id: 'a', toolName: ''}});
+    check();
+    tr.reset([]);
+    assert.deepEqual(tr.snapshot(), []);
+  }
+});
 
 test('review file defaults never include untracked, excluded or optional contents', () => {
   const tracked = {path: 'main.ts', patch: '+ok'};
