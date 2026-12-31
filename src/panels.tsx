@@ -207,6 +207,7 @@ export type Choice = {
 };
 export type ChoicePanel = {
   loading?: boolean;
+  notice?: {text: string; kind: 'info' | 'warning' | 'success' | 'input'};
   patch?: boolean;
   viewerCount?: number;
   viewerIndex?: number;
@@ -802,7 +803,8 @@ export function measurePanel(layout: Layout, panel: ChoicePanel, selected: numbe
   const descriptionGap = descriptionHeight > 0 && !panel.gauge && !stats.length && topPad > 0 ? 1 : 0;
   const hasGroup = Boolean(panel.groupLabel && roomy);
   const leadingBase = searchY + searchRows + descriptionHeight + descriptionGap + Number(hasGroup);
-  const footerRows = bottomPad + (hasFooter ? 2 : 0) + 1;
+  const noticeRows = panel.notice && !hasFooter ? 1 : 0;
+  const footerRows = bottomPad + (hasFooter ? 2 : 0) + noticeRows + 1;
   const showMeter = maxHeight >= 9;
   const showBreakdown = Boolean(panel.breakdown?.length && showMeter && maxHeight >= 14);
   const gaugeRows = panel.gauge ? 1 + Number(showMeter) + (showBreakdown ? 2 : 0) + 2 * topPad : 0;
@@ -1393,6 +1395,30 @@ export const DialogPanel = memo(function DialogPanel({
     );
   }
   const compactReview = short && diffView && panel.options?.some((o) => o.openFile);
+  const noticeRow = panel.notice ? (
+    <Row width={bodyWidth}>
+      <Text
+        color={
+          panel.notice.kind === 'success'
+            ? color.success
+            : panel.notice.kind === 'warning' || panel.notice.kind === 'input'
+              ? color.warning
+              : color.muted
+        }
+      >
+        {panel.notice.kind === 'success'
+          ? '✓ '
+          : panel.notice.kind === 'warning' || panel.notice.kind === 'input'
+            ? '! '
+            : '· '}
+      </Text>
+      <Cut
+        text={oneLine(panel.notice.text)}
+        width={Math.max(1, bodyWidth - 2)}
+        tone={panel.notice.kind === 'warning' || panel.notice.kind === 'input' ? color.warning : color.text}
+      />
+    </Row>
+  ) : null;
 
   return (
     <HitBox
@@ -1948,7 +1974,7 @@ export const DialogPanel = memo(function DialogPanel({
         )}
         {hasFooter && (
           <>
-            {blank}
+            {noticeRow ?? blank}
             <Box
               width={bodyWidth}
               height={1}
@@ -2015,6 +2041,7 @@ export const DialogPanel = memo(function DialogPanel({
             </Box>
           </>
         )}
+        {!hasFooter && noticeRow}
         {bottomPad > 0 && blank}
       </Box>
       <Text color={color.borderActive}>{'└' + '─'.repeat(width - 2) + '┘'}</Text>

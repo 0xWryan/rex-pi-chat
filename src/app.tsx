@@ -1,5 +1,4 @@
 import {useSessionActions} from './session-actions.js';
-import {useReview} from './use-review.js';
 import {useSideQuestion} from './use-side-question.js';
 import {useWorkbenchMenus} from './use-workbench-menus.js';
 import {sessionRows, sessionTabs, diffLabels, toolTabs} from './workbench.js';
@@ -137,11 +136,17 @@ export function App({
   }
   const [todoExpanded, setTodoExpanded] = useState(false);
   const pendingPlanReviewRef = useRef<symbol>(undefined);
-  const [feedback, setFeedback] = useState<Feedback>();
+  const modalKeyRef = useRef<string | undefined>(undefined);
+  const [feedback, setRawFeedback] = useState<Feedback & {modalKey?: string}>();
+  const setFeedback = useCallback(
+    (next: Feedback | undefined) =>
+      setRawFeedback(next ? {...next, modalKey: modalKeyRef.current} : undefined),
+    [],
+  );
   const showFeedback = useCallback((text: string, kind: Feedback['kind'] = 'info') => {
-    setFeedback({text, kind});
+    setRawFeedback({text, kind, modalKey: modalKeyRef.current});
   }, []);
-  const clearFeedback = useCallback(() => setFeedback(undefined), []);
+  const clearFeedback = useCallback(() => setRawFeedback(undefined), []);
   const guardReady = useCallback(
     (action: string): boolean => {
       const phase = chat.snapshot().phase;
@@ -340,16 +345,19 @@ export function App({
   const ctxGauge = useMemo(() => contextGauge({stats: state.stats}, palette), [state.stats, palette]);
 
   const extension = state.dialog;
+  const modalKey = extension ? 'ext:' + extension.id : menu ? 'menu:' + menu.id : undefined;
+  modalKeyRef.current = modalKey;
+  const modalNotice = feedback && modalKey && feedback.modalKey === modalKey ? feedback : undefined;
 
   useEffect(() => {
     const notice = state.notice;
     if (notice) setFeedback({text: notice.text, kind: notice.error ? 'warning' : 'info'});
-  }, [state.notice]);
+  }, [state.notice, setFeedback]);
 
   useEffect(() => {
     if (!feedback) return;
     const delay = feedback.kind === 'warning' || feedback.kind === 'input' || feedback.quote ? 4000 : 2000;
-    const timer = setTimeout(() => setFeedback(undefined), delay);
+    const timer = setTimeout(() => setRawFeedback(undefined), delay);
     return () => clearTimeout(timer);
   }, [feedback]);
 
@@ -662,6 +670,7 @@ export function App({
       collabRuns,
       collabRun,
       ctxGauge,
+      modalNotice,
       preview,
       focus,
       setOffset,
@@ -1101,10 +1110,8 @@ export function App({
     void chat.stop();
   }
 
-  const review = useReview(actionContext);
   const side = useSideQuestion(actionContext);
   const {submit, runBuiltin, runWithDraft, planWarning, chooseSlash} = useCommandActions(actionContext, {
-    review: review.open,
     ask: side.open,
     planMode,
     setPlanMode,
@@ -1168,7 +1175,6 @@ export function App({
   function requestQuit(saved: Draft = value) {
     if (quittingRef.current) return;
     const risk =
-      review.running ||
       side.running ||
       jobs.list.some((j) => !j.end) ||
       busy ||
@@ -1194,7 +1200,7 @@ export function App({
     }
     quittingRef.current = true;
     sessionEditor.saveBeforeQuit(saved);
-    void Promise.allSettled([review.close(), side.close()]).then(() => exit());
+    void Promise.allSettled([side.close()]).then(() => exit());
   }
 
   const terminalInput = useTerminalInput({
@@ -1491,9 +1497,6 @@ export function App({
   useInput(keyInput);
 
   const callbacks = {
-    reviewRunning: review.running,
-    reviewProgress: review.progress,
-    onReview: review.open,
     sideRunning: side.running,
     onSide: side.open,
     onRowAction,

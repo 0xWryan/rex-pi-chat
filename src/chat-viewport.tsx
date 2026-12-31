@@ -548,10 +548,8 @@ export const StatusBar = memo(function StatusBar({
   statusTone,
   subagentBadge,
   queueBadge,
-  reviewBadge = '',
   sideBadge = '',
   onSide,
-  onReview,
   showLatest,
   scrollPercent,
   showStop,
@@ -582,10 +580,8 @@ export const StatusBar = memo(function StatusBar({
   statusTone: string;
   subagentBadge: string;
   queueBadge: string;
-  reviewBadge?: string;
   sideBadge?: string;
   onSide?: () => void;
-  onReview?: () => void;
   showLatest: boolean;
   scrollPercent?: number;
   showStop: boolean;
@@ -634,13 +630,8 @@ export const StatusBar = memo(function StatusBar({
   if (widthOf(subagentBadge + queueBadge) + reserve + 2 > width) subagentBadge = '';
   if (widthOf(subagentBadge + queueBadge + sideBadge) + reserve + 4 > width) sideBadge = sideBadge ? '?' : '';
   if (widthOf(subagentBadge + queueBadge + sideBadge) + reserve + 4 > width) sideBadge = '';
-  if (
-    widthOf(subagentBadge + queueBadge + reviewBadge + sideBadge) + reserve + 4 + (sideBadge ? 1 : 0) >
-    width
-  )
-    reviewBadge = '';
   const remaining =
-    width - reserve - widthOf(subagentBadge + queueBadge + reviewBadge + sideBadge) - 2 - (sideBadge ? 1 : 0);
+    width - reserve - widthOf(subagentBadge + queueBadge + sideBadge) - 2 - (sideBadge ? 1 : 0);
   const latest = tr('↓ 最新', '↓ Latest');
   const progress = scrollPercent === undefined ? '' : `${scrollPercent}% ${latest}`;
   const latestLabel =
@@ -654,7 +645,6 @@ export const StatusBar = memo(function StatusBar({
   const rightStatusWidth =
     (subagentBadge ? widthOf(subagentBadge) + 1 : 0) +
     (queueBadge ? widthOf(queueBadge) + 1 : 0) +
-    (reviewBadge ? widthOf(reviewBadge) + 1 : 0) +
     (sideBadge ? widthOf(sideBadge) + 1 : 0) +
     (latestLabel ? widthOf(latestLabel) + 1 : 0) +
     (showStop ? widthOf(stop) + 1 : 0);
@@ -693,9 +683,6 @@ export const StatusBar = memo(function StatusBar({
               />
             )}
             {queueBadge && <Action label={queueBadge} padding={0} tone={color.brand} onPress={onQueue} />}
-            {reviewBadge && onReview && (
-              <Action label={reviewBadge} padding={0} tone={color.brand} onPress={onReview} />
-            )}
             {sideBadge && onSide && (
               <Action
                 label={sideBadge}

@@ -13,8 +13,6 @@ export function slashItems(
   const builtins = builtinSlashItems(hasWorkspace);
   if (ready && !commands.some((c) => c.name.toLowerCase() === 'btw'))
     builtins.push({command: '/btw', description: tr('临时追问', 'Side question')});
-  if (ready && !commands.some((c) => c.name.toLowerCase() === 'review'))
-    builtins.push({command: '/review', description: tr('代码审查', 'Code review')});
   const seen = new Set(builtins.map((item) => item.command));
   const dynamic: SlashItem[] = [];
   for (const cmd of commands) {
@@ -37,10 +35,7 @@ export function commandChoices(items: readonly SlashItem[], run: (item: SlashIte
   const aliases = new Map(
     [...commandByName.values()].filter((e) => e.alias).map((e) => [e.alias, e.command]),
   );
-  const dynamicAliases = new Map<string, string>([
-    ['/side-question', '/btw'],
-    ['/code-review', '/review'],
-  ]);
+  const dynamicAliases = new Map<string, string>([['/side-question', '/btw']]);
   const builtinAliasNames = new Set(dynamicAliases.values());
   for (const item of items) {
     if (!item.fromPi && builtinAliasNames.has(item.command)) continue;

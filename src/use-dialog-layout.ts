@@ -62,6 +62,7 @@ type PanelOptions = {
   collabRuns: SubagentRun[];
   collabRun?: SubagentRun;
   ctxGauge: ReturnType<typeof contextGauge>;
+  modalNotice?: {text: string; kind: 'info' | 'warning' | 'success' | 'input'};
   preview?: Picture;
   focus: string;
   setOffset: (offset?: number) => void;
@@ -86,6 +87,7 @@ export function useDialogLayout(options: PanelOptions) {
     collabRuns,
     collabRun,
     ctxGauge,
+    modalNotice,
     preview,
     focus,
     setOffset,
@@ -219,6 +221,7 @@ export function useDialogLayout(options: PanelOptions) {
     if (extension) {
       return {
         title: oneLine(extension.title) || tr('Pi 扩展', 'Pi extension'),
+        notice: modalNotice,
         description: extension.method === 'confirm' ? oneLine(extension.message) : undefined,
         options: extensionOptions,
         field: extension.method === 'input' || extension.method === 'editor' ? field : undefined,
@@ -232,6 +235,7 @@ export function useDialogLayout(options: PanelOptions) {
       const text = menu.inspectText;
       return {
         title: menu.inspectTitle,
+        notice: modalNotice,
         readonly: true,
         options:
           text === undefined
@@ -305,6 +309,7 @@ export function useDialogLayout(options: PanelOptions) {
     return {
       sessionHub: historySearch,
       loading: menu.loading,
+      notice: modalNotice,
       viewerCount: viewer ? hits.length : undefined,
       viewerIndex: viewer?.index,
       viewerHit: currentHit,
@@ -410,7 +415,6 @@ export function useDialogLayout(options: PanelOptions) {
               menu.kind === 'plan'
             ? menu.kind
             : historySearch ||
-                menu.kind === 'review' ||
                 menu.kind === 'btw' ||
                 menu.kind === 'tasks' ||
                 menu.kind === 'files' ||
@@ -431,6 +435,7 @@ export function useDialogLayout(options: PanelOptions) {
     menu,
     field,
     ctxGauge,
+    modalNotice,
     contextSegments,
     contextSubUsage,
     state.stats,

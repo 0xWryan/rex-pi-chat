@@ -69,9 +69,6 @@ type ScreenActions = {
   onCloseFind: () => void;
   onStepFind: (delta: number) => void;
   onQueue: () => void;
-  reviewRunning?: boolean;
-  reviewProgress?: string;
-  onReview?: () => void;
   sideRunning?: boolean;
   onSide?: () => void;
   onLatest: () => void;
@@ -237,7 +234,6 @@ export function ChatScreen(props: ScreenProps) {
       onStepFind: (delta: number) => callbacksRef.current.onStepFind(delta),
       onCloseFind: () => callbacksRef.current.onCloseFind(),
       onQueue: () => callbacksRef.current.onQueue(),
-      onReview: () => callbacksRef.current.onReview?.(),
       onSide: () => callbacksRef.current.onSide?.(),
       onLatest: () => callbacksRef.current.onLatest(),
       onSearchSessions: () => callbacksRef.current.onSearchSessions(),
@@ -463,10 +459,6 @@ export function ChatScreen(props: ScreenProps) {
               statusTone={statusTone}
               subagentBadge={subagentBadge}
               queueBadge={queueBadge}
-              reviewBadge={
-                callbacks.reviewRunning ? tr('审查中', 'Reviewing') + (callbacks.reviewProgress ?? '') : ''
-              }
-              onReview={ui.onReview}
               sideBadge={callbacks.sideRunning ? tr('追问中', 'Asking') : ''}
               onSide={ui.onSide}
               showLatest={showLatest}

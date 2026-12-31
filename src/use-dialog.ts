@@ -700,7 +700,7 @@ export function useDialogController(dialog: ReturnType<typeof useDialogState>, c
       else if (extension?.method !== 'input' || !key.return)
         setField((old) => edit(old, input, key, modal.bodyWidth));
     } else if (key.return) {
-      if (menu?.kind === 'queue' && key.eventType === 'repeat') return;
+      if ((menu?.kind === 'queue' || menu?.kind === 'btw') && key.eventType === 'repeat') return;
       choose(safeSelection);
     } else if (
       key.upArrow ||

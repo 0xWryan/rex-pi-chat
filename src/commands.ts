@@ -211,13 +211,6 @@ const registry: Entry[] = [
   },
   {command: '/diff', group: 'workspace', zh: '双栏审阅工作区 Git 变更', en: 'Review Git changes', busy: true},
   {
-    command: '/code-review',
-    group: 'workspace',
-    zh: '代码审查 · 独立 Pi 模型',
-    en: 'Code review · independent Pi model',
-    busy: true,
-  },
-  {
     command: '/files',
     group: 'workspace',
     zh: '按目录浏览并引用项目文件或目录',

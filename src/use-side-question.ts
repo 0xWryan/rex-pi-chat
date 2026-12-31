@@ -6,9 +6,15 @@ import type {Choice} from './panels.js';
 import {draft, edit, insert, pasteDraft, recordDraftChange} from './editor.js';
 import {tr} from './locale.js';
 import {oneLine, errorText} from './text.js';
-import {sanitized} from './review-protocol.js';
-import {askPi, bindRoutes, route, type ReviewModel} from './review-adapters.js';
-import {modelLabel, modelKey} from './review-sources.js';
+import {
+  askPi,
+  bindRoutes,
+  modelKey,
+  modelLabel,
+  route,
+  sanitized,
+  type IsolatedModel,
+} from './isolated-model.js';
 
 export function questionSource(items: Item[], pending?: string) {
   if (pending !== undefined) {
@@ -31,7 +37,7 @@ export function questionSource(items: Item[], pending?: string) {
 }
 type Turn = {question: string; answer: string};
 type Thread = {
-  model: ReviewModel;
+  model: IsolatedModel;
   source: ReturnType<typeof questionSource>;
   turns: Turn[];
   question: string;
@@ -102,7 +108,7 @@ export function useSideQuestion(context: ActionContext) {
       const snapshot = chat.snapshot();
       const source = questionSource(snapshot.items, snapshot.pendingUserText);
       const time = new Date().toLocaleTimeString();
-      page({kind: 'btw', description: tr('正在准备…', 'Preparing…'), options: []});
+      page({kind: 'btw', loading: true, description: tr('正在准备…', 'Preparing…'), options: undefined});
       const token = owner;
       void bindRoutes([model])
         .then(([target]) => {
@@ -112,7 +118,21 @@ export function useSideQuestion(context: ActionContext) {
           else editor(thread);
         })
         .catch((e) => {
-          if (visible()) page({kind: 'btw', options: [], description: errorText(e)});
+          if (visible())
+            page({
+              kind: 'btw',
+              options: [
+                {
+                  label: tr('关闭', 'Close'),
+                  action: () => {
+                    serial.current++;
+                    setMenu(undefined);
+                    setFocus('draft');
+                  },
+                },
+              ],
+              description: errorText(e),
+            });
         });
     }
     function view(text: string, thread: Thread) {
@@ -258,9 +278,27 @@ export function useSideQuestion(context: ActionContext) {
           draw(thread);
           return true;
         };
-        add(tr('停止追问', 'Stop question'), () => task.stop.abort(), buildPreview);
+        rows.push(
+          {
+            label: tr('正在等待回答…', 'Waiting for answer…'),
+            tone: 'muted',
+            get preview() {
+              return buildPreview().split('\n');
+            },
+          },
+          {
+            label: tr('停止追问', 'Stop question'),
+            tone: 'warning',
+            keepOpen: true,
+            action: () => task.stop.abort(),
+            get preview() {
+              return buildPreview().split('\n');
+            },
+          },
+        );
         page({
           kind: 'btw',
+          loading: true,
           options: rows,
           description: tr('追问中 · Esc 收起', 'Asking · Esc to hide') + ' · ' + name,
         });

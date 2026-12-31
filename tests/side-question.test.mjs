@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {questionSource} from '../dist/use-side-question.js';
-import {slashItems} from '../dist/command-palette.js';
+import {commandChoices, slashItems} from '../dist/command-palette.js';
+import {isBuiltinOrBash} from '../dist/commands.js';
 import {Transcript} from '../dist/transcript.js';
 
 test('local commands and direct workers do not replace or contaminate main question context', () => {
@@ -51,11 +52,23 @@ test('side question source only uses current public text and strips sensitive li
   assert.equal(long.answer.length, 7996);
   assert.equal(long.truncated, true);
 });
-test('side question preserves Pi aliases and always has a fixed entry', () => {
+test('side question preserves Pi aliases and built-in code review commands are absent', () => {
   const items = (commands, ready = true) =>
     slashItems(commands, false, ready).filter((i) => i.command === '/btw');
   assert.deepEqual(items([], false), []);
   assert.equal(items([]).length, 1);
   assert.equal(items([{name: 'btw', description: 'other', source: 'extension'}])[0].fromPi, true);
   assert.ok(slashItems([], false, false).some((i) => i.command === '/side-question'));
+
+  // /code-review and built-in /review alias are removed; a Pi-provided /review command still surfaces.
+  const defaults = slashItems([], false, true);
+  assert.ok(!defaults.some((i) => i.command === '/code-review' || i.command === '/review'));
+  const palette = commandChoices(defaults, () => {});
+  assert.ok(!palette.some((c) => c.label === '/code-review' || c.label === '/review' || c.label === '/btw'));
+  assert.match(palette.find((c) => c.label === '/side-question')?.search ?? '', /\/btw/);
+  assert.equal(isBuiltinOrBash('/code-review'), false);
+  assert.equal(isBuiltinOrBash('/review'), false);
+  const withPiReview = slashItems([{name: 'review', description: 'ext', source: 'extension'}], false, true);
+  assert.equal(withPiReview.find((i) => i.command === '/review')?.fromPi, true);
+  assert.ok(commandChoices(withPiReview, () => {}).some((c) => c.label === '/review'));
 });

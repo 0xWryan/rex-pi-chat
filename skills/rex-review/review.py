@@ -63,7 +63,7 @@ def stop(reason):
 mark('running','核对输入')
 (out/'scope.txt').write_bytes(git('diff','--stat',base)+git('ls-files','--others','--exclude-standard'))
 audit_pat = re.compile(
-    r'\bawait\b|\.call\([^)]*,\s*0\s*\)|setTimeout\(|setInterval\(|catch\s*\(|setDraft\(|setDragRows\(|phase:\s*[\'"]ready[\'"]|agent_settled|switchSession|enterSessionDesync|recoverPreflightDraft|clearSelection\('
+    r'\bawait\b|\.call\([^)]*,\s*0\s*\)|setTimeout\(|setInterval\(|catch\s*\(|setDraft\(|setDragRows\(|phase:\s*[\'"]ready[\'"]|agent_settled|switchSession|enterSessionDesync|recoverPreflightDraft|clearSelection\(|showFeedback\(|keepOpen|reviewKey|footerActions|options:\s*\[\]|hidden=\{Boolean\(modal\)\}'
 )
 audit_lines = []
 diff_text = git('-c','core.quotepath=false','diff','--no-color','--no-ext-diff','-U0',base,'--','src').decode(errors='replace')

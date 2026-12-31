@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createServer} from 'node:http';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,9 +10,10 @@ import test from 'node:test';
 import {render} from 'ink';
 import {createElement, useSyncExternalStore} from 'react';
 
+import {App} from '../dist/app.js';
 import {Chat} from '../dist/chat.js';
-import {defaultReviewFiles} from '../dist/review-snapshot.js';
-import {useReview} from '../dist/use-review.js';
+import {measurePanel} from '../dist/panels.js';
+import {cleanText} from '../dist/text.js';
 import {useDialogController, useDialogState} from '../dist/use-dialog.js';
 import {useDialogLayout} from '../dist/use-dialog-layout.js';
 import {Transcript} from '../dist/transcript.js';
@@ -364,40 +366,11 @@ test('early tool results stay after streamed text through completion or interrup
   }
 });
 
-test('review file defaults never include untracked, excluded or optional contents', () => {
-  const tracked = {path: 'main.ts', patch: '+ok'};
-  assert.deepEqual(
-    defaultReviewFiles([
-      tracked,
-      {path: 'local.ts', patch: '+local', untracked: true},
-      {path: 'a.lock', patch: '+lock', optional: true},
-      {path: '.env', patch: '', excluded: 'sensitive'},
-    ]),
-    [tracked],
-  );
-});
-
 async function makeFixture(dir, name, lines) {
   const path = join(dir, name);
   await writeFile(path, ['#!' + process.execPath, ...lines].join('\n') + '\n', {mode: 0o700});
   return path;
 }
-
-test('review file counters cannot hold the process open on a stalled Git read', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pi-review-git-'));
-  t.after(() => rm(dir, {recursive: true, force: true}));
-  await makeFixture(dir, 'git', ['setInterval(() => {}, 1000);']);
-  const module = new URL('../dist/review-snapshot.js', import.meta.url).href;
-  const probe = `import {reviewCounts} from ${JSON.stringify(module)};
-    await reviewCounts(process.cwd()).catch((e) => console.log(e.name));`;
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
-    env: {...process.env, PATH: dir},
-    cwd: dir,
-    encoding: 'utf8',
-    timeout: 5000,
-  });
-  assert.equal(out.trim(), 'AbortError');
-});
 
 test('P0-10: losing the PTY before SIGHUP cannot crash the last terminal write', () => {
   const probe = String.raw`
@@ -432,108 +405,6 @@ with tempfile.TemporaryDirectory(dir='/tmp') as home:
             proc.wait()
 `;
   execFileSync('python3', ['-c', probe], {timeout: 22000, stdio: 'pipe'});
-});
-
-test('P0-10: review home aborts stalled Git counts immediately on close and ignores late counts after navigation', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'pi-review-home-'));
-  t.after(() => rm(dir, {recursive: true, force: true}));
-  await makeFixture(dir, 'git', ['setInterval(() => {}, 1000);']);
-  const reviewMod = new URL('../dist/use-review.js', import.meta.url).href;
-  const dialogMod = new URL('../dist/use-dialog.js', import.meta.url).href;
-  const probe = `
-    import {render} from 'ink';
-    import {createElement} from 'react';
-    import {PassThrough} from 'node:stream';
-    import {useReview} from ${JSON.stringify(reviewMod)};
-    import {useDialogState} from ${JSON.stringify(dialogMod)};
-    let api, dlg;
-    const chat = {options: {cwd: ${JSON.stringify(dir)}}, snapshot: () => ({state: {sessionId: 's1'}}), models: async () => []};
-    function Harness() {
-      dlg = useDialogState();
-      api = useReview({chat, state: {state: {sessionId: 's1'}}, dialog: dlg, sessionEditor: {}, setFocus: () => {}, showFeedback: () => {}});
-      return null;
-    }
-    const stdout = new PassThrough();
-    const stdin = new PassThrough();
-    stdout.columns = 100; stdout.rows = 30;
-    const app = render(createElement(Harness), {stdout, stdin, debug: true, patchConsole: false, exitOnCtrlC: false});
-    const t0 = Date.now();
-    api.open();
-    await new Promise((r) => setTimeout(r, 30));
-    await api.close();
-    app.unmount();
-    app.cleanup();
-    process.on('beforeExit', () => console.log(Date.now() - t0));
-  `;
-  const elapsed = Number(
-    execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
-      env: {...process.env, PATH: dir + ':' + process.env.PATH},
-      encoding: 'utf8',
-      timeout: 5000,
-    }).trim(),
-  );
-  assert.ok(elapsed < 800, `closing review home waited ${elapsed}ms for stalled git`);
-
-  // Late Git counts finishing after leaving home() must never overwrite the newer menu page.
-  const lateDir = await mkdtemp(join(tmpdir(), 'pi-review-late-'));
-  t.after(() => rm(lateDir, {recursive: true, force: true}));
-  await makeFixture(lateDir, 'git', [
-    'const args = process.argv.slice(2);',
-    'setTimeout(() => {',
-    '  if (args.includes("--show-toplevel")) process.stdout.write(process.cwd() + "\\n");',
-    '  else if (args.includes("HEAD")) process.stdout.write("a".repeat(40) + "\\n");',
-    '  else process.stdout.write("late.txt\\0");',
-    '  process.exit(0);',
-    '}, 120);',
-  ]);
-  const oldPath = process.env.PATH;
-  process.env.PATH = lateDir + ':' + oldPath;
-  t.after(() => {
-    process.env.PATH = oldPath;
-  });
-  let api, dlg;
-  const chat = {
-    options: {cwd: lateDir},
-    snapshot: () => ({state: {sessionId: 's1'}}),
-    models: async () => [],
-  };
-  function LateHarness() {
-    dlg = useDialogState();
-    api = useReview({
-      chat,
-      state: {state: {sessionId: 's1'}},
-      dialog: dlg,
-      sessionEditor: {},
-      setFocus: () => {},
-      showFeedback: () => {},
-    });
-    return null;
-  }
-  const stdout = new PassThrough();
-  const stdin = new PassThrough();
-  stdout.columns = 100;
-  stdout.rows = 30;
-  const app = render(createElement(LateHarness), {
-    stdout,
-    stdin,
-    debug: true,
-    patchConsole: false,
-    exitOnCtrlC: false,
-  });
-  t.after(async () => {
-    await api.close();
-    app.unmount();
-    app.cleanup();
-  });
-  api.open();
-  await waitFor(() => dlg.menu?.kind === 'review');
-  const homeId = dlg.menu.id;
-  // Navigate to a completely different menu while Git counts are still in flight.
-  dlg.showOptions('help', [{label: 'other-page', detail: 'untouched'}], 'other');
-  await waitFor(() => dlg.menu?.kind === 'help' && dlg.menu.id !== homeId);
-  await new Promise((r) => setTimeout(r, 250));
-  assert.equal(dlg.menu.kind, 'help');
-  assert.deepEqual(dlg.menu.options, [{label: 'other-page', detail: 'untouched'}]);
 });
 
 async function waitFor(predicate, timeoutMs = 3000) {
@@ -1662,4 +1533,222 @@ test('P0-09 skipPlanStep advances paused step once, completes final step without
   await waitFor(() => legacyFx.chat.snapshot().phase === 'ready');
   assert.equal(legacyFx.chat.snapshot().stepPlan.status, 'paused');
   assert.match(legacyFx.chat.snapshot().notice?.text ?? '', /升级 Pi|upgrade Pi/);
+});
+
+function mountRealApp(t, cwd, overrides = {}, {columns = 100, rows = 30} = {}) {
+  const listeners = new Set();
+  const state = {
+    phase: 'ready',
+    items: [
+      {kind: 'user', id: 'u1', text: 'hello'},
+      {kind: 'assistant', id: 'a1', text: 'world'},
+    ],
+    sessions: [],
+    commands: [],
+    commandsReady: true,
+    queuedCount: 0,
+    canGuide: true,
+    activity: '',
+    title: '',
+    widgets: [],
+    modelNames: new Map(),
+    state: {
+      sessionId: 'app-frame-' + Math.random().toString(36).slice(2, 8),
+      model: {provider: 'local', id: 'mock', name: 'Mock Model', input: ['text']},
+      thinkingLevel: 'off',
+    },
+    ...overrides,
+  };
+  const chat = {
+    options: {cwd},
+    planning: false,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    snapshot: () => state,
+    models: async () => [state.state?.model].filter(Boolean),
+    refreshSessions: async () => {},
+    setAutoCompaction: async () => {},
+    setSteeringMode: async () => {},
+    setFollowUpMode: async () => {},
+    setAutoRetry: async () => {},
+    clearPlan() {},
+    startPlan: () => true,
+    prompt: async () => true,
+    stop: async () => {},
+    reload: async () => {},
+    close: async () => {},
+  };
+  const listener = {
+    override: undefined,
+    initial: {invalid: false},
+    snapshot: () => ({status: 'disabled', policy: 'off', temporary: false, server: undefined}),
+    preference: () => ({firstRun: false, policy: 'off', invalid: false}),
+    getName: () => 'test-win',
+    rename: (n) => n,
+    save: async () => ({saved: true, state: {status: 'disabled', policy: 'off', temporary: false}}),
+  };
+  const stdout = new PassThrough();
+  const stdin = new PassThrough();
+  stdout.columns = columns;
+  stdout.rows = rows;
+  stdin.isTTY = true;
+  stdin.setRawMode = () => {};
+  let latestFrame = '';
+  const frames = [];
+  stdout.on('data', (chunk) => {
+    const text = cleanText(chunk.toString('utf8'));
+    if (text.trim()) {
+      latestFrame = text;
+      frames.push(text);
+    }
+  });
+  const app = render(createElement(App, {chat, terminal: {listen: () => () => {}}, listener}), {
+    stdout,
+    stdin,
+    debug: true,
+    patchConsole: false,
+    exitOnCtrlC: false,
+  });
+  t.after(() => {
+    app.unmount();
+    app.cleanup();
+  });
+  return {
+    send: (text) => stdin.write(text),
+    frame: () => latestFrame,
+    frames: () => frames,
+  };
+}
+
+test('P0-08: real App frames show modal warnings in place, stay height-stable, and keep /btw safe under repeated Enter', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'p0-modal-frame-'));
+  const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  let releaseServer;
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+      /* drain */
+    }
+    await new Promise((resolve) => {
+      releaseServer = resolve;
+      setTimeout(resolve, 4000);
+    });
+    if (!res.writableEnded) {
+      res.writeHead(200, {'content-type': 'text/event-stream'});
+      res.end('data: [DONE]\n\n');
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await writeFile(
+    join(dir, 'models.json'),
+    JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
+          api: 'openai-completions',
+          apiKey: 'dummy',
+          models: [{id: 'mock', name: 'Mock Model', contextWindow: 32000, maxTokens: 4096}],
+        },
+      },
+    }),
+  );
+  t.after(async () => {
+    releaseServer?.();
+    server.closeAllConnections();
+    server.close();
+    if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  // 1. /btw loading never prints "没有匹配项", repeated Enter after send never cancels, explicit ↓+Enter cancels.
+  const btw = mountRealApp(t, dir);
+  await waitFor(() => /Mock Model/.test(btw.frame()));
+  const beforeBtw = btw.frames().length;
+  btw.send('/btw why?');
+  await waitFor(() => /why\?/.test(btw.frame()));
+  btw.send('\r');
+  await waitFor(() => /发送追问|Ask separately/.test(btw.frame()));
+  const loadingFrames = btw
+    .frames()
+    .slice(beforeBtw)
+    .filter((f) => /正在准备|Preparing/.test(f));
+  assert.ok(loadingFrames.every((f) => !/没有匹配项|No matches/.test(f)));
+  btw.send('\r'); // Start running
+  await waitFor(() => /追问中|Asking/.test(btw.frame()));
+  for (let i = 0; i < 4; i++) {
+    btw.send('\r');
+    await new Promise((r) => setTimeout(r, 35));
+  }
+  assert.match(btw.frame(), /追问中|Asking/);
+  assert.doesNotMatch(btw.frame(), /已取消|Cancelled/);
+  btw.send('\x1b[B');
+  await new Promise((r) => setTimeout(r, 30));
+  btw.send('\r');
+  await waitFor(() => /已取消|Cancelled/.test(btw.frame()));
+
+  // 2. /btw >96 KiB warning must be rendered visibly in the actual App screen while the modal stays open.
+  const btwBig = mountRealApp(t, dir);
+  await waitFor(() => /Mock Model/.test(btwBig.frame()));
+  btwBig.send('/btw');
+  await waitFor(() => /\/btw/.test(btwBig.frame()));
+  btwBig.send('\r');
+  await waitFor(() => /Enter 预览|Enter preview/.test(btwBig.frame()));
+  btwBig.send('\x1b[200~' + 'A'.repeat(105 * 1024) + '\x1b[201~');
+  await new Promise((r) => setTimeout(r, 80));
+  btwBig.send('\r');
+  await waitFor(() => /发送追问|Ask separately/.test(btwBig.frame()));
+  btwBig.send('\r');
+  await waitFor(() => /96 KiB/.test(btwBig.frame()));
+  assert.match(btwBig.frame(), /发送追问|Ask separately/);
+
+  // 3. /settings busy warning must be visible inside the modal; stale pre-modal feedback must not bleed in.
+  const settings = mountRealApp(t, dir, {phase: 'working', activity: 'Thinking…'});
+  await waitFor(() => /Thinking/.test(settings.frame()));
+  settings.send('/todos');
+  await waitFor(() => /\/todos/.test(settings.frame()));
+  settings.send('\r');
+  await waitFor(() => /暂无任务清单|No tasks/.test(settings.frame()));
+  settings.send('/settings');
+  await waitFor(() => /\/settings/.test(settings.frame()));
+  settings.send('\r');
+  await waitFor(() => /自动压缩上下文|Auto-compact/.test(settings.frame()));
+  assert.doesNotMatch(settings.frame(), /暂无任务清单|No tasks/);
+  for (let i = 0; i < 3; i++) {
+    settings.send('\x1b[B');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  settings.send('\r');
+  await waitFor(() => /这轮结束后|After this turn/.test(settings.frame()));
+  assert.match(settings.frame(), /自动压缩上下文|Auto-compact/);
+
+  // 4. /plan review blocked approve warning must be visible inside the modal.
+  const plan = mountRealApp(t, dir, {
+    queuedCount: 2,
+    items: [
+      {kind: 'user', id: 'u1', text: 'plan'},
+      {kind: 'assistant', id: 'a1', text: '# Plan\n- [ ] step one\n- [ ] step two'},
+    ],
+  });
+  await waitFor(() => /Mock Model/.test(plan.frame()));
+  plan.send('/plan review');
+  await waitFor(() => /\/plan review/.test(plan.frame()));
+  plan.send('\r');
+  await waitFor(() => /审阅计划|Review plan/.test(plan.frame()));
+  plan.send('a');
+  await waitFor(() => /队列非空|Check pending/.test(plan.frame()));
+  assert.match(plan.frame(), /审阅计划|Review plan/);
+
+  // 5. MeasurePanel keeps modal height unchanged when footer is present, and adds 1 row cleanly when compact/short.
+  const layout = layoutFor(100, 30, 1);
+  const basePanel = {title: 'Test', options: [{label: 'Row 1'}, {label: 'Row 2'}]};
+  const withNotice = {...basePanel, notice: {text: 'Notice', kind: 'warning'}};
+  assert.equal(measurePanel(layout, basePanel, 0).height, measurePanel(layout, withNotice, 0).height);
+  const compactPanel = {title: 'Compact', compact: true, options: [{label: 'Off'}, {label: 'Low'}]};
+  assert.equal(
+    measurePanel(layout, {...compactPanel, notice: {text: 'Notice', kind: 'warning'}}, 0).height,
+    measurePanel(layout, compactPanel, 0).height + 1,
+  );
 });

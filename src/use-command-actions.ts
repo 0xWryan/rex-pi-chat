@@ -28,7 +28,6 @@ import {type ActionContext} from './action-context.js';
 import {type PeerServer} from './peer-bus.js';
 
 type CommandActions = {
-  review: () => void;
   ask: (question: string, command?: string) => void;
   planMode: boolean;
   setPlanMode: (on: boolean) => void;
@@ -127,7 +126,6 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
   function runBuiltin(cmd: string, arg: string, preserveDraft?: Draft) {
     if (preserveDraft) setValue(preserveDraft);
     if (cmd === '/side-question' || cmd === '/btw') return actions.ask(arg);
-    if (cmd === '/code-review' || cmd === '/review') return actions.review();
     if (!canExecute(cmd, chat, guardReady)) return;
     dispatchBuiltin(cmd, arg, preserveDraft);
   }
@@ -403,19 +401,6 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
         );
       return actions.ask(arg, rawText);
     }
-    if (
-      cmd === '/code-review' ||
-      (cmd === '/review' && !state.commands.some((c) => c.name.toLowerCase() === 'review'))
-    ) {
-      if (cmd === '/review' && !state.commandsReady)
-        return showFeedback(
-          tr('命令未加载，请使用 /code-review', 'Commands unavailable. Use /code-review'),
-          'warning',
-        );
-      if (arg) return showFeedback(tr('请在审查面板中选择范围', 'Choose scope in the review panel'), 'input');
-      setValue(draft());
-      return actions.review();
-    }
     if (BUILTIN_COMMANDS.has(cmd)) {
       if (!canExecute(cmd, chat, guardReady)) return;
       pushBoundedHistory(historyRef.current, rawText);
@@ -494,12 +479,6 @@ export function useCommandActions(context: ActionContext, actions: CommandAction
 
   function submit(mode: 'default' | 'followUp' = 'default') {
     if (isSideQuestion(splitCommand(value.text.trimStart()).cmd)) return executeCommand(value.text);
-    if (
-      /^\/code-review(?:\s|$)/i.test(value.text.trim()) ||
-      (/^\/review(?:\s|$)/i.test(value.text.trim()) &&
-        !state.commands.some((c) => c.name.toLowerCase() === 'review'))
-    )
-      return executeCommand(value.text);
     if (
       planMode &&
       !/^\/(quit|exit)$/i.test(value.text.trim()) &&

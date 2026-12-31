@@ -44,7 +44,6 @@ export function chatActivity(items: readonly Item[]) {
 }
 
 export type MenuKind =
-  | 'review'
   | 'btw'
   | 'draft'
   | 'taskLog'
@@ -132,7 +131,6 @@ export type Menu = {
 };
 
 export const MENU_NAMES: Record<MenuKind, string> = {
-  review: tr('代码审查', 'Code review'),
   btw: tr('临时追问', 'Side question'),
   draft: tr('输入框', 'Input'),
   taskLog: tr('后台日志', 'Job output'),
@@ -272,8 +270,8 @@ export function helpChoices(): Choice[] {
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),
-      label: tr('工作区 Diff / 代码审查 / 临时追问', 'Diff / code review / side question'),
-      detail: '/diff · /code-review · /btw',
+      label: tr('工作区 Diff / 临时追问', 'Diff / side question'),
+      detail: '/diff · /btw',
     },
     {
       group: tr('会话与 Git', 'Sessions and Git'),

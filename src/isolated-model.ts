@@ -1,15 +1,32 @@
 import {fork} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {agentDir} from './agent-dir.js';
-import {createHash} from 'node:crypto';
 import {tr} from './locale.js';
+import {cleanText} from './text.js';
 
-// Symbols stay out of saved reports and IPC JSON.
-export const route = Symbol('review route');
-export type ReviewModel = {provider: string; id: string; [route]?: {digest: string; origin?: string}};
-export type Reviewer = (model: ReviewModel, prompt: string, signal: AbortSignal) => Promise<string>;
+// Symbols stay out of IPC JSON.
+export const route = Symbol('isolated route');
+export type IsolatedModel = {provider: string; id: string; [route]?: {digest: string; origin?: string}};
+
+export const modelKey = ({provider, id}: IsolatedModel) => JSON.stringify([provider, id]);
+export const modelLabel = ({provider, id}: IsolatedModel) => provider + '/' + id;
+
+const secret =
+  /-----BEGIN [^\n]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[\w-]{12,}|\bBearer\s+[\w.~+/-]{8,}|\b(?:password|api[_-]?key|authorization|access_token|token)["']?[ \t]*[:=][ \t]*(?:"[^"\r\n]{8,}"|'[^'\r\n]{8,}'|\x60[^\x60\r\n]{8,}\x60|(?=[a-z0-9_+/-]*\d)[a-z0-9_+/-]{8,}[ \t]*$)/im;
+
+export function sanitized(value: string) {
+  return cleanText(value)
+    .split('\n')
+    .map((l) =>
+      secret.test(l.replace(/\\(["'])/g, '$1'))
+        ? '[redacted]'
+        : l.replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer ***'),
+    )
+    .join('\n');
+}
 
 async function config(file: string) {
   try {
@@ -29,10 +46,11 @@ function routeDigest(provider: string, id: string, settings: unknown, auth: Reco
     .update(JSON.stringify([provider, id, settings, credential]))
     .digest('hex');
 }
-export async function bindRoutes(models: ReviewModel[]) {
+
+export async function bindRoutes(models: IsolatedModel[]) {
   const providers = (await config('models.json')).providers ?? {};
   const auth = await config('auth.json');
-  return models.map((model): ReviewModel => {
+  return models.map((model): IsolatedModel => {
     if (model[route]) return model;
     const {provider, id} = model;
     const settings = Object.hasOwn(providers, provider) ? providers[provider] : undefined;
@@ -54,7 +72,8 @@ const providerKeys = new Map<string, string[]>([
   ['vercel-ai-gateway', ['AI_GATEWAY_API_KEY']],
   ['moonshotai', ['MOONSHOT_API_KEY']],
 ]);
-export function reviewEnvironment(dir: string, provider: string, source: NodeJS.ProcessEnv = process.env) {
+
+export function isolatedEnvironment(dir: string, provider: string, source: NodeJS.ProcessEnv = process.env) {
   const env: Record<string, string> = {HOME: dir, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: '1', TMPDIR: dir};
   const keys = providerKeys.get(provider) ?? [provider.toUpperCase().replaceAll('-', '_') + '_API_KEY'];
   for (const name of [
@@ -108,7 +127,7 @@ function forwardTemplate(value: string, env: Record<string, string>, aliases: Ma
     if (name && Object.hasOwn(process.env, name) && process.env[name]) {
       let alias = aliases.get(name);
       if (!alias) {
-        alias = 'PI_REVIEW_VAR_' + aliases.size;
+        alias = 'PI_ISOLATED_VAR_' + aliases.size;
         aliases.set(name, alias);
         env[alias] = process.env[name]!;
       }
@@ -120,25 +139,20 @@ function forwardTemplate(value: string, env: Record<string, string>, aliases: Ma
   }
   return out;
 }
+
 function forwardHeaders(headers: unknown, env: Record<string, string>, aliases: Map<string, string>) {
   if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return;
   for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
     if (typeof v === 'string') (headers as Record<string, unknown>)[k] = forwardTemplate(v, env, aliases);
   }
 }
-export const reviewPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'review');
-export const askPi: Reviewer = (model, prompt, signal) => runIsolated(model, prompt, signal, 'question');
-async function runIsolated(
-  model: ReviewModel,
-  prompt: string,
-  signal: AbortSignal,
-  purpose: 'review' | 'question',
-) {
+
+export async function askPi(model: IsolatedModel, prompt: string, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
-  const dir = await mkdtemp(join(tmpdir(), 'pi-chat-review-'));
+  const dir = await mkdtemp(join(tmpdir(), 'pi-chat-side-'));
   try {
     const {provider} = model;
-    const env = reviewEnvironment(dir, provider);
+    const env = isolatedEnvironment(dir, provider);
     const aliases = new Map<string, string>();
     const models = (await config('models.json')).providers ?? {};
     const auth = await config('auth.json');
@@ -146,8 +160,8 @@ async function runIsolated(
     if (model[route]?.digest !== routeDigest(provider, model.id, selected, auth))
       throw Error(
         tr(
-          '模型配置已变化，请重新发起并确认接收方',
-          'Model configuration changed. Start again and confirm recipients.',
+          '模型配置已变化，请重新打开并新建追问',
+          'Model configuration changed. Reopen and start a new thread.',
         ),
       );
     if (selected) {
@@ -193,14 +207,14 @@ async function runIsolated(
         }
       }
       if (credential.type === 'oauth' && !(credential.expires > Date.now() + 600000))
-        throw Error('Refresh Pi login before reviewing');
+        throw Error('Refresh Pi login before asking');
       if (typeof credential.key === 'string' && credential.key.trimStart().startsWith('!'))
         throw Error('Shell credentials unsupported');
       await writeFile(join(dir, 'auth.json'), JSON.stringify({[provider]: credential}), {mode: 0o600});
     }
     signal.throwIfAborted();
     return await new Promise<string>((resolve, reject) => {
-      const child = fork(new URL('./review-worker.js', import.meta.url), [], {
+      const child = fork(new URL('./isolated-model-worker.js', import.meta.url), [], {
         cwd: dir,
         env,
         execArgv: [],
@@ -218,9 +232,9 @@ async function runIsolated(
         signal.removeEventListener('abort', stop);
         if (signal.aborted) reject(signal.reason);
         else if (reply?.text) resolve(reply.text);
-        else reject(Error(reply?.error ?? 'Review worker exited without a report'));
+        else reject(Error(reply?.error ?? 'Isolated worker exited without a response'));
       });
-      child.send({...model, prompt, purpose}, (err: Error | null) => {
+      child.send({...model, prompt}, (err: Error | null) => {
         if (err) stop();
       });
     });
